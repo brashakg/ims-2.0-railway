@@ -4,7 +4,7 @@ IMS 2.0 - Order Repository
 Order data access operations
 """
 
-from api.utils.event_time import utc_event_iso, utc_now, utc_now_iso
+from api.utils.event_time import utc_event_iso, utc_now, utc_now_iso, utc_now_naive
 from api.utils.real_sale import EXCLUDED_ORDER_STATUSES
 import logging
 import re
@@ -389,9 +389,11 @@ class OrderRepository(BaseRepository):
     # Order-specific queries
     # =========================================================================
     
-    def ids_in_stores(self, order_ids, store_ids) -> set:
+    def ids_in_stores(self, order_ids, store_ids, strict: bool = False) -> set:
         """Which of `order_ids` belong to one of `store_ids`, in one id-only
-        read. An unreadable store answers none (callers authorize on this)."""
+        read. An unreadable store answers none (callers authorize on this);
+        `strict` re-raises instead, for a caller that must not count an
+        unreadable answer as zero (a report)."""
         try:
             rows = self.collection.find(
                 {
@@ -403,6 +405,8 @@ class OrderRepository(BaseRepository):
             return {r.get("order_id") for r in rows}
         except Exception as e:
             print(f"Error reading order shops: {e}")
+            if strict:
+                raise
             return set()
 
     def find_by_order_number(self, order_number: str) -> Optional[Dict]:
@@ -674,7 +678,7 @@ class OrderRepository(BaseRepository):
                     # Owner ruling 2026-08-30: bill type follows the money.
                     "bill_type": derive_bill_type(payment_status),
                     "credit_sale": credit_sale,
-                    "updated_at": datetime.now(),
+                    "updated_at": utc_now_naive(),
                 }})
                 if result.matched_count:
                     return True
@@ -707,7 +711,7 @@ class OrderRepository(BaseRepository):
             {"invoice_number": {"$in": [None, ""]}, "advance_refund_id": None,
              "status": {"$nin": ["CANCELLED", "CANCELED", "Cancelled", "cancelled"]},
              "is_test": {"$ne": True}},
-            {"invoice_number": invoice_number, "invoice_date": datetime.now(), **(stamp or {})},
+            {"invoice_number": invoice_number, "invoice_date": utc_now_naive(), **(stamp or {})},
         ):
             return invoice_number
         fresh = self.find_by_id(order_id) or {}
