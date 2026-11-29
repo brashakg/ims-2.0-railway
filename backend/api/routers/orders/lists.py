@@ -7,7 +7,7 @@ rounding or validation was changed.
 """
 
 from datetime import date
-from fastapi import Depends, Query
+from fastapi import Depends, HTTPException, Query
 from typing import Optional
 from ..auth import get_current_user
 from ...dependencies import (
@@ -41,6 +41,29 @@ def _order_shop(store_id: Optional[str], current_user: dict) -> Optional[str]:
         store_id, current_user
     )
 
+
+
+def _list_orders_strict(
+    repo, customer_id, active_store, from_date, to_date, status, horizon, skip, limit
+):
+    """GET /orders' read. RAISES on a database error (strict reads)."""
+    if customer_id:
+        return repo.find_by_customer(customer_id, limit=limit, strict=True)
+    if active_store:
+        return repo.find_by_store(
+            active_store,
+            from_date=from_date,
+            to_date=to_date,
+            status=status.value if status else None,
+            strict=True,
+        )
+    filter_dict = {}
+    if status:
+        filter_dict["status"] = status.value
+    # This branch takes no from_date, so the horizon goes on the query.
+    if horizon is not None:
+        filter_dict["created_at"] = {"$gte": horizon}
+    return repo.find_many(filter_dict, skip=skip, limit=limit, strict=True)
 
 # ============================================================================
 # ENDPOINTS
@@ -79,29 +102,25 @@ async def list_orders(
         from_date = max(from_date, _floor) if from_date else _floor
 
     if repo is not None:
+        try:
+            orders = _list_orders_strict(
+                repo, customer_id, active_store, from_date, to_date, status,
+                _horizon, skip, limit,
+            )
+        except Exception as exc:
+            # R16 / R2-A: a failed read is a 503 the screen shows with Retry,
+            # never a 200 "no orders".
+            raise HTTPException(
+                status_code=503,
+                detail="Orders could not be loaded right now. Try again.",
+            ) from exc
         if customer_id:
-            orders = repo.find_by_customer(customer_id, limit=limit)
             # Store-scope: a store-level role must not enumerate a customer's
             # orders from OTHER stores via ?customer_id (cross-store IDOR).
             # Cross-store roles (ADMIN/AREA_MANAGER/SUPERADMIN) are unaffected.
             from ...dependencies import filter_docs_by_store
 
             orders = filter_docs_by_store(orders, current_user)
-        elif active_store:
-            orders = repo.find_by_store(
-                active_store,
-                from_date=from_date,
-                to_date=to_date,
-                status=status.value if status else None,
-            )
-        else:
-            filter_dict = {}
-            if status:
-                filter_dict["status"] = status.value
-            # This branch takes no from_date, so the horizon goes on the query.
-            if _horizon is not None:
-                filter_dict["created_at"] = {"$gte": _horizon}
-            orders = repo.find_many(filter_dict, skip=skip, limit=limit)
 
         # Convert to frontend format (camelCase)
         from ...utils.pagination import paginate

@@ -673,6 +673,10 @@ def _attach_order_stats(rows: List[Dict[str, Any]], current_user: dict) -> None:
 # ============================================================================
 
 
+# A failed customer read: the screen must say so (and offer Retry), never
+# show "no customers" (R16 / R2-A).
+CUSTOMERS_UNAVAILABLE = "Customers could not be loaded right now. Try again."
+
 @router.get("")
 async def list_customers(
     search: Optional[str] = Query(None),
@@ -790,8 +794,15 @@ async def list_customers(
         # If search provided, use search method (also respects store filter).
         # The search path can't compose the $and, so the channel tag is applied
         # post-hoc to the search results to keep segregation consistent.
+        # R16 / R2-A: a failed read answers 503, never a 200 "no customers"
+        # (the global search showed "No customer matches" during an outage).
         if search:
-            rows = repo.search_customers(search, effective_store)
+            try:
+                rows = repo.search_customers(search, effective_store, strict=True)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503, detail=CUSTOMERS_UNAVAILABLE
+                ) from exc
             if channel_clause is not None:
                 rows = [r for r in rows if _row_matches_channel(r, channel)]
             if exclude_marketing:
@@ -804,7 +815,14 @@ async def list_customers(
                 ]
             customers = _annotate_customer_matches(rows, search)
         else:
-            customers = repo.find_many(filter_dict, skip=skip, limit=limit)
+            try:
+                customers = repo.find_many(
+                    filter_dict, skip=skip, limit=limit, strict=True
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503, detail=CUSTOMERS_UNAVAILABLE
+                ) from exc
 
         # OS-026: the online-segment list drives the Online-customers screen's
         # Orders / Lifetime columns -- fields nothing persists. Enrich the page
@@ -816,7 +834,12 @@ async def list_customers(
 
         from ..utils.pagination import paginate
 
-        total = repo.count(filter_dict) if not search else len(customers)
+        try:
+            total = (
+                repo.count(filter_dict, strict=True) if not search else len(customers)
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
         page = (skip // limit) + 1 if limit > 0 else 1
         result = paginate(customers, page=page, page_size=limit, total=total)
         # Keep backward compat: also include "customers" key
@@ -1053,10 +1076,13 @@ async def search_customers(
     repo = get_customer_repository()
 
     if repo is not None:
-        customers = _annotate_customer_matches(
-            repo.search_customers(q, current_user.get("active_store_id")), q
-        )
-        return {"customers": customers}
+        try:
+            rows = repo.search_customers(
+                q, current_user.get("active_store_id"), strict=True
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
+        return {"customers": _annotate_customer_matches(rows, q)}
 
     # No database available - return empty
     return {"customers": []}
@@ -1085,7 +1111,10 @@ async def search_customer_by_phone(
     # so partial typing ("9876") surfaces matches as the user types.
     # find_by_mobile ORs phone+mobile; the partial search must too, since
     # TechCherry-imported docs carry the number under `phone`.
-    exact = repo.find_by_mobile(digits)
+    try:
+        exact = repo.find_by_mobile(digits, strict=True)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
     if exact:
         _annotate_customer_matches([exact], digits)
         return {"customers": [exact], "customer": exact}
@@ -1095,9 +1124,11 @@ async def search_customer_by_phone(
     # silently misses anyone billed under a relative's account. (Patient
     # sub-docs only ever store `mobile`; top-level `phone` is the TechCherry
     # import field.)
-    matches = _annotate_customer_matches(
-        repo.search(digits, ["mobile", "phone", "patients.mobile"]), digits
-    )
+    try:
+        rows = repo.search(digits, ["mobile", "phone", "patients.mobile"], strict=True)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
+    matches = _annotate_customer_matches(rows, digits)
     return {
         "customers": matches,
         "customer": matches[0] if matches else None,

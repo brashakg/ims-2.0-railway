@@ -102,7 +102,7 @@ class _OrderRepo:
     def __init__(self, docs):
         self.docs = docs
 
-    def find_by_store(self, store_id, from_date=None, to_date=None, status=None):
+    def find_by_store(self, store_id, from_date=None, to_date=None, status=None, strict=False):
         return [dict(d) for d in self.docs]
 
 

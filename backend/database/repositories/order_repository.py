@@ -413,16 +413,20 @@ class OrderRepository(BaseRepository):
         """Find order by order number"""
         return self.find_one({"order_number": order_number})
     
-    def find_by_customer(self, customer_id: str, limit: int = 50) -> List[Dict]:
+    def find_by_customer(
+        self, customer_id: str, limit: int = 50, strict: bool = False
+    ) -> List[Dict]:
         """Find orders for customer"""
         return self.find_many(
             {"customer_id": customer_id},
             sort=[("created_at", -1)],
-            limit=limit
+            limit=limit,
+            strict=strict,
         )
     
     def find_by_store(self, store_id: str, from_date: date = None,
-                      to_date: date = None, status: str = None) -> List[Dict]:
+                      to_date: date = None, status: str = None,
+                      strict: bool = False) -> List[Dict]:
         """Find orders for store with optional filters.
         Handles both camelCase (storeId) and snake_case (store_id) field names.
 
@@ -450,7 +454,9 @@ class OrderRepository(BaseRepository):
             camel["orderStatus"] = status
 
         filter = {"$or": [snake, camel]}
-        return self.find_many(filter, sort=[("created_at", -1)], limit=500)
+        return self.find_many(
+            filter, sort=[("created_at", -1)], limit=500, strict=strict
+        )
     
     def find_by_salesperson(self, user_id: str, from_date: date = None, 
                             to_date: date = None) -> List[Dict]:

@@ -318,7 +318,7 @@ class BaseRepository(ABC, Generic[T]):
         """
         return self.update(id, {"is_active": False, "deleted_at": utc_now_naive()})
 
-    def count(self, filter: Dict = None) -> int:
+    def count(self, filter: Dict = None, strict: bool = False) -> int:
         """
         Count documents
 
@@ -332,6 +332,8 @@ class BaseRepository(ABC, Generic[T]):
             return self.collection.count_documents(filter or {})
         except Exception as e:
             print(f"Error counting {self.entity_name}s: {e}")
+            if strict:
+                raise
             return 0
 
     def exists(self, filter: Dict) -> bool:
@@ -410,9 +412,11 @@ class BaseRepository(ABC, Generic[T]):
         filter: Dict = None,
         skip: int = 0,
         limit: int = 100,
+        strict: bool = False,
     ) -> List[Dict]:
         """
-        Tokenized text search across fields.
+        Tokenized text search across fields. ``strict``: a database error
+        RAISES instead of reading as "no matches" (find_many's strict).
 
         A multi-word query is split on whitespace; EVERY token must match at
         least one of `fields` (case-insensitive), and ALL tokens must match
@@ -437,9 +441,11 @@ class BaseRepository(ABC, Generic[T]):
         """
         try:
             query = self._search_query(text, fields, filter)
-            return self.find_many(query, skip=skip, limit=limit)
+            return self.find_many(query, skip=skip, limit=limit, strict=strict)
         except Exception as e:
             print(f"Error searching {self.entity_name}s: {e}")
+            if strict:
+                raise
             return []
 
     def find_ranked(

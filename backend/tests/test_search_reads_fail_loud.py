@@ -1,0 +1,99 @@
+"""R16 / Codex PR-1435 round 2 (R2-A): a failed customer or order read must
+answer 503 (the global search and the lists then show "Could not search ...
+Retry"), never a 200 with an empty list that reads "No customer matches" /
+"No order matches". Drives the REAL repositories over a collection whose reads
+fail like a dropped Mongo connection; a healthy collection is the control."""
+
+import asyncio
+from datetime import datetime, timezone
+import os
+
+os.environ.setdefault("JWT_SECRET_KEY", "test-key-search-fail-loud")
+
+import pytest  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+from pymongo.errors import AutoReconnect  # noqa: E402
+
+from strict_fakes import StrictDB  # noqa: E402
+from database.repositories.customer_repository import CustomerRepository  # noqa: E402
+from database.repositories.order_repository import OrderRepository  # noqa: E402
+from api.routers import customers as cust_mod  # noqa: E402
+from api.routers.orders import lists as order_lists  # noqa: E402
+
+MANAGER = {"user_id": "u-m", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
+ADMIN = {"user_id": "u-a", "roles": ["ADMIN"], "store_ids": ["S1"], "active_store_id": "S1"}
+
+
+def _db():
+    db = StrictDB()
+    db.seed("customers", [{"customer_id": "C1", "name": "Audit Kumar", "mobile": "9810000001", "home_store_id": "S1"}])
+    db.seed("orders", [{"order_id": "O1", "order_number": "BV-1", "store_id": "S1", "customer_id": "C1",
+                        "customer_name": "Audit Kumar", "status": "CONFIRMED",
+                        "created_at": datetime.now(timezone.utc).replace(tzinfo=None)}])
+    return db
+
+
+def _break(coll):
+    def boom(*a, **k):
+        raise AutoReconnect("injected read failure")
+
+    for name in ("find", "find_one", "count_documents"):
+        setattr(coll, name, boom)
+
+
+@pytest.fixture
+def wired(monkeypatch):
+    db = _db()
+    crepo, orepo = CustomerRepository(db["customers"]), OrderRepository(db["orders"])
+    monkeypatch.setattr(cust_mod, "get_customer_repository", lambda: crepo)
+    monkeypatch.setattr(order_lists, "get_order_repository", lambda: orepo)
+    monkeypatch.setattr(order_lists, "_stamp_status_actor_names", lambda rows: None)
+    return db
+
+
+def _customer_calls(user):
+    return [
+        lambda: cust_mod.list_customers(search="audit", customer_type=None, exclude_marketing=False,
+                                        channel=None, store_id=None, skip=0, limit=8, current_user=user),
+        lambda: cust_mod.list_customers(search=None, customer_type=None, exclude_marketing=False,
+                                        channel=None, store_id=None, skip=0, limit=8, current_user=user),
+        lambda: cust_mod.search_customers(q="audit", current_user=user),
+        lambda: cust_mod.search_customer_by_phone(phone="98100", current_user=user),
+    ]
+
+
+def _order_calls(user):
+    return [
+        lambda: order_lists.list_orders(store_id=None, status=None, customer_id=None, from_date=None,
+                                        to_date=None, skip=0, limit=50, current_user=user),
+        lambda: order_lists.list_orders(store_id=None, status=None, customer_id="C1", from_date=None,
+                                        to_date=None, skip=0, limit=50, current_user=user),
+    ]
+
+
+@pytest.mark.parametrize("user", [MANAGER, ADMIN], ids=["store-manager", "admin"])
+def test_healthy_reads_find_the_rows(wired, user):
+    for call in _customer_calls(user)[:3]:
+        out = asyncio.run(call())
+        assert len(out["customers"]) == 1
+    assert asyncio.run(_customer_calls(user)[3]())["customers"]
+    for call in _order_calls(user):
+        assert len(asyncio.run(call())["orders"]) == 1
+
+
+@pytest.mark.parametrize("user", [MANAGER, ADMIN], ids=["store-manager", "admin"])
+def test_failed_customer_reads_answer_503_never_no_matches(wired, user):
+    _break(wired["customers"])
+    for call in _customer_calls(user):
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call())
+        assert e.value.status_code == 503
+
+
+@pytest.mark.parametrize("user", [MANAGER, ADMIN], ids=["store-manager", "admin"])
+def test_failed_order_reads_answer_503_never_no_matches(wired, user):
+    _break(wired["orders"])
+    for call in _order_calls(user):
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call())
+        assert e.value.status_code == 503

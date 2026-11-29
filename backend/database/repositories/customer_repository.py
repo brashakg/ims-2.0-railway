@@ -19,11 +19,15 @@ class CustomerRepository(BaseRepository):
     def id_field(self) -> str:
         return "customer_id"
     
-    def find_by_mobile(self, mobile: str) -> Optional[Dict]:
+    def find_by_mobile(self, mobile: str, strict: bool = False) -> Optional[Dict]:
         # TechCherry-imported customers store the number under `phone`;
         # natively-created docs use `mobile`. Match either so a lookup by
-        # number resolves both data sources.
-        return self.find_one({"$or": [{"phone": mobile}, {"mobile": mobile}]})
+        # number resolves both data sources. ``strict``: a failed read RAISES
+        # (find_one reads it as "no such customer").
+        q = {"$or": [{"phone": mobile}, {"mobile": mobile}]}
+        if strict:
+            return self._clean_id(self.collection.find_one(q))
+        return self.find_one(q)
     
     def find_by_patient_mobile(self, mobile: str) -> Optional[Dict]:
         """The account that carries `mobile` as a FAMILY MEMBER's number
@@ -47,7 +51,9 @@ class CustomerRepository(BaseRepository):
     def find_by_gstin(self, gstin: str) -> Optional[Dict]:
         return self.find_one({"gstin": gstin})
     
-    def search_customers(self, query: str, store_id: str = None) -> List[Dict]:
+    def search_customers(
+        self, query: str, store_id: str = None, strict: bool = False
+    ) -> List[Dict]:
         # Match the account holder's name + both phone fields + email, AND any
         # family member under the account (patients[].name / .mobile) -- searching
         # a patient's name or number must surface their customer record (the bug:
@@ -66,6 +72,7 @@ class CustomerRepository(BaseRepository):
             query,
             ["name", "mobile", "phone", "email", "patients.name", "patients.mobile"],
             store_filter,
+            strict=strict,
         )
     
     def find_b2b_customers(self, store_id: str = None) -> List[Dict]:
