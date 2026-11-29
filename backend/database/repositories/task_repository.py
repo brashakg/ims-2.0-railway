@@ -5,6 +5,7 @@ Task and SOP data access operations
 """
 from typing import List, Optional, Dict
 from datetime import datetime, timedelta
+from api.utils.event_time import utc_now_naive
 from .base_repository import BaseRepository
 
 
@@ -40,7 +41,7 @@ class TaskRepository(BaseRepository):
         # ``push`` appends in the SAME write (e.g. the task note trail), so
         # two notes at once can never overwrite each other.
         try:
-            data["updated_at"] = datetime.now()
+            data["updated_at"] = utc_now_naive()
             result = self.collection.update_one({self.id_field: id}, {"$set": data, "$push": push})
             return result.modified_count > 0
         except Exception as e:
@@ -76,7 +77,7 @@ class TaskRepository(BaseRepository):
     def find_overdue(self, store_id: str = None) -> List[Dict]:
         filter = {
             "status": {"$in": ["OPEN", "IN_PROGRESS"]},
-            "due_at": {"$lt": datetime.now()}
+            "due_at": {"$lt": utc_now_naive()}
         }
         if store_id:
             filter["store_id"] = store_id
@@ -104,13 +105,13 @@ class TaskRepository(BaseRepository):
     def start_task(self, task_id: str) -> bool:
         return self.update(task_id, {
             "status": "IN_PROGRESS",
-            "started_at": datetime.now()
+            "started_at": utc_now_naive()
         })
     
     def complete_task(self, task_id: str, notes: str = "") -> bool:
         return self.update(task_id, {
             "status": "COMPLETED",
-            "completed_at": datetime.now(),
+            "completed_at": utc_now_naive(),
             "completion_notes": notes
         })
     
@@ -118,7 +119,7 @@ class TaskRepository(BaseRepository):
         return self.update(task_id, {
             "status": "ESCALATED",
             "escalated_to": escalate_to,
-            "escalated_at": datetime.now(),
+            "escalated_at": utc_now_naive(),
             "escalation_level": level
         })
     
@@ -126,5 +127,5 @@ class TaskRepository(BaseRepository):
         return self.update(task_id, {
             "assigned_to": new_assignee,
             "reassigned_by": reassigned_by,
-            "reassigned_at": datetime.now()
+            "reassigned_at": utc_now_naive()
         })

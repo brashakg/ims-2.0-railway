@@ -6,7 +6,8 @@ Abstract base class for all repositories
 
 from abc import ABC, abstractmethod
 from typing import List, Optional, Dict, Any, TypeVar, Generic
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from api.utils.event_time import utc_now_naive
 import re
 import uuid
 
@@ -61,11 +62,35 @@ class BaseRepository(ABC, Generic[T]):
 
     def _add_timestamps(self, data: Dict, is_update: bool = False) -> Dict:
         """Add created_at/updated_at timestamps"""
-        now = datetime.now()
+        now = utc_now_naive()
         if not is_update:
-            data["created_at"] = now
+            data["created_at"] = BaseRepository._supplied_instant(data.get("created_at"), now) or now
         data["updated_at"] = now
         return data
+
+    @staticmethod
+    def _supplied_instant(value: Any, now: datetime) -> Optional[datetime]:
+        """A caller-supplied creation instant worth keeping (RUN-02).
+
+        Only an UNAMBIGUOUS instant is kept: an aware datetime or an ISO string
+        carrying its offset ("Z", "+00:00", "+05:30"). A naive value cannot say
+        which clock wrote it (legacy callers pass the host's local
+        datetime.now()), so it is replaced by the UTC clock as before. A value
+        more than five minutes ahead of the clock is not a real past event and
+        is replaced too. Stored in the BSON naive-UTC frame like every other row.
+        """
+        if isinstance(value, str) and value.strip():
+            try:
+                value = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        if not isinstance(value, datetime) or value.tzinfo is None:
+            return None
+        try:
+            instant = value.astimezone(timezone.utc).replace(tzinfo=None)
+        except (ValueError, OverflowError):
+            return None
+        return instant if instant <= now + timedelta(minutes=5) else None
 
     @staticmethod
     def _clean_id(doc: Optional[Dict]) -> Optional[Dict]:
@@ -148,6 +173,18 @@ class BaseRepository(ABC, Generic[T]):
             print(f"Error finding {self.entity_name}: {e}")
             return None
 
+    def read_or_raise(self, id: str) -> Optional[Dict]:
+        """The stored document, None only when there truly is none. A failed
+        read RAISES: find_by_id swallows it into None, which money doors must
+        not take for "absent" (an unreadable account is not an empty one, an
+        unreadable bill is not a live one)."""
+        return self._clean_id(self.collection.find_one({self.id_field: id}))
+
+    def is_absent(self, id: str) -> bool:
+        """True only when the database confirms there is no such document.
+        RAISES on a database error (find_by_id reports that as None too)."""
+        return self.collection.find_one({self.id_field: id}) is None
+
     def find_one(self, filter: Dict, *, strict: bool = False) -> Optional[Dict]:
         """
         Find single document by filter
@@ -173,11 +210,11 @@ class BaseRepository(ABC, Generic[T]):
         sort: List[tuple] = None,
         skip: int = 0,
         limit: int = 100,
-        *,
         strict: bool = False,
     ) -> List[Dict]:
         """
-        Find multiple documents
+        Find multiple documents. ``strict``: a database error RAISES instead of
+        reading as an empty list (for screens where empty must mean empty).
 
         Args:
             filter: MongoDB filter
@@ -201,12 +238,18 @@ class BaseRepository(ABC, Generic[T]):
 
             return [self._clean_id(doc) for doc in cursor]
         except Exception as e:
+            print(f"Error finding {self.entity_name}s: {e}")
             if strict:
                 raise
-            print(f"Error finding {self.entity_name}s: {e}")
             return []
 
-    def update(self, id: str, data: Dict) -> bool:
+    def update(
+        self,
+        id: str,
+        data: Dict,
+        expected: Optional[Dict] = None,
+        add_to_set: Optional[Dict] = None,
+    ) -> bool:
         """
         Update document by ID
 
@@ -219,9 +262,18 @@ class BaseRepository(ABC, Generic[T]):
         """
         try:
             # Add updated timestamp
-            data["updated_at"] = datetime.now()
+            data["updated_at"] = utc_now_naive()
 
-            result = self.collection.update_one({self.id_field: id}, {"$set": data})
+            # ``expected``: extra field values the stored row must still hold
+            # (a compare-and-set); no match -> False, nothing written.
+            # ``add_to_set``: {list_field: value} appended in the SAME write, so
+            # the value lands if and only if the $set does.
+            ops: Dict = {"$set": data}
+            if add_to_set:
+                ops["$addToSet"] = add_to_set
+            result = self.collection.update_one(
+                {self.id_field: id, **(expected or {})}, ops
+            )
             return result.modified_count > 0
         except Exception as e:
             print(f"Error updating {self.entity_name}: {e}")
@@ -235,7 +287,7 @@ class BaseRepository(ABC, Generic[T]):
         False when another write got there first -- the caller refuses rather
         than overwriting it. A database error RAISES: it is never reported as
         a lost race."""
-        data["updated_at"] = datetime.now()
+        data["updated_at"] = utc_now_naive()
         update: Dict = {"$set": data}
         if unset:
             update["$unset"] = {field: "" for field in unset}
@@ -272,7 +324,7 @@ class BaseRepository(ABC, Generic[T]):
         Returns:
             Success boolean
         """
-        return self.update(id, {"is_active": False, "deleted_at": datetime.now()})
+        return self.update(id, {"is_active": False, "deleted_at": utc_now_naive()})
 
     def count(self, filter: Dict = None, *, strict: bool = False) -> int:
         """
@@ -344,7 +396,7 @@ class BaseRepository(ABC, Generic[T]):
             Number updated
         """
         try:
-            data["updated_at"] = datetime.now()
+            data["updated_at"] = utc_now_naive()
             result = self.collection.update_many(filter, {"$set": data})
             return result.modified_count
         except Exception as e:
