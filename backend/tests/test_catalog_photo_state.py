@@ -404,6 +404,11 @@ def test_pending_is_unavailable_while_brand_master_cannot_be_read(monkeypatch):
     assert out["pending"] is None
     assert out["in_catalog"] == 4 and out["no_photo"] == 1
     assert online_summary(db)["catalog"]["pending"] is None
+    # The Online Store push screen's products pending is the SAME rule (D102
+    # sibling): unknown, never a silently low number.
+    from api.routers.online_store_push import _product_counts
+
+    assert _product_counts(db)["pending"] is None
     # A refusal that is a real answer (brand switched off) is not "unknown".
     monkeypatch.setattr(
         catalog_dictionary,
@@ -413,6 +418,7 @@ def test_pending_is_unavailable_while_brand_master_cannot_be_read(monkeypatch):
     assert catalog_counts(db)["pending"] == 0
     monkeypatch.setattr(catalog_dictionary, "brand_website_refusal", lambda db, brand: None)
     assert catalog_counts(db)["pending"] == 3
+    assert _product_counts(db)["pending"] == 3
 
 
 def test_pending_drops_when_the_shopify_writeback_clears_the_flag_and_never_rises():

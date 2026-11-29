@@ -563,3 +563,18 @@ describe('the cutover press speaks through the same builder as the per-entity pr
     expect(toastCalls.find((t) => t.kind === 'success')!.msg).toContain('25 processed');
   });
 });
+
+describe('products pending while Brand Master cannot be read (D102)', () => {
+  it('says "not available right now" with Retry, never a low number', async () => {
+    const s = status();
+    s.counts.products = { staged: 40, pushed: 0, pending: null } as any;
+    (pushApi.getStatus as any).mockResolvedValue(s);
+    render(<OnlineShopifySyncPage />);
+    const cell = await screen.findByTestId('products-pending-unavailable');
+    expect(cell.textContent).toMatch(/pending: not available right now/);
+    expect(screen.queryByTestId('publish-counter')).toBeNull();
+    const calls = (pushApi.getStatus as any).mock.calls.length;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect((pushApi.getStatus as any).mock.calls.length).toBeGreaterThan(calls));
+  });
+});

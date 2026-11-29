@@ -924,6 +924,23 @@ def _in_catalog(doc: Dict[str, Any]) -> bool:
     return doc.get("is_active") is not False and not in_needs_review(doc)
 
 
+def pending_unreadable(doc: Dict[str, Any], state: Dict[str, Any]) -> bool:
+    """D102, the ONE rule both pending figures (Catalog 'Waiting to push' and
+    the Online Store screen's products pending) use: True when the push gate
+    could not be read (Brand Master / the row itself unreadable) for a row that
+    would otherwise be waiting -- the count is then unknown (None), never a
+    number that silently leaves it out."""
+    from .shopify_push import is_variant_of
+
+    return bool(
+        not state.get("queued")
+        and isinstance(doc.get("ecom"), dict)
+        and doc["ecom"].get("locally_modified")
+        and not is_variant_of(doc)
+        and "could not be read" in str(state.get("note") or "")
+    )
+
+
 def catalog_counts(db) -> Optional[Dict[str, Optional[int]]]:
     """The Catalog screen's counts row, tallied over catalog_products with the
     SAME doc_online_state the per-row columns use (push gate included) -- so
@@ -959,23 +976,13 @@ def catalog_counts(db) -> Optional[Dict[str, Optional[int]]]:
     try:
         from .product_master import in_needs_review, resolve_category, stamp_ordered_drafts
 
-        from .shopify_push import is_variant_of
-
         docs = stamp_ordered_drafts(list(prods.find({}, {"_id": 0})), _coll(db, "products"))
         pending_unknown = False
         for doc in docs:
             state = doc_online_state(db, doc)
             if state["queued"]:
                 out["pending"] += 1
-            elif (
-                # D102: the gate could not be read for a row that would
-                # otherwise be waiting (Brand Master / its own row unreadable):
-                # the figure is unknown, never a number that leaves it out.
-                isinstance(doc.get("ecom"), dict)
-                and doc["ecom"].get("locally_modified")
-                and not is_variant_of(doc)
-                and "could not be read" in str(state["note"] or "")
-            ):
+            elif pending_unreadable(doc, state):
                 pending_unknown = True
             if in_needs_review(doc):
                 out["needs_review"] += 1
