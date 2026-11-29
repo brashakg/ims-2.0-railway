@@ -113,6 +113,13 @@ def _set_path(doc: Dict[str, Any], key: str, value) -> None:
     """
     parts = key.split(".")
     cur: Any = doc
+    if "$" in parts:
+        # This used to REPLACE the whole array with {"$": {...}} -- silently
+        # destroying it (money_guard's balance_after stamp wiped the
+        # idempotency markers it had just written).
+        raise UnsupportedMongoFeature(
+            "the positional operator in an update path (%r) is not implemented" % key
+        )
     for part in parts[:-1]:
         if part.isdigit():
             raise UnsupportedMongoFeature(
@@ -128,6 +135,48 @@ def _set_path(doc: Dict[str, Any], key: str, value) -> None:
             "positional/array dotted paths (%r) are not implemented" % key
         )
     cur[parts[-1]] = value
+
+
+def _apply_positional(doc: Dict[str, Any], update: Dict[str, Any], flt) -> Dict[str, Any]:
+    """Mongo's positional ``$`` in a ``$set`` key (``"cards.$.dismissed"``):
+    write into the FIRST array element the query matched on that array
+    (``{"cards.customer_id": X}``). Applied here, directly on ``doc``; the
+    rest of the update is returned for the ordinary path. Before this a
+    positional key fell through ``_set_path`` and REPLACED the array with
+    ``{"$": {...}}`` -- a corrupted doc a test could pass over. Only ``$set``
+    with plain conditions on the array is modelled (other operators keep
+    their old handling); a query that matched no element raises, as Mongo
+    itself does."""
+    sets = update.get("$set") or {}
+    pos = {k: v for k, v in sets.items() if "$" in k.split(".")}
+    if not pos:
+        return update
+    for key, value in pos.items():
+        parts = key.split(".")
+        i = parts.index("$")
+        arr_path, rest = ".".join(parts[:i]), ".".join(parts[i + 1:])
+        conds = {
+            k[len(arr_path) + 1:]: v for k, v in (flt or {}).items()
+            if k.startswith(arr_path + ".")
+        }
+        arr = _get_path(doc, arr_path)
+        if not conds or not isinstance(arr, list):
+            raise MongoWriteError(
+                "The positional operator did not find the match needed from the query."
+            )
+        idx = next(
+            (n for n, el in enumerate(arr) if isinstance(el, dict) and matches(el, conds)),
+            None,
+        )
+        if idx is None:
+            raise MongoWriteError(
+                "The positional operator did not find the match needed from the query."
+            )
+        if rest:
+            _set_path(arr[idx], rest, value)
+        else:
+            arr[idx] = value
+    return {**update, "$set": {k: v for k, v in sets.items() if k not in pos}}
 
 
 def _del_path(doc: Dict[str, Any], key: str) -> None:
@@ -313,7 +362,7 @@ class _Cursor:
         return len(self._materialise())
 
 
-_UPDATE_OPS = {"$set", "$unset", "$push", "$inc", "$setOnInsert", "$addToSet", "$pull"}
+_UPDATE_OPS = {"$set", "$unset", "$push", "$inc", "$setOnInsert", "$addToSet", "$pull", "$pullAll"}
 
 
 class StrictCollection:
@@ -407,9 +456,15 @@ class StrictCollection:
             arr = _get_path(doc, k)
             if not isinstance(arr, list):
                 arr = []
-            if v not in arr:
-                arr.append(v)
+            # $each adds every listed value (real Mongo); a bare value is one.
+            for item in (v["$each"] if isinstance(v, dict) and "$each" in v else [v]):
+                if item not in arr:
+                    arr.append(item)
             _set_path(doc, k, arr)
+        for k, v in (update.get("$pullAll") or {}).items():
+            arr = _get_path(doc, k)
+            if isinstance(arr, list):
+                _set_path(doc, k, [x for x in arr if x not in v])
         for k, v in (update.get("$pull") or {}).items():
             arr = _get_path(doc, k)
             if isinstance(arr, list):
@@ -448,7 +503,7 @@ class StrictCollection:
     def update_one(self, filter, update, upsert=False, **kwargs):
         for d in self.docs:
             if matches(d, filter):
-                self._apply(d, update)
+                self._apply(d, _apply_positional(d, update, filter))
                 return type(
                     "R", (), {"matched_count": 1, "modified_count": 1, "upserted_id": None}
                 )()
@@ -489,7 +544,7 @@ class StrictCollection:
         for d in self.docs:
             if matches(d, filter):
                 before = copy.deepcopy(d)
-                self._apply(d, update or {})
+                self._apply(d, _apply_positional(d, update or {}, filter))
                 return _project(d if return_document else before, projection)
         if upsert:
             # The atomic CLAIM shape (an upsert keyed on a unique field with
@@ -672,3 +727,25 @@ class OrdersAt:
 
     def ids_in_stores(self, order_ids, store_ids):
         return set(order_ids) if self.store_id in store_ids else set()
+
+
+class MemAuditRepo:
+    """An in-memory AuditRepository with the one guarantee callers rely on:
+    ``log_id`` (= ``_id``) is unique. Callable, returning itself, so it can
+    stand in for a ``get_audit_repository`` factory directly."""
+
+    def __init__(self):
+        self.rows = {}
+
+    def __call__(self):
+        return self
+
+    def find_by_id(self, log_id):
+        return self.rows.get(log_id)
+
+    def create(self, row):
+        log_id = row.setdefault("log_id", f"AUD-{len(self.rows)}")
+        if log_id in self.rows:
+            return None  # DuplicateKeyError, swallowed like AuditRepository
+        self.rows[log_id] = row
+        return row
