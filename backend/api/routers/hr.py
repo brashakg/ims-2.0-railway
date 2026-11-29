@@ -1399,8 +1399,12 @@ async def mark_attendance(
                 current_user, before, data, changed
             )
         # Compare-and-set on the marker: never overwrite an audit another
-        # correction still owes (it landed after our read).
-        _update_day_row(attendance_repo, row_id, data, expected=_NO_PENDING)
+        # correction still owes (it landed after our read); and on the values
+        # read, so the audit's before-state is the value really replaced.
+        _update_day_row(
+            attendance_repo, row_id, data,
+            expected=_as_read(before, ("store_id", "status", "check_in", "check_out")),
+        )
         if changed:
             _settle_after_write_or_503(attendance_repo, {**before, **data})
     else:
@@ -1448,11 +1452,16 @@ def _audit_attendance_edit(current_user, attendance_id, before, after, changed, 
     Fail-soft (SYSTEM_INTENT 'Audit Everything', but the correction must not 500
     because the audit write hiccuped): returns False when the row was not
     written, so the caller keeps the row's audit_pending marker. Records
-    before/after states + the set of changed fields, keyed entity ATTENDANCE."""
+    before/after states + the set of changed fields, keyed entity ATTENDANCE.
+
+    True ONLY when the row is known to be in the trail: a missing audit
+    repository is "not written" (Codex PR-1433 r3 R3-A), and a refused or
+    unacknowledged insert under a fixed log_id is confirmed by reading that id
+    back (an overlapping identical retry may have written it first, R3-B)."""
     try:
         audit_repo = get_audit_repository()
         if audit_repo is None:
-            return True
+            return False
         doc = {
             "action": "ATTENDANCE_EDIT",
             "entity_type": "ATTENDANCE",
@@ -1471,7 +1480,9 @@ def _audit_attendance_edit(current_user, attendance_id, before, after, changed, 
         }
         if log_id:
             doc["log_id"] = log_id
-        return audit_repo.create(doc) is not None
+        if audit_repo.create(doc) is not None:
+            return True
+        return bool(log_id) and audit_repo.find_by_id(log_id) is not None
     except Exception:  # noqa: BLE001 - audit must never break the correction
         return False
 
@@ -1491,6 +1502,15 @@ def _pending_attendance_audit(current_user, before: dict, data: dict, changed: l
 
 
 _NO_PENDING = {"audit_pending": None}  # matches a missing or cleared marker
+
+
+def _as_read(before: dict, fields) -> dict:
+    """Compare-and-set filter for a correction: no audit still owed, and every
+    field it writes still holds the value this request read. A correction
+    another manager completed in between (Codex PR-1433 r3 R3-C) makes the
+    write a 409 instead of an audit row whose before-state was never the
+    stored value. None matches a missing or null field."""
+    return {**_NO_PENDING, **{k: before.get(k) for k in fields}}
 
 
 def _settle_or_503(attendance_repo, row: dict) -> None:
@@ -1671,8 +1691,11 @@ async def edit_attendance(
         updates["audit_pending"] = _pending_attendance_audit(
             current_user, before, updates, changed
         )
-        # Compare-and-set on the marker (see POST /attendance/mark).
-        _update_day_row(attendance_repo, row_id, updates, expected=_NO_PENDING)
+        # Compare-and-set on the marker and the values read (see POST /attendance/mark).
+        _update_day_row(
+            attendance_repo, row_id, updates,
+            expected=_as_read(before, [k for k in updates if k not in ("edited_by", "edited_at", "audit_pending")]),
+        )
     after = {**before, **updates}
     if changed:
         _settle_after_write_or_503(attendance_repo, after)

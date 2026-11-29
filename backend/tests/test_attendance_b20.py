@@ -727,3 +727,89 @@ def test_d84_failed_audit_insert_is_503_and_identical_retry_audits_once(real, mo
     assert not coll.find_one({"_id": rid}).get("audit_pending")
     assert _correct(c, door, rid, "HALF_DAY").status_code == 200  # third press: still one
     assert len([a for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]) == 1
+
+
+# ------------------------------------------------- Codex PR-1433 round 3 (R3-A/B/C)
+
+
+@pytest.mark.parametrize("door", ["put", "mark"])
+def test_r3a_missing_audit_repository_keeps_the_obligation(real, monkeypatch, door):
+    """R3-A: the audit repository disappears right after the correction lands.
+    Never 200 with the audit forgotten: 503 (D84 wording), marker kept, and the
+    healthy retry -- by another manager -- writes ONE row in the original
+    actor's name."""
+    c, coll, audit = real
+    _seed(c)
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    monkeypatch.setattr(hr, "get_audit_repository", lambda: None)
+    r = _correct(c, door, rid, "HALF_DAY")
+    assert r.status_code == 503, r.text
+    assert _D84 in r.text
+    row = coll.find_one({"_id": rid})
+    assert row["status"] == "HALF_DAY" and row["audit_pending"]["user_id"] == "adm"
+    monkeypatch.setattr(hr, "get_audit_repository", lambda: audit)
+    other = _headers(["STORE_MANAGER"], user_id="mgr-2", store_id="S1")
+    if door == "put":
+        r2 = c.put(f"/api/v1/hr/attendance/{rid}", headers=other, json={"status": "HALF_DAY"})
+    else:
+        r2 = c.post("/api/v1/hr/attendance/mark", headers=other, json={"employee_id": "emp-a", "store_id": "S1", "date": DAY, "status": "HALF_DAY"})
+    assert r2.status_code == 200, r2.text
+    edits = [a for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]
+    assert [(a["user_id"], a["before_state"]["status"], a["after_state"]["status"]) for a in edits] == [("adm", "PRESENT", "HALF_DAY")]
+    assert not coll.find_one({"_id": rid}).get("audit_pending")
+
+
+@pytest.mark.parametrize("door", ["put", "mark"])
+def test_r3b_overlapping_identical_retry_whose_audit_the_other_wrote_is_saved(real, monkeypatch, door):
+    """R3-B: two identical retries settle the same owed audit. The one whose
+    existence check missed and whose insert is refused (the other wrote the
+    fixed log_id first) confirms the row by its id: 200, one row -- not a
+    spurious 503."""
+    c, coll, audit = real
+    _seed(c)
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    create = audit.create
+    monkeypatch.setattr(audit, "create", lambda row: None)
+    assert _correct(c, door, rid, "HALF_DAY").status_code == 503  # audit owed
+    find = audit.find_by_id
+    seen = {"n": 0}
+
+    def find_misses_once(log_id):
+        seen["n"] += 1
+        return None if seen["n"] == 1 else find(log_id)
+
+    def other_request_wins(row):
+        create(dict(row))  # the overlapping request's insert landed first
+        return None  # ours: refused on the duplicate log_id
+
+    monkeypatch.setattr(audit, "find_by_id", find_misses_once)
+    monkeypatch.setattr(audit, "create", other_request_wins)
+    r = _correct(c, door, rid, "HALF_DAY")
+    assert r.status_code == 200, r.text
+    assert len([a for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]) == 1
+    assert not coll.find_one({"_id": rid}).get("audit_pending")
+
+
+@pytest.mark.parametrize("door", ["put", "mark"])
+def test_r3c_correction_over_a_change_made_after_its_read_is_refused(real, monkeypatch, door):
+    """R3-C: manager 1 reads PRESENT; manager 2's HALF_DAY correction completes
+    in between; manager 1's ABSENT must not land with an audit row claiming
+    PRESENT -> ABSENT. It is a 409 and the stored day keeps HALF_DAY."""
+    c, coll, audit = real
+    _seed(c)
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    settle = hr._settle_or_503
+
+    def other_manager_completes_first(repo, row):
+        settle(repo, row)
+        coll.update_one({"_id": rid}, {"$set": {"status": "HALF_DAY"}})
+
+    monkeypatch.setattr(hr, "_settle_or_503", other_manager_completes_first)
+    r = _correct(c, door, rid, "ABSENT")
+    assert r.status_code == 409, r.text
+    assert coll.find_one({"_id": rid})["status"] == "HALF_DAY"
+    assert [a for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"] == []
+    monkeypatch.setattr(hr, "_settle_or_503", settle)
+    assert _correct(c, door, rid, "ABSENT").status_code == 200  # reload + save again
+    edits = [(a["before_state"]["status"], a["after_state"]["status"]) for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]
+    assert edits == [("HALF_DAY", "ABSENT")]
