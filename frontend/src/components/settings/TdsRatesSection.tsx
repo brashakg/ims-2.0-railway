@@ -10,6 +10,7 @@ import { useEffect, useState } from 'react';
 import { Save, RefreshCw, AlertCircle, Loader2, Info, RotateCcw } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { useAuth } from '../../context/AuthContext';
+import { isSuperAdmin } from '../../utils/capabilities';
 import { settingsApi } from '../../services/api/settings';
 import { getErrorMessage } from '../../utils/errorHandler';
 
@@ -28,8 +29,8 @@ const SECTION_LABELS: Record<string, string> = {
 
 export function TdsRatesSection() {
   const toast = useToast();
-  const { hasRole } = useAuth();
-  const canEdit = hasRole?.(['SUPERADMIN']);
+  const { user } = useAuth();
+  const canEdit = isSuperAdmin(user?.roles);
 
   const [rates, setRates] = useState<Record<string, number>>({});
   const [defaults, setDefaults] = useState<Record<string, number>>({});
@@ -125,6 +126,7 @@ export function TdsRatesSection() {
                   <input
                     type="number" step="0.1" min="0" max="30"
                     value={draft[sec] ?? ''}
+                    aria-label={`${SECTION_LABELS[sec] || sec} rate (%)`}
                     disabled={!canEdit}
                     onChange={(e) => setDraft((p) => ({ ...p, [sec]: e.target.value }))}
                     className={`input-field w-24 text-right ${changed ? 'border-amber-400' : ''}`}
@@ -133,6 +135,7 @@ export function TdsRatesSection() {
                   {canEdit && def !== undefined && parseFloat(draft[sec] ?? '') !== def && (
                     <button
                       title="Reset to default"
+                      aria-label={`Reset ${SECTION_LABELS[sec] || sec} to default`}
                       onClick={() => setDraft((p) => ({ ...p, [sec]: String(def) }))}
                       className="text-gray-400 hover:text-gray-600"
                     >

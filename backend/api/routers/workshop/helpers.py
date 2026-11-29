@@ -11,7 +11,12 @@ from fastapi import HTTPException
 from datetime import datetime
 import uuid
 from typing import Optional
-from ...dependencies import get_db, can_access_store_scoped
+from ...dependencies import (
+    get_db,
+    get_order_repository,
+    can_access_store_scoped,
+    user_store_scope,
+)
 from ...services.cost_mask import mask_cost
 
 
@@ -46,8 +51,75 @@ def _assert_job_store_access(job: dict, current_user: dict) -> None:
     legacy doc (no store_id) is admin-only -- both handled by
     dependencies.can_access_store_scoped. 404 (not 403) mirrors GET /{id} so the
     job's existence isn't confirmed to a cross-store caller."""
-    if not can_access_store_scoped(job.get("store_id"), current_user):
+    if not _job_in_reach(job, current_user):
         raise HTTPException(status_code=404, detail="Workshop job not found")
+
+
+def _job_in_reach(job, current_user: dict) -> bool:
+    """One job through `_jobs_in_reach`, THE store rule of a workshop job."""
+    return bool(job) and bool(_jobs_in_reach([job], current_user))
+
+
+def _jobs_in_reach(jobs, current_user: dict, strict: bool = False) -> list:
+    """THE store rule of a workshop job (PR #1376 F3): the job's own shop AND
+    its ORDER's shop (the canonical owner) must both be the caller's. A legacy
+    job stamped with one shop but attached to another shop's order -- the
+    L2-WS-F01 create bug wrote those -- and a job whose order cannot be
+    resolved are therefore admin-only until an authorized repair; a correct
+    same-shop job is unchanged. SUPERADMIN/ADMIN reach every job. One order
+    read for the whole list, so a rollup can run it over a shop's jobs; an
+    unreadable order store hides the jobs (fail closed); with `strict` it
+    raises instead, so a count is never an unreadable zero."""
+    jobs = [j for j in (jobs or []) if j]
+    is_cross, stores = user_store_scope(current_user)
+    if is_cross:
+        return jobs
+    mine = [j for j in jobs if can_access_store_scoped(j.get("store_id"), current_user)]
+    order_repo = get_order_repository()
+    if not mine:
+        return []
+    if order_repo is None:
+        if strict:
+            raise RuntimeError("order store unavailable")
+        return []
+    ids = {j.get("order_id") for j in mine if j.get("order_id")}
+    owned = (
+        order_repo.ids_in_stores(ids, stores, strict=True)
+        if strict
+        else order_repo.ids_in_stores(ids, stores)
+    )
+    return [j for j in mine if j.get("order_id") in owned]
+
+
+def _hidden_job_ids(repo, filter_dict: dict, current_user: dict) -> list:
+    """The job_ids matching `filter_dict` that the caller may NOT reach, for a
+    query to exclude: this is how the rule runs BEFORE paging or counting
+    (PR #1376 round 2). Admins hide nothing and pay no read."""
+    # ponytail: an id-only read of the filter's jobs per request, to find what
+    # is normally nothing; drop it once the legacy rows are repaired.
+    if user_store_scope(current_user)[0]:
+        return []
+    keys = repo.find_reach_keys(filter_dict)
+    reachable = {k.get("job_id") for k in _jobs_in_reach(keys, current_user)}
+    return [k.get("job_id") for k in keys if k.get("job_id") not in reachable]
+
+
+def _reachable_page(repo, filter_dict: dict, current_user: dict, *, sort, skip, limit):
+    """(page, total) of the jobs the caller reaches: Mongo pages and counts
+    with the hidden jobs already excluded, so no hidden row uses up a page."""
+    hidden = _hidden_job_ids(repo, filter_dict, current_user)
+    if hidden:
+        filter_dict = {**filter_dict, "job_id": {"$nin": hidden}}
+    jobs = repo.find_many(filter_dict, skip=skip, limit=limit, sort=sort) or []
+    return jobs, repo.count(filter_dict)
+
+
+def _board_jobs(find, store_id, current_user: dict) -> list:
+    """A board list (`repo.find_pending` / `find_overdue` / `find_ready`) with
+    its 100-row cap taken AFTER the rule."""
+    if user_store_scope(current_user)[0]:
+        return find(store_id)
+    return _jobs_in_reach(find(store_id, limit=0), current_user)[:100]
 
 
 def _order_has_rx_required_line(order) -> bool:
@@ -211,6 +283,31 @@ def _stamp_job_actor_names(jobs: list) -> None:
         )
     except Exception:  # noqa: BLE001
         pass
+    # L2-WS-F02: neither create door stores the order's identity on the job,
+    # so the board, the drawer and the printed card showed a blank customer
+    # and order. Read it from the job's own order on the way out (one batched
+    # read; the job already passed THE job rule, which checks this order's
+    # shop). A field the job itself carries wins; nothing is written back.
+    try:
+        need = [j for j in jobs if isinstance(j, dict) and j.get("order_id")]
+        db = get_db() if need else None
+        if db is None:
+            return
+        fields = ("order_number", "customer_name", "customer_phone", "customer_id")
+        orders = {
+            o.get("order_id"): o
+            for o in db.get_collection("orders").find(
+                {"order_id": {"$in": list({j["order_id"] for j in need})}},
+                {"_id": 0, "order_id": 1, **{f: 1 for f in fields}},
+            )
+        }
+        for j in need:
+            o = orders.get(j["order_id"]) or {}
+            for f in fields:
+                if not j.get(f) and o.get(f):
+                    j[f] = o[f]
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def job_to_frontend(job: dict, user: Optional[dict] = None) -> dict:
@@ -267,5 +364,31 @@ def job_to_frontend(job: dict, user: Optional[dict] = None) -> dict:
         else:
             # Keep other fields as-is
             result[key] = value
+
+    # L2-WS-F02: the flat display fields the board, drawer and job card read,
+    # derived from what both create doors DO store. A stored flat field wins.
+    frame = result.get("frameDetails") if isinstance(result.get("frameDetails"), dict) else {}
+    lens = result.get("lensDetails") if isinstance(result.get("lensDetails"), dict) else {}
+    if not result.get("frameName"):
+        name = str(frame.get("name") or "").strip()
+        brand = str(frame.get("brand") or "").strip()
+        result["frameName"] = (
+            f"{brand} {name}" if brand and name and not name.lower().startswith(brand.lower())
+            else (name or brand or None)
+        )
+    if not result.get("lensType"):
+        # POS lens_details: {type, material, index, coatings}; the safety
+        # net's fallback for a catalogue lens: {product_id, name}.
+        kind = lens.get("lens_type") or lens.get("type")
+        result["lensType"] = (
+            " ".join(str(p) for p in (kind, lens.get("material")) if p)
+            if kind
+            else (lens.get("name") or None)
+        )
+    if not result.get("promisedDate"):
+        result["promisedDate"] = result.get("expectedDate") or None
+    # No create door stores a priority; every job is worked as NORMAL.
+    if not result.get("priority"):
+        result["priority"] = "NORMAL"
 
     return mask_cost(result, user, "product")

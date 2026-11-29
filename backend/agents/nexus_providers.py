@@ -419,7 +419,11 @@ async def _sweep_booked_order(db, order, raw, existing, sid: str, live: bool) ->
         fulfilment_clock,
         reconcile_fulfillment,
     )
-    from api.services.shopify_refund import _refund_already_processed, handle_shopify_refund
+    from api.services.shopify_refund import (
+        _refund_already_processed,
+        handle_shopify_refund,
+        import_holds,
+    )
 
     key = f"pull:{sid}:{raw.get('updated_at') or ''}"
     dark = (
@@ -446,12 +450,19 @@ async def _sweep_booked_order(db, order, raw, existing, sid: str, live: bool) ->
             try:
                 res = call()  # the orders/* door is async, the others sync
                 res = (await res if inspect.isawaitable(res) else res) or {}
-                applied = (
-                    bool(res.get("status_synced")) if family == "orders"
+                # A status that landed never hides a customer link that did
+                # not: the mapper's own failure verdict wins (PR #1388).
+                unsettled = family == "orders" and (
+                    res.get("sync_failed")
+                    or ("customer link not repaired" if res.get("customer_link_failed") else None)
+                )
+                applied = not unsettled and (
+                    bool(res.get("status_synced") or res.get("customer_link_repaired"))
+                    if family == "orders"
                     else res.get("status") in _SWEEP_OK[family]
                 )
                 if not applied and (res.get("status"), res.get("reason")) not in _SWEEP_SETTLED:
-                    detail = res.get("reason") or res.get("error") or ""
+                    detail = unsettled or res.get("reason") or res.get("error") or ""
                     error = f"{topic}:{res.get('status')}:{detail}".rstrip(":")
             except Exception as e:  # noqa: BLE001 - one handler never aborts the order
                 error = f"{topic}:{type(e).__name__}: {e}"
@@ -524,6 +535,10 @@ async def _sweep_booked_order(db, order, raw, existing, sid: str, live: bool) ->
                     stored.get("status"), stored.get("shopify_total")
                 ):
                     topic = "orders/updated"
+                # A customer link that failed at booking: the mapper's replay
+                # repairs it, with no other fact to wait for.
+                elif existing.get("customer_link_failed"):
+                    topic = "orders/updated"
             if topic:
                 res = await feed(topic, raw, lambda: map_routed_order(order, db, webhook_id=None, topic=topic))
                 # The transition table kept a finished status while the
@@ -537,7 +552,11 @@ async def _sweep_booked_order(db, order, raw, existing, sid: str, live: bool) ->
             rid = str(r.get("id") or "") if isinstance(r, dict) else ""
             # The handler's own idempotency guard, asked up front so a refund
             # it already queued/credited costs nothing every hour.
-            if rid and not _refund_already_processed(db, rid):
+            # A refund the order-history import claimed and did not finish
+            # is fed too (decision D103(1)): the handler books nothing and
+            # says the import holds it, so the run reports it (status_failed)
+            # instead of passing over it in silence every hour.
+            if rid and (not _refund_already_processed(db, rid) or import_holds(db, rid)):
                 await feed("refunds/create", r, lambda r=r: handle_shopify_refund(db, r, webhook_id=None, topic="refunds/create"))
     except Exception as e:  # noqa: BLE001 - one bad order never aborts the run
         errors.append(f"{type(e).__name__}: {e}")
@@ -817,7 +836,14 @@ async def razorpay_list_payments(db, since_hours: int = 2) -> SyncResult:
 
 async def shiprocket_track_awb(db, awb: str) -> SyncResult:
     """Pull current tracking status for one AWB. Caller iterates over outbound shipments."""
-    cfg = _load_integration_config(db, "shiprocket")
+    # THE Shiprocket credential reader (the adapter's): the same account on
+    # every door, and a saved password that will not decrypt is an error here
+    # too - its ciphertext is never sent as the password (L2-INTEGRATION-F02).
+    from api.services.shiprocket import _resolve_credentials
+
+    cfg = _resolve_credentials(db)
+    if cfg.get("error"):
+        return SyncResult(ok=False, provider="shiprocket", kind="pull", error=cfg["error"])
     email = cfg.get("email")
     password = cfg.get("password")
     if not email or not password:
