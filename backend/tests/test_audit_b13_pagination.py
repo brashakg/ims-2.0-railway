@@ -350,3 +350,65 @@ def test_campaign_b2c_audience_uses_the_same_type_rule():
     ])
     assert len(_resolve_by_customer_type(db, "S1", customer_type="B2C")) == 2
     assert len(_resolve_by_customer_type(db, "S1", customer_type="b2b")) == 1
+
+
+# ---------------------------------------------------------------------------
+# D100 (Codex 1427 round 2, declared timestamp limit): a customer created at
+# 23:30 IST on 20 Nov by the normal create door must count as new on 20 Nov.
+# Before #1438 (RUN-02) BaseRepository._add_timestamps stamped the HOST'S
+# local clock, so on an IST host the row read 23:30 "UTC" = 05:00 IST next
+# day: same-day report 0, next-day report 1. The clock simulates an IST host
+# deterministically on any CI machine (bare now() = IST wall clock).
+# ---------------------------------------------------------------------------
+
+from datetime import timezone as _tz  # noqa: E402
+
+_D100_INSTANT = datetime(2026, 11, 20, 18, 0, tzinfo=_tz.utc)  # 23:30 IST
+_IST = _tz(timedelta(hours=5, minutes=30))
+
+
+class _RealDatetimes(type):
+    def __instancecheck__(cls, obj):
+        return isinstance(obj, datetime)
+
+
+class _IstHostClock(datetime, metaclass=_RealDatetimes):
+    @classmethod
+    def now(cls, tz=None):
+        if tz is None:
+            return _D100_INSTANT.astimezone(_IST).replace(tzinfo=None)
+        return _D100_INSTANT.astimezone(tz)
+
+    @classmethod
+    def utcnow(cls):
+        return _D100_INSTANT.replace(tzinfo=None)
+
+
+def test_customer_created_late_evening_ist_counts_on_that_ist_day(monkeypatch):
+    from api.utils import event_time as et_mod
+    from database.repositories import base_repository as base_mod
+    for mod in (et_mod, base_mod):
+        monkeypatch.setattr(mod, "datetime", _IstHostClock)
+
+    coll = mongomock.MongoClient().db.customers
+    repo = CustomerRepository(coll)
+    monkeypatch.setattr(customers_mod, "get_customer_repository", lambda: repo)
+    import api.dependencies as deps
+    monkeypatch.setattr(deps, "get_customer_repository", lambda: repo)
+    asyncio.run(customers_mod.create_customer(
+        CustomerCreate(name="Late Evening", mobile="9942791100",
+                       marketing_consent=False, data_consent=True),
+        current_user=dict(MANAGER)))
+    saved = coll.find_one({"mobile": "9942791100"})
+    assert saved["created_at"] == datetime(2026, 11, 20, 18, 0)  # the UTC instant
+
+    monkeypatch.setattr(reports_mod, "get_customer_repository", lambda: repo)
+    monkeypatch.setattr(reports_mod, "get_order_repository",
+                        lambda: OrderRepository(mongomock.MongoClient().db.orders))
+
+    def _day(d):
+        return asyncio.run(reports_mod.customer_acquisition(
+            store_id="S1", from_date=d, to_date=d, current_user=dict(MANAGER)))
+
+    assert _day(date(2026, 11, 20))["new_customers"] == 1  # was 0
+    assert _day(date(2026, 11, 21))["new_customers"] == 0  # was 1
