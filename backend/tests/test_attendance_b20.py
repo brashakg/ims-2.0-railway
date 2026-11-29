@@ -954,3 +954,80 @@ def test_put_over_a_concurrent_change_to_another_field_is_refused(real, monkeypa
     monkeypatch.setattr(hr, "_settle_or_503", settle)
     r = c.put(f"/api/v1/hr/attendance/{rid}", headers=_admin(), json={"status": "HALF_DAY"})
     assert r.status_code == 200 and r.json()["record"]["checkIn"] == DAY + "T11:00:00+05:30"
+
+
+# ------------------------------------------------- reviewer round 5 must-fix
+# The check-in's empty-day insert lost the unique (employee_id, date) race and
+# _create_day_row_safe PATCHED the winner: a manager's ABSENT became PRESENT
+# with no ATTENDANCE_EDIT row, and a second racing check-in replaced the first
+# stamp. Discriminating power: on head 471d9efd (a) answers 200 with the row
+# PRESENT, (b) stores the second tap's check_in.
+
+
+def _row_lands_between_read_and_insert(monkeypatch, coll, row):
+    find = hr._find_day_row
+    calls = {"n": 0}
+
+    def racing(repo, emp, store, day):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            coll.insert_one(dict(row))
+            return None
+        return find(repo, emp, store, day)
+
+    monkeypatch.setattr(hr, "_find_day_row", racing)
+
+
+@pytest.mark.parametrize("status", ["ABSENT", "LWP", "LEAVE"])
+def test_r5_check_in_that_loses_the_race_to_a_managers_mark_is_refused(real, monkeypatch, status):
+    c, coll, audit = real
+    winner = {"_id": "m-1", "attendance_id": "m-1", "employee_id": "emp-a", "store_id": "S1", "date": _today(), "status": status, "marked_by": "adm"}
+    _row_lands_between_read_and_insert(monkeypatch, coll, winner)
+    r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff())
+    assert r.status_code == 409, r.text
+    assert f"already recorded as {status}" in r.json()["detail"]
+    assert coll.find_one({"_id": "m-1"}) == winner
+    assert coll.count_documents({"employee_id": "emp-a"}) == 1
+    assert audit.rows == []
+
+
+def test_r5_two_racing_check_ins_keep_the_first_stamp(real, monkeypatch):
+    c, coll, audit = real
+    first = {"_id": "ci-1", "attendance_id": "ci-1", "employee_id": "emp-a", "store_id": "S1", "date": _today(), "status": "PRESENT", "check_in": _today() + "T09:00:00+05:30", "is_late": False, "late_minutes": 0}
+    _row_lands_between_read_and_insert(monkeypatch, coll, first)
+    r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff())
+    assert r.status_code == 200, r.text
+    assert r.json()["already_checked_in"] is True
+    assert r.json()["checkInTime"] == first["check_in"]
+    assert coll.find_one({"_id": "ci-1"}) == first
+    assert coll.count_documents({"employee_id": "emp-a"}) == 1
+
+
+def test_r5_check_in_that_loses_to_a_pre_marked_present_day_stamps_it_by_cas(real, monkeypatch):
+    """The winner is a manager PRESENT with no times: the loser stamps the
+    arrival through the same compare-and-set path a sequential tap uses."""
+    c, coll, audit = real
+    winner = {"_id": "m-2", "attendance_id": "m-2", "employee_id": "emp-a", "store_id": "S1", "date": _today(), "status": "PRESENT"}
+    _row_lands_between_read_and_insert(monkeypatch, coll, winner)
+    r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff())
+    assert r.status_code == 200 and r.json()["already_checked_in"] is False, r.text
+    row = coll.find_one({"_id": "m-2"})
+    assert row["status"] == "PRESENT" and row["check_in"] and row["store_id"] == "S1"
+
+
+def test_r5_two_racing_check_outs_by_id_keep_the_first_stamp(real, monkeypatch):
+    c, coll, audit = real
+    assert c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff()).status_code == 200
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    repo = hr.get_attendance_repository()
+    find_one = repo.find_one
+
+    def other_check_out_lands_after_read(flt):
+        row = find_one(flt)
+        coll.update_one({"attendance_id": rid}, {"$set": {"check_out": "FIRST"}})
+        return row
+
+    monkeypatch.setattr(repo, "find_one", other_check_out_lands_after_read)
+    r = c.post(f"/api/v1/hr/attendance/{rid}/check-out", headers=_admin())
+    assert r.status_code == 409, r.text
+    assert coll.find_one({"attendance_id": rid})["check_out"] == "FIRST"

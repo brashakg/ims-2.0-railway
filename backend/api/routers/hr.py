@@ -974,23 +974,24 @@ def _update_day_row(attendance_repo, row_id, data: dict, expected: Optional[dict
         )
 
 
-def _create_day_row_safe(attendance_repo, data: dict, patch_on_race: bool = True):
+def _create_day_row_safe(attendance_repo, data: dict) -> Optional[dict]:
     """Insert a fresh attendance day-row, race-safe against the unique index.
 
-    If two check-ins for the same (employee_id, date) race, the unique index
-    makes the second insert raise DuplicateKeyError; we catch it and UPDATE the
-    row the winner just created instead of surfacing a 500 or leaving a dup.
-    A database error raises (503) unless the row is found to have landed (a
-    lost acknowledgement), so a check-in is never "recorded" without a row.
-    With patch_on_race=False (a manager's mark) losing the race is a 409: the
-    mark was built for an empty day, so patching the winner would wipe its
-    times and skip the ATTENDANCE_EDIT audit the existing-row path writes."""
+    Returns None when this insert created the row. When it LOST the unique
+    (employee_id, date) race it returns the winner's row and writes NOTHING:
+    the caller must handle the winner exactly as a sequential request would
+    (the guards, compare-and-set and audit of its existing-row path). Patching
+    the winner here skipped all of them -- a check-in turned a manager's ABSENT
+    into PRESENT unaudited, and a second check-in replaced the first stamp
+    (#1433 review r5). A database error raises (503) unless the row is found to
+    have landed (a lost acknowledgement), so a day is never "recorded" without
+    a row."""
     try:
         attendance_repo.create(data)
-        return
+        return None
     except AttendanceUnavailable:
         if attendance_repo.find_one({"attendance_id": data["attendance_id"]}) is not None:
-            return
+            return None
         raise
     except Exception:  # noqa: BLE001 - pymongo DuplicateKeyError: lost the race
         existing = _find_day_row(
@@ -1001,26 +1002,7 @@ def _create_day_row_safe(attendance_repo, data: dict, patch_on_race: bool = True
         )
         if existing is None:
             raise
-        if not patch_on_race:
-            raise HTTPException(
-                status_code=409,
-                detail="This day was just recorded. Reload and try again.",
-            )
-    if (existing.get("store_id") or None) != (data.get("store_id") or None):
-        # The racing winner holds this day under another shop (or none, D48):
-        # never move it here.
-        raise HTTPException(
-            status_code=409,
-            detail="This day was just recorded under another shop. Reload and check.",
-        )
-    patch = {
-        k: v
-        for k, v in data.items()
-        if k not in ("attendance_id", "date", "employee_id", "_id", "created_at", "updated_at")
-    }
-    _update_day_row(
-        attendance_repo, existing.get("attendance_id") or existing.get("_id"), patch
-    )
+        return existing
 
 
 def _half_day_rule(store_id: Optional[str]) -> dict:
@@ -1141,6 +1123,26 @@ async def check_in(
     already_checked_in = False
     today_iso = now.date().isoformat()
     existing = _find_day_row(attendance_repo, employee_id, active_store, today_iso)
+    if existing is None:
+        data = {
+            "attendance_id": str(uuid.uuid4()),
+            "employee_id": employee_id,
+            "employee_name": current_user.get("full_name")
+            or current_user.get("username"),
+            "store_id": active_store,
+            "date": today_iso,
+            "status": "HALF_DAY" if checkin_half_day else "PRESENT",
+            "check_in": ist_event_iso(now),
+            "is_late": late["is_late"],
+            "late_minutes": late["late_minutes"],
+            "shift_id": (shift or {}).get("shift_id"),
+            "geo_verified": geo["reason"] in ("WITHIN_RADIUS", "EXEMPT_ROLE"),
+            "marked_by": employee_id,
+            "marked_at": ist_event_iso(now),
+        }
+        # Lost the insert race (a manager's mark or a second check-in landed
+        # first): the winner goes through the SAME existing-row path below.
+        existing = _create_day_row_safe(attendance_repo, data)
     already_checked_in = bool(existing and existing.get("check_in"))
     if already_checked_in:
         # A repeat tap writes NOTHING: the first stamp of the day is the
@@ -1198,24 +1200,6 @@ async def check_in(
             update_data,
             expected=_as_read(existing, ("status", "check_in", "check_out", "store_id")),
         )
-    else:
-        data = {
-            "attendance_id": str(uuid.uuid4()),
-            "employee_id": employee_id,
-            "employee_name": current_user.get("full_name")
-            or current_user.get("username"),
-            "store_id": active_store,
-            "date": today_iso,
-            "status": "HALF_DAY" if checkin_half_day else "PRESENT",
-            "check_in": ist_event_iso(now),
-            "is_late": late["is_late"],
-            "late_minutes": late["late_minutes"],
-            "shift_id": (shift or {}).get("shift_id"),
-            "geo_verified": geo["reason"] in ("WITHIN_RADIUS", "EXEMPT_ROLE"),
-            "marked_by": employee_id,
-            "marked_at": ist_event_iso(now),
-        }
-        _create_day_row_safe(attendance_repo, data)
 
     return {
         "message": (
@@ -1343,10 +1327,13 @@ async def check_out_by_id(
         )
 
     now_iso = utc_now_iso()
+    # Compare-and-set: a second check-out or a manager correction landing
+    # after our read is a 409, never a silent overwrite of the first stamp.
     _update_day_row(
         repo,
         existing.get("attendance_id") or existing.get("_id"),
         {"check_out": now_iso, "checked_out_by": current_user.get("user_id")},
+        expected=_as_read(existing, ("status", "check_in", "check_out", "store_id")),
     )
     return {"attendance_id": attendance_id, "checkOutTime": now_iso}
 
@@ -1443,7 +1430,13 @@ async def mark_attendance(
             _settle_after_write_or_503(attendance_repo, {**before, **data})
     else:
         data["attendance_id"] = str(uuid.uuid4())
-        _create_day_row_safe(attendance_repo, data, patch_on_race=False)
+        # A mark is built for an empty day: losing the race is a 409, never a
+        # patch over the winner (its times and the ATTENDANCE_EDIT audit).
+        if _create_day_row_safe(attendance_repo, data) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="This day was just recorded. Reload and try again.",
+            )
 
     return {"message": "Attendance marked", "date": request.date.isoformat()}
 
