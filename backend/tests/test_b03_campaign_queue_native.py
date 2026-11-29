@@ -683,7 +683,7 @@ def test_d91_nps_survey_not_stored_is_not_sent(db, monkeypatch, fault, code):
     assert db.notification_logs.count_documents({"template_id": "NPS_SURVEY"}) == 0
     # The survey row is NOT_SENT and the NPS screen does not count it.
     assert [r["status"] for r in db.nps_responses.find({"order_id": oid})] == ["NOT_SENT"]
-    stats = asyncio.run(mkt_mod.get_nps_dashboard(store_id="ZZ-S1", current_user=dict(USER)))
+    stats = asyncio.run(mkt_mod.get_nps_dashboard(store_id="ZZ-S1", customer_id=None, current_user=dict(USER)))
     assert stats["total_surveys"] == 0
 
 
@@ -894,7 +894,7 @@ def _fail_nps_updates(monkeypatch, only_status=None):
 
 
 def _dashboard_total():
-    return asyncio.run(mkt_mod.get_nps_dashboard(store_id="ZZ-S1", current_user=dict(USER)))["total_surveys"]
+    return asyncio.run(mkt_mod.get_nps_dashboard(store_id="ZZ-S1", customer_id=None, current_user=dict(USER)))["total_surveys"]
 
 
 def _auto_nps(oid):
@@ -1006,7 +1006,7 @@ def test_nps_dashboard_without_a_database_is_503_not_zeros(monkeypatch):
     monkeypatch.setattr(mkt_mod, "_get_db", lambda: None)
     monkeypatch.setattr(mkt_mod, "validate_store_access", lambda *_a, **_k: "ZZ-S1")
     with pytest.raises(HTTPException) as exc:
-        asyncio.run(mkt_mod.get_nps_dashboard(store_id="ZZ-S1", current_user=dict(USER)))
+        asyncio.run(mkt_mod.get_nps_dashboard(store_id="ZZ-S1", customer_id=None, current_user=dict(USER)))
     assert exc.value.status_code == 503
 
 
