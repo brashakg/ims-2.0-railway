@@ -617,7 +617,7 @@ def _write_store(repo, store_id: str, data: Dict) -> None:
     except Exception as e:
         logger.error("store write failed for %s: %s", store_id, e)
         raise HTTPException(
-            status_code=503, detail="Store change not saved (database unavailable)"
+            status_code=503, detail="Store change not confirmed (database unavailable); reload the store before retrying"
         )
     if not matched:
         raise HTTPException(status_code=404, detail="Store not found")
