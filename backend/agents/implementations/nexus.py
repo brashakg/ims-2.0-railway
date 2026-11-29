@@ -973,7 +973,11 @@ class NexusAgent(JarvisAgent):
         died between the two writes is raised again here, from the next drain
         of the row or the hourly sweep (D55). Fail-soft."""
         try:
-            rows = list(coll.find({**match, "status": "dead", "alert_pending": True}).limit(limit))
+            # Least recently tried first (never tried = no alert_tried_at =
+            # first): a row whose alert keeps failing moves to the back, so it
+            # can never fill the sweep's window and starve the rest.
+            rows = list(coll.find({**match, "status": "dead", "alert_pending": True})
+                        .sort("alert_tried_at", 1).limit(limit))
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[NEXUS] pending dead-webhook alerts not read: {e}")
             return
@@ -983,7 +987,12 @@ class NexusAgent(JarvisAgent):
                 row.get("vendor") or vendor or "", wid, row,
                 str(row.get("handler_error") or ""), int(row.get("attempts") or 0),
             ):
-                continue  # still owed: asked again next time
+                try:  # still owed: asked again next time, behind the others
+                    coll.update_one({"webhook_id": wid, "alert_pending": True},
+                                    {"$set": {"alert_tried_at": datetime.now(timezone.utc).isoformat()}})
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(f"[NEXUS] dead-webhook alert retry for {wid} not queued: {e}")
+                continue
             try:
                 coll.update_one({"webhook_id": wid, "alert_pending": True},
                                 {"$unset": {"alert_pending": ""},
@@ -1033,9 +1042,13 @@ class NexusAgent(JarvisAgent):
             repo = TaskRepository(tasks)
             ref = f"webhook_dead_letter:{vendor}"
             name = str(vendor or "provider").capitalize()
+            # Any stored shape: a classic MSG91 SMS report body is a JSON LIST,
+            # and a topic read that raised kept that row's alert owed for good.
+            headers, payload = doc.get("headers"), doc.get("payload")
             topic = (
-                (doc.get("headers") or {}).get("x-shopify-topic")
-                or (doc.get("payload") or {}).get("event")
+                (headers.get("x-shopify-topic") if isinstance(headers, dict) else None)
+                or (payload.get("event") if isinstance(payload, dict) else None)
+                or doc.get("channel")
                 or "unknown type"
             )
             line = f"{topic}, id {webhook_id}. Last error: {handler_error[:200]}"

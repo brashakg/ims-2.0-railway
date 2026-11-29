@@ -743,6 +743,50 @@ def test_a_dead_msg91_row_gets_its_own_task_without_the_shopify_link(db, an_admi
     assert not task.get("link"), task.get("link")
 
 
+def _owed_msg91_list_row(db, webhook_id):
+    """A dead msg91 row as the receiver stores a classic SMS delivery report:
+    the body is a JSON LIST (webhooks._iter_msg91_events), no headers."""
+    db.webhook_inbox.insert_one({
+        "webhook_id": webhook_id, "vendor": "msg91", "channel": "sms", "processed": False,
+        "status": "dead", "attempts": NexusAgent.WEBHOOK_MAX_ATTEMPTS, "alert_pending": True,
+        "handler_error": "RuntimeError: delivery report not applied",
+        "payload": [{"requestId": "R1", "report": [{"number": "919900000002", "status": "1"}]}],
+    })
+
+
+def test_a_dead_msg91_list_body_row_is_still_alerted(db, an_admin):
+    """Verifier N1 at 7702274a. Before: the topic read called .get on the list
+    body, raised, and the row stayed alert_pending for ever with no task."""
+    _owed_msg91_list_row(db, "m-list-1")
+    NexusAgent(db=db)._settle_dead_alerts(db.webhook_inbox, {})
+    task = db.tasks.find_one({"source_ref": "webhook_dead_letter:msg91"})
+    assert task and "sms, id m-list-1." in task["description"], task
+    row = db.webhook_inbox.find_one({"webhook_id": "m-list-1"})
+    assert "alert_pending" not in row and row.get("alert_raised_at")
+
+
+def test_alerts_that_keep_failing_never_starve_the_sweep(db, an_admin, monkeypatch):
+    """Verifier N1 at 7702274a. Before: the sweep read the same first 50 owed
+    rows every hour; 50 that never raise held the window, so a later Shopify
+    row's alert was never raised. Now a failed try moves its row to the back."""
+    real = NexusAgent._raise_dead_webhook_task
+
+    def stuck(self, vendor, webhook_id, *args):
+        return False if webhook_id.startswith("stuck-") else real(self, vendor, webhook_id, *args)
+
+    monkeypatch.setattr(NexusAgent, "_raise_dead_webhook_task", stuck)
+    for i in range(50):
+        _owed_msg91_list_row(db, f"stuck-{i}")
+    _owed_dead_row(db, "dead-late")
+    for _ in range(2):  # two hourly sweeps
+        asyncio.run(NexusAgent(db=db)._retry_failed_webhooks())
+    tasks = _open_dead_tasks(db)
+    assert len(tasks) == 1 and "id dead-late." in tasks[0]["description"], tasks
+    assert "alert_pending" not in db.webhook_inbox.find_one({"webhook_id": "dead-late"})
+    # The stuck rows stay owed (never reported alerted) and are tried again.
+    assert db.webhook_inbox.count_documents({"alert_pending": True}) == 50
+
+
 def test_later_dead_webhooks_join_the_open_task_and_a_closed_task_is_not_reused(db, an_admin):
     _order(db)
     _park_dead(db, "dead-1")
