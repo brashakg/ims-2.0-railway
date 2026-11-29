@@ -1087,9 +1087,10 @@ def _nba_audit(spec: dict, action_key: str, saved: bool = True,
     written AND read back before success is answered; a missing repository, a
     failed write or a row that cannot be confirmed is a 503 with the card
     still on the list, and the identical retry writes it. Two overlapping
-    identical requests store one row, but the loser's claimed audit_chain seq
-    is left without a row -- the pre-existing audit_chain limit, not made safe
-    here (GET /audit/verify reports the gap)."""
+    identical requests store one row and the hash chain stays whole: the
+    shared append (audit_chain.append_audit_entry, #1411) leaves a seq whose
+    insert was refused on its fixed id to the next writer, so GET
+    /audit/verify stays intact (Codex PR-1428 r3 R3-B, native test)."""
     log_id = f"AUD-CRM-{action_key}"
     arepo = None
     try:
