@@ -1239,3 +1239,21 @@ def test_d141_pool_code_refused_for_missing_wording_is_stored_nowhere(db, monkey
     assert out["ok"] is False and calls == []
     assert [r["status"] for r in db.pool_otp.find({})] == ["NOT_SENT"]
     assert "424242" not in _stored_text(db)
+
+
+def test_d141_notification_logs_row_never_holds_the_pool_code(db, monkeypatch):
+    """The D141 discriminator: with wording set up, read notification_logs
+    straight after the request and look for the code by its stored hash."""
+    import hashlib
+    import re
+
+    monkeypatch.setitem(ns.TEMPLATES, "POOL_REDEEM_OTP", POOL_WORDING)
+    _code_spy(monkeypatch)
+    out = asyncio.run(rail.send_pool_redemption_otp(
+        db, primary_customer_id=CID, household_id="ZZ-H", amount=100, requested_by="ZZ-MGR"))
+    assert out["ok"] is True
+    code_hash = db.pool_otp.find_one({"otp_id": out["otp_id"]})["code_hash"]
+    row = db.notification_logs.find_one({"related_entity_id": out["otp_id"]})
+    leaked = [d for d in re.findall(r"\d{6}", str(row))
+              if hashlib.sha256(d.encode()).hexdigest() == code_hash]
+    assert leaked == [], "notification_logs holds the family-wallet redemption code"
