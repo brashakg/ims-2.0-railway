@@ -73,6 +73,8 @@ export function AutoSearch<T>({
 
   const [query, setQuery] = useState(externalValue || '');
   const [results, setResults] = useState<T[]>([]);
+  // R16: a failed search is never shown as "no results" -- it says so and offers Retry.
+  const [failed, setFailed] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(-1);
@@ -113,12 +115,15 @@ export function AutoSearch<T>({
     setIsLoading(true);
     try {
       const data = await fetchResults(q, storeId);
+      setFailed(false);
       setResults((data || []).slice(0, maxResults));
       setIsOpen(true);
       setHighlightIndex(-1);
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         setResults([]);
+        setFailed(true);
+        setIsOpen(true);
       }
     } finally {
       setIsLoading(false);
@@ -210,7 +215,14 @@ export function AutoSearch<T>({
       {isOpen && (
         <div ref={dropdownRef}
           className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-xl shadow-lg overflow-hidden max-h-80 overflow-y-auto">
-          {results.length === 0 ? (
+          {failed ? (
+            <div role="alert" className="px-4 py-4 text-center text-sm text-red-700">
+              Could not search just now - this is not a no-match.{' '}
+              <button type="button" onClick={() => doSearch(query)} className="underline font-medium">
+                Retry
+              </button>
+            </div>
+          ) : results.length === 0 ? (
             <div className="px-4 py-6 text-center text-sm text-gray-500">{emptyMessage}</div>
           ) : (
             results.map((item, idx) => (

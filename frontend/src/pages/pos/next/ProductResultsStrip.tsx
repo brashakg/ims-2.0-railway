@@ -214,7 +214,7 @@ export function ProductResultsStrip({
   onPicked,
 }: ProductResultsStripProps) {
   const store = usePOSStore();
-  const { data: products = [], isLoading } = useProducts({
+  const { data: products = [], isLoading, isError, refetch } = useProducts({
     search: query.trim() || undefined,
     store_id: storeId || undefined,
   });
@@ -245,6 +245,19 @@ export function ProductResultsStrip({
             className="w-[152px] h-[92px] shrink-0 rounded-xl border border-gray-200 bg-white animate-pulse"
           />
         ))}
+      </div>
+    );
+  }
+
+  // R16: a failed search is never "No product matches" -- display only.
+  if (isError) {
+    return (
+      <div role="alert" className="min-h-[44px] flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 text-sm text-red-700">
+        <Package className="w-4 h-4 shrink-0" />
+        Could not search products just now - this is not a no-match.
+        <button type="button" onClick={() => refetch()} className="underline font-medium">
+          Retry
+        </button>
       </div>
     );
   }

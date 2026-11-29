@@ -83,13 +83,11 @@ export function CustomerSearchBar({ store }: { store: any }) {
   return (
     <AutoSearch<CustomerSearchHit>
       fetchResults={async (q, sid) => {
-        try {
-          const res = await customerApi.getCustomers({ search: q, storeId: sid, limit: 8 });
-          const customers = (res as any)?.customers || (res as any) || [];
-          return buildCustomerSearchHits(customers, q);
-        } catch {
-          return [];
-        }
+        // A failed read throws so AutoSearch shows "Could not search ... Retry",
+        // never "No customers found" (R16).
+        const res = await customerApi.getCustomers({ search: q, storeId: sid, limit: 8 });
+        const customers = (res as any)?.customers || (res as any) || [];
+        return buildCustomerSearchHits(customers, q);
       }}
       maxResults={10}
       renderItem={(hit) => {
