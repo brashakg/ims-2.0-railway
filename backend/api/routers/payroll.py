@@ -2242,6 +2242,17 @@ def _settle_discard(db, op: dict, audit_repo, delete: bool = False) -> Optional[
         )
         return None
 
+    # Gone -- but maybe by ANOTHER request: this record may have been
+    # cancelled (its draft was rewritten) and replaced while this request was
+    # stalled. Then the removal is that request's, logged by it; this one only
+    # counts if its own audit row was already written (someone finished it).
+    if ops.find_one(
+        {"_id": op["_id"], "audit_id": op["audit_id"], "state": {"$ne": "CANCELLED"}}
+    ) is None:
+        if _audit_written(audit_repo, op["audit_id"]):
+            return {"employee_id": op.get("employee_id"), "employee_name": op.get("employee_name")}
+        return None
+
     month, year = op.get("month"), op.get("year")
     name = op.get("employee_name") or op.get("employee_id")
     if not _audit_written(audit_repo, op["audit_id"]):

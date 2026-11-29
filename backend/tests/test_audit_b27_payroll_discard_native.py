@@ -435,6 +435,43 @@ def test_a_discard_that_read_the_draft_before_a_finished_twin_does_not_log_it_ag
     assert op["audit_id"] == _audits(rig)[0]["log_id"]
 
 
+def test_a_discard_whose_record_was_replaced_after_a_rerun_does_not_log_the_other_removal(
+    audited, monkeypatch
+):
+    """Review round 3 (2026-11-29). A reads the draft (v1) and opens its
+    discard record, then stalls before its delete. A rerun rewrites the draft
+    (v2, same payroll_id). B discards v2 to the end: A's record is cancelled
+    and replaced by B's. A then resumes. Before: A took B's removal for its
+    own and wrote a SECOND audit row naming A and the v1 figure, answering
+    'discarded: 1' for a request that removed nothing."""
+    rig = audited
+    v1 = _row(rig)
+    original = rig.coll_cls.delete_one
+    seen = {}
+
+    def delete_one(self, filter, *a, **k):
+        if self.name == "payroll" and not seen:
+            seen["v1"] = True  # A is stalled here, its record written
+            assert rig.run(advances={EMP: 500}).status_code == 200
+            seen["v2"] = _row(rig)
+            t, box = _in_thread(lambda: _discard(rig, user=OTHER_ADMIN))
+            t.join(30)
+            seen["b"] = box["reply"]
+        return original(self, filter, *a, **k)
+
+    monkeypatch.setattr(rig.coll_cls, "delete_one", delete_one)
+    a = _discard(rig)
+
+    v2 = seen["v2"]
+    assert v2["payroll_id"] == v1["payroll_id"] and v2["updated_at"] != v1["updated_at"]
+    assert seen["b"].status_code == 200 and seen["b"].json()["discarded"] == 1
+    assert _row(rig) is None
+    _the_one_audit_says(rig, v2, user=OTHER_ADMIN)
+    assert a.status_code == 200 and a.json()["discarded"] == 0, a.text
+    [op] = _ops(rig)
+    assert op["state"] == "DONE" and op["by"]["user_id"] == OTHER_ADMIN["user_id"]
+
+
 def test_a_lock_is_refused_while_a_removed_draft_cannot_be_logged(audited, monkeypatch):
     """The audit log is down at the discard AND at the lock. Before: the lock
     swallowed the failure and committed, leaving the removed draft unlogged in
