@@ -40,6 +40,11 @@ def test_a_kept_hold_is_reported_pending_never_released(till, monkeypatch, tasks
     assert "RET-YOUNG" in (_stored(till).get("refund_holds") or {})
 
     # The claim ages past the timeout: the next press finishes it and says so.
+    # Since #1397 (D85) "Nothing was paid" copies the hold's marks onto its
+    # fence row before it takes the bill, so the claim lives there: age it there.
+    fence = till["db"].get_collection("credit_note_ledger")
+    assert fence.find_one({"entry_id": "RET-YOUNG:credit"}) is not None, "the takeover's fence"
+    fence.update_one({"entry_id": "RET-YOUNG:credit"}, {"$set": {"claims_released_at": _ago(30)}})
     till["db"].get_collection("orders").update_one(
         {}, {"$set": {"refund_holds.RET-YOUNG.claims_released_at": _ago(30)}})
     done = _complete("RET-YOUNG", nothing_paid=True)

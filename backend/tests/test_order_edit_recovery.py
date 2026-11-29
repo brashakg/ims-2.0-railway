@@ -768,6 +768,25 @@ def test_the_returned_piece_comes_back_with_no_money(client, shop, invoiced, cou
     assert shop["db"].get_collection("credit_note_ledger").count_documents({"order_id": oid}) == 0
 
 
+def test_a_goods_only_return_never_reverses_the_bills_points(client, shop, invoiced, counter, monkeypatch):
+    """#1393 merged with #1397: the goods-only door now finishes through THE
+    counter press (_finish_press), whose loyalty step claws the WHOLE bill's earn
+    on a return. Nothing was refunded here (the edit already re-gated the
+    points), so that step must not run, and the record is never flagged for the
+    points sweep."""
+    from api.routers import loyalty
+
+    calls = []
+    monkeypatch.setattr(loyalty, "reverse_for_return", lambda *a, **k: calls.append(a) or {"ok": True})
+    oid, frame = _parcel_with_a_piece_removed(client, shop, invoiced)
+    r = _return_piece(client, oid, frame["item_id"])
+    assert r.status_code == 201, r.text
+    assert r.json()["goods_only"] is True and "Nothing refunded" in r.json()["message"]
+    assert calls == [], "no points reversal for a return that refunded nothing"
+    doc = shop["db"].get_collection("returns").find_one({"order_id": oid}, {"_id": 0})
+    assert doc["goods_only"] is True and doc["loyalty_reversal_failed"] is False
+
+
 def test_the_same_piece_cannot_come_back_twice(client, shop, invoiced, counter):
     oid, frame = _parcel_with_a_piece_removed(client, shop, invoiced)
     assert _return_piece(client, oid, frame["item_id"]).status_code == 201

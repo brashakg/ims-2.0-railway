@@ -6,11 +6,14 @@ the counter return's recovery protocol. A failure just before the doc's insert
 left removed_lines.returned_qty = 1, the unit AVAILABLE, no return record and no
 recoverable obligation; the identical retry answered 400 "already returned".
 
-The door now runs THE counter return's protocol: the refund hold on the bill is
-the press's intent, a failure before any unit moves gives the claim back, the
-hold is KEPT with the press's facts before the restock, an unsaved doc rides on
-the hold, and the identical retry saves it. Every case reads the stored rows
-(unit, removed line, returns, the hold, tasks), not the reply.
+The door now runs THE counter press's protocol (since the merge of #1397, its
+record-first form, D95/D122): the refund hold on the bill is the press's intent,
+a failure before the record gives the claim back, the hold is KEPT with the
+press's goods-only facts before the record, the ONE insert decides who owns the
+return, and only then does THE stock step place the piece. An unconfirmed insert
+is 503 (nothing placed) and the identical re-press makes the same insert; a press
+that stopped is finished by Update stock or Needs completing. Every case reads
+the stored rows (unit, removed line, returns, the hold, tasks), not the reply.
 
 Real Mongo because mongomock cannot run the claim's positional $elemMatch-with-$or
 update (the in-memory suite stubs it). Locally: CI=1 PSI_NATIVE_MONGO_URL=... and
@@ -58,6 +61,12 @@ def shop(monkeypatch):
     client.drop_database(_DB)
     db = client[_DB]
     assert db.name == _DB
+    # D82 (#1397): a return refuses to write stock without the unique return-slot
+    # indexes; the app's own spec (database/connection.ensure_indexes).
+    for field, name in (("return_slot", "uniq_stock_unit_return_slot"),
+                        ("return_slots", "uniq_stock_unit_return_slots")):
+        db.stock_units.create_index(field, unique=True, name=name,
+                                    partialFilterExpression={field: {"$type": "string"}})
     shop = seed_shop(db, monkeypatch)
     monkeypatch.setattr(returns, "get_order_repository", lambda: OrderRepository(db.get_collection("orders")))
     monkeypatch.setattr(returns, "get_stock_repository", lambda: StockRepository(db.get_collection("stock_units")))
@@ -138,23 +147,27 @@ def test_the_removed_piece_comes_back_once_on_real_mongo(client, shop, invoiced)
 
 
 def test_a_doc_that_never_saved_is_saved_by_the_identical_retry(client, shop, invoiced, monkeypatch):
-    """The reported case: the insert fails before it lands."""
+    """The reported case: the insert fails before it lands. Record-first (#1397
+    D95(3)): the press answers 'Not confirmed' (503) with the piece NOT placed,
+    the doc rides on the kept hold, and the identical re-press makes the same
+    insert and places the piece once."""
     oid, frame = _parcel_with_a_piece_removed(client, shop, invoiced)
     money = _rows(shop, oid)["money"]
     with monkeypatch.context() as m:
         fired = _fail_insert(m, oid, land=False)
         first = _press(client, oid, frame["item_id"])
     assert fired
-    assert first.status_code == 201, first.text
-    rid = first.json()["return_id"]
+    assert first.status_code == 503, first.text
     rows = _rows(shop, oid)
-    assert rows["unit"] == ("AVAILABLE", None) and rows["returned_qty"] == 1
+    (rid,) = rows["holds"]
+    assert rows["unit"] == ("SOLD", oid), "nothing is placed before the record lands"
+    assert rows["returned_qty"] == 1, "the claim stays with the kept hold"
     assert rows["returns"] == [], "the doc did not land"
     assert rows["holds"][rid]["doc"]["return_id"] == rid, "it rides on the kept hold"
-    assert rows["open_tasks"] == [f"return_doc_missing:{rid}"]
+    assert rows["holds"][rid]["doc"]["goods_only"] is True
     retry = _press(client, oid, frame["item_id"])
     assert retry.status_code == 201, retry.text
-    assert retry.json()["return_id"] == rid and retry.json()["_idempotent_replay"] is True
+    assert retry.json()["return_id"] == rid and retry.json()["goods_only"] is True
     rows = _rows(shop, oid)
     assert rows["returns"] == [(rid, "COMPLETED", True, 0.0)]
     assert rows["unit"] == ("AVAILABLE", None) and rows["returned_qty"] == 1, "one physical effect"
@@ -209,7 +222,7 @@ def test_a_give_back_that_did_not_finish_is_finished_by_nothing_was_paid(client,
 
     def keep(*a, **k):
         keeps.append(1)
-        if len(keeps) == 1:  # the keep before the restock
+        if len(keeps) == 2:  # the keep with the press's facts, after the claim
             raise TimeoutError("orders write timed out")
         return real_keep(*a, **k)
 
@@ -246,45 +259,92 @@ def test_a_give_back_that_did_not_finish_is_finished_by_nothing_was_paid(client,
     assert rows["unit"] == ("AVAILABLE", None) and rows["returned_qty"] == 1
 
 
-def test_a_press_that_died_after_the_piece_moved_is_finished_once(client, shop, invoiced, monkeypatch):
-    """Stopped after the restock and before any doc existed: the retry is refused
-    with the Needs-completing pointer (never a second restock); Complete record
-    writes it, and the press's retry then replays that record."""
+def test_a_press_whose_stock_step_died_is_finished_once_by_update_stock(client, shop, invoiced, monkeypatch):
+    """Record-first (#1397 D95(2)/D122): the press's record lands, then its stock
+    step dies. The record says the piece is pending; 'Update stock' places it once
+    (no second unit), and the identical re-press replays the one record."""
     from api.routers import returns
 
     oid, frame = _parcel_with_a_piece_removed(client, shop, invoiced)
+    money = _rows(shop, oid)["money"]
     units = shop["db"].get_collection("stock_units").count_documents({"product_id": frame["product_id"]})
 
     def died(*a, **k):
         raise TimeoutError("worker died")
 
     with monkeypatch.context() as m:
-        m.setattr(returns, "_quarantine_damaged_units", died)
+        m.setattr(returns, "_run_stock_step", died)
+        first = _press(client, oid, frame["item_id"])
+    assert first.status_code == 201, first.text
+    rid = first.json()["return_id"]
+    assert first.json()["goods_only"] is True and first.json()["net_refund"] == 0.0
+    rows = _rows(shop, oid)
+    assert rows["unit"] == ("SOLD", oid) and rows["returned_qty"] == 1
+    assert rows["returns"] == [(rid, "COMPLETED", True, 0.0)]
+    rec = shop["db"].get_collection("returns").find_one({"return_id": rid})
+    assert rec["stock_pending"] is True and rec["restock_applied"] is False
+    assert rec["loyalty_reversal_failed"] is False, "nothing refunded: no points to reverse"
+    again = _press(client, oid, frame["item_id"])
+    assert again.status_code == 201 and again.json()["return_id"] == rid
+    assert _rows(shop, oid)["unit"] == ("SOLD", oid), "a replay places nothing"
+    done = client.post(f"/api/v1/returns/{rid}/restock", headers=_token(ADMIN))
+    assert done.status_code == 200, done.text
+    rows = _rows(shop, oid)
+    assert rows["unit"] == ("AVAILABLE", None) and rows["returned_qty"] == 1
+    assert rows["money"] == money and rows["credits"] == 0
+    assert shop["db"].get_collection("stock_units").count_documents({"product_id": frame["product_id"]}) == units
+    twice = client.post(f"/api/v1/returns/{rid}/restock", headers=_token(ADMIN))
+    assert twice.status_code in (200, 409), twice.text
+    assert shop["db"].get_collection("stock_units").count_documents({"product_id": frame["product_id"]}) == units
+    assert len(_rows(shop, oid)["returns"]) == 1 and _rows(shop, oid)["unit"] == ("AVAILABLE", None)
+
+
+def test_a_press_that_died_before_its_record_is_finished_by_needs_completing(client, shop, invoiced, monkeypatch):
+    """The press stops after its goods-only facts are kept and before its record:
+    the retry is refused (never a second claim); Complete record writes the
+    goods-only record with the piece NOT placed, and its Retry stock step places
+    it once. A record Needs completing wrote is never replayed as a counter
+    success (D95(3))."""
+    from api.routers import returns
+
+    oid, frame = _parcel_with_a_piece_removed(client, shop, invoiced)
+    units = shop["db"].get_collection("stock_units").count_documents({"product_id": frame["product_id"]})
+
+    def died(*a, **k):
+        raise RuntimeError("worker died")
+
+    with monkeypatch.context() as m:
+        m.setattr(returns, "_insert_record", died)
         first = _press(client, oid, frame["item_id"])
     assert first.status_code == 500
     rows = _rows(shop, oid)
     (rid,) = rows["holds"]
-    assert rows["unit"] == ("AVAILABLE", None) and rows["returned_qty"] == 1
+    assert rows["unit"] == ("SOLD", oid) and rows["returned_qty"] == 1
     assert rows["returns"] == [] and rows["holds"][rid]["money_out"] is True
+    assert rows["holds"][rid]["goods_only"] is True
     retry = _press(client, oid, frame["item_id"])
-    assert retry.status_code == 409, retry.text
-    assert rid in retry.json()["detail"] and "Needs completing" in retry.json()["detail"]
-    assert _rows(shop, oid)["returned_qty"] == 1
+    # Refused, as the billed door is (the kept claim counts as returned): never
+    # a second claim, a second record or a placed piece.
+    assert retry.status_code in (400, 409), retry.text
+    assert _rows(shop, oid)["returned_qty"] == 1 and _rows(shop, oid)["returns"] == []
+    assert _rows(shop, oid)["unit"] == ("SOLD", oid)
     old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     shop["db"].get_collection("orders").update_one({"order_id": oid}, {"$set": {f"refund_holds.{rid}.at": old}})
     done = client.post(f"/api/v1/returns/{rid}/complete-record", json={"cash_leg_paid": True},
                        headers=_token(ADMIN))
     assert done.status_code == 201, done.text
-    # The piece is already on the shelf: the rebuilt record says so (from the
-    # restock kept on the hold) and never asks for a second, hand-made unit.
-    assert done.json()["restock_applied"] is True, done.json()
-    assert "by hand" not in done.json()["message"], done.json()["message"]
+    rec = shop["db"].get_collection("returns").find_one({"return_id": rid})
+    assert rec["goods_only"] is True and rec["net_refund"] == 0.0 and rec["refund_amount"] == 0.0
+    assert rec["stock_pending"] is True and rec["loyalty_reversal_failed"] is False
+    assert _rows(shop, oid)["unit"] == ("SOLD", oid), "never placed before its record"
+    placed = client.post(f"/api/v1/returns/{rid}/complete-record/restock", headers=_token(ADMIN))
+    assert placed.status_code == 200, placed.text
     rows = _rows(shop, oid)
-    assert rows["returns"] == [(rid, "COMPLETED", True, 0.0)]
-    assert shop["db"].get_collection("returns").find_one({"return_id": rid})["restock_applied"] is True
+    assert rows["unit"] == ("AVAILABLE", None) and rows["returns"] == [(rid, "COMPLETED", True, 0.0)]
+    assert rows["credits"] == 0
     assert shop["db"].get_collection("stock_units").count_documents({"product_id": frame["product_id"]}) == units
     again = _press(client, oid, frame["item_id"])
-    assert again.status_code == 201 and again.json()["return_id"] == rid
+    assert again.status_code == 409, again.text
     assert len(_rows(shop, oid)["returns"]) == 1 and _rows(shop, oid)["unit"] == ("AVAILABLE", None)
 
 
@@ -311,7 +371,7 @@ def test_nothing_was_paid_says_pending_while_the_age_guard_keeps_the_hold(client
 
     def keep(*a, **k):
         keeps.append(1)
-        if len(keeps) == 1:
+        if len(keeps) == 2:  # the keep with the press's facts, after the claim
             raise TimeoutError("orders write timed out")
         return real_keep(*a, **k)
 
@@ -337,6 +397,11 @@ def test_nothing_was_paid_says_pending_while_the_age_guard_keeps_the_hold(client
     assert first.json()["hold_released"] is False
     shop["db"].get_collection("orders").update_one(
         {"order_id": oid}, {"$set": {f"refund_holds.{rid}.claims_released_at": old}})
+    # Since #1397 (D85) the takeover copied the hold's marks onto its fence row:
+    # the claim lives there now.
+    fence = shop["db"].get_collection("credit_note_ledger")
+    assert fence.find_one({"entry_id": f"{rid}:credit"}) is not None
+    fence.update_one({"entry_id": f"{rid}:credit"}, {"$set": {"claims_released_at": old}})
     done = client.post(f"/api/v1/returns/{rid}/complete-record", json={"nothing_paid": True},
                        headers=_token(ADMIN))
     assert done.status_code == 201 and done.json()["hold_released"] is True, done.text
