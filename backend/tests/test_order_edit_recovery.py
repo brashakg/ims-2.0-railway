@@ -23,6 +23,7 @@ import os
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from api.utils.event_time import utc_now_naive
 
 import pytest
 
@@ -78,7 +79,7 @@ def _sweep(shop):
     from api.routers.orders import edit_ops
 
     shop["db"].get_collection("order_edit_ops").update_many(
-        {}, {"$set": {"created_at": datetime.now() - timedelta(hours=1), "lease_until": None}}
+        {}, {"$set": {"created_at": utc_now_naive() - timedelta(hours=1), "lease_until": None}}
     )
     return asyncio.run(edit_ops.sweep_edit_ops())
 
@@ -1152,8 +1153,8 @@ def test_a_lapsed_lease_never_releases_another_bills_lens(client, shop, cells, m
         if not fired and str(payload.source_id).startswith(oid):
             fired.append(payload.source_id)
             ops.update_many({"order_id": oid, "state": "OPEN"}, {"$set": {
-                "lease_until": datetime.now() - timedelta(seconds=1),
-                "created_at": datetime.now() - timedelta(hours=1)}})
+                "lease_until": utc_now_naive() - timedelta(seconds=1),
+                "created_at": utc_now_naive() - timedelta(hours=1)}})
             if takeover == "sweep":
                 await edit_ops.sweep_edit_ops()
             else:
@@ -1234,7 +1235,7 @@ def test_a_runner_whose_lease_was_taken_over_cannot_end_the_row(shop, monkeypatc
     coll.insert_one({"op_id": "op-stale", "state": "OPEN", "lease_until": None})
     stale, fresh = {"op_id": "op-stale"}, {"op_id": "op-stale"}
     assert edit_ops._take_lease(stale)
-    coll.update_one({"op_id": "op-stale"}, {"$set": {"lease_until": datetime.now() - timedelta(seconds=1)}})
+    coll.update_one({"op_id": "op-stale"}, {"$set": {"lease_until": utc_now_naive() - timedelta(seconds=1)}})
     assert edit_ops._take_lease(fresh)
     edit_ops._end(stale, None)
     row = coll.find_one({"op_id": "op-stale"})
@@ -1265,7 +1266,7 @@ def _stall_save_past_the_sweep(shop, monkeypatch, oid):
         if key == oid and "items" in data and not seen:
             shop["db"].get_collection("order_edit_ops").update_many(
                 {"order_id": oid, "state": "OPEN"},
-                {"$set": {"created_at": datetime.now() - timedelta(hours=1), "lease_until": None}},
+                {"$set": {"created_at": utc_now_naive() - timedelta(hours=1), "lease_until": None}},
             )
             with ThreadPoolExecutor(1) as pool:
                 seen.append(pool.submit(asyncio.run, edit_ops.sweep_edit_ops()).result())
@@ -1354,7 +1355,7 @@ def _stall_take_past_the_sweep(shop, monkeypatch, oid, where):
             return
         shop["db"].get_collection("order_edit_ops").update_many(
             {"order_id": oid, "state": "OPEN"},
-            {"$set": {"created_at": datetime.now() - timedelta(hours=1), "lease_until": None}},
+            {"$set": {"created_at": utc_now_naive() - timedelta(hours=1), "lease_until": None}},
         )
         with ThreadPoolExecutor(1) as pool:
             seen.append(pool.submit(asyncio.run, edit_ops.sweep_edit_ops()).result())
@@ -1448,7 +1449,7 @@ def test_a_take_after_the_sweep_whose_press_died_is_swept_back(client, shop, cel
     stranded = where == "between the takes"
     assert _unit(shop, "SU-FR-A")["status"] == ("SOLD" if stranded else "AVAILABLE")
     shop["db"].get_collection("order_edit_ops").update_many(
-        {"order_id": oid}, {"$set": {"created_at": datetime.now() - timedelta(days=30)}})
+        {"order_id": oid}, {"$set": {"created_at": utc_now_naive() - timedelta(days=30)}})
     asyncio.run(edit_ops.sweep_edit_ops())
     assert _unit(shop, "SU-FR-A")["status"] == "AVAILABLE", "the stranded frame went back"
     assert cells.read() == (5, 0)
@@ -1470,8 +1471,8 @@ def test_a_save_that_lands_under_the_sweep_raises_no_false_flag(client, shop, ce
     oid, _ = _lens_bill(client, shop, cells)
     op = _ops(shop, oid)[0]
     shop["db"].get_collection("order_edit_ops").update_one({"op_id": op["op_id"]}, {"$set": {
-        "state": "OPEN", "created_at": datetime.now() - timedelta(hours=1),
-        "lease_until": datetime.now() + timedelta(seconds=60)}})
+        "state": "OPEN", "created_at": utc_now_naive() - timedelta(hours=1),
+        "lease_until": utc_now_naive() + timedelta(seconds=60)}})
     real, stale = OrderRepository.find_by_id, []
 
     def read_before_the_save(self, key, *a, **k):
@@ -1513,7 +1514,7 @@ def test_a_stale_removal_never_frees_the_piece_sold_again_to_this_bill(client, s
         if order_id == oid and k.get("stock_id") == "SU-FR-A" and not fired:
             fired.append(True)
             ops.update_many({"order_id": oid, "state": "OPEN"},
-                            {"$set": {"lease_until": datetime.now() - timedelta(seconds=1)}})
+                            {"$set": {"lease_until": utc_now_naive() - timedelta(seconds=1)}})
             other = type(client)(client.app)  # another worker
             now = [_as_sent(ln) for ln in _order(shop, oid)["items"]]
             assert _edit(other, oid, now, route=door.name, **DOORS[door.name]).status_code == 200
@@ -1633,7 +1634,7 @@ def ledger(shop, monkeypatch):
     accounts.find_or_create("cust-rg")
     txns.claim_earn_for_order("cust-rg", "ORD-RG", {
         "txn_id": "earn-rg", "customer_id": "cust-rg", "type": "EARN", "points": 10,
-        "order_id": "ORD-RG", "tier_at_earn": "BRONZE", "created_at": datetime.now()})
+        "order_id": "ORD-RG", "tier_at_earn": "BRONZE", "created_at": utc_now_naive()})
     accounts.adjust_balance("cust-rg", delta_points=40, delta_lifetime_earned=40)
 
     class Ledger:
@@ -2034,7 +2035,7 @@ def test_the_sweep_reaches_every_open_edit_row_in_turn(shop, monkeypatch):
     read. Rows are now read least recently tried first."""
     from api.routers.orders import edit_ops
 
-    old = datetime.now() - timedelta(hours=2)
+    old = utc_now_naive() - timedelta(hours=2)
     coll = shop["db"].get_collection("order_edit_ops")
     coll.insert_many([{"op_id": f"op-{n:03d}", "order_id": f"gone-{n:03d}", "state": "OPEN",
                        "created_at": old + timedelta(seconds=n)} for n in range(201)])
@@ -2079,7 +2080,7 @@ def test_a_lens_given_back_before_its_cell_existed_is_swept_back(client, shop, c
     assert seen and seen[0]["given_back"] == 1 and r.status_code == 409, (seen, r.text)
     assert cells.read() == (5, 1), "the late reserve landed on the new cell"
     shop["db"].get_collection("order_edit_ops").update_many(
-        {"order_id": oid}, {"$set": {"created_at": datetime.now() - timedelta(days=30)}})
+        {"order_id": oid}, {"$set": {"created_at": utc_now_naive() - timedelta(days=30)}})
     asyncio.run(edit_ops.sweep_edit_ops())
     assert cells.read() == (5, 0), "the stranded reservation went back"
     asyncio.run(edit_ops.sweep_edit_ops())

@@ -19,14 +19,14 @@ OPEN and is retried; the bill keeps its flag and the Tasks board says so.
 """
 
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import timedelta
 from functools import partial
 from typing import Any, Dict, List, Optional
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import HTTPException
 
-from api.utils.event_time import utc_now_iso
+from api.utils.event_time import utc_now_iso, utc_now_naive
 from ...dependencies import get_order_repository, get_stock_repository
 from ...services.lens_stock_hook import _is_lens_item, takes_lens_cell
 from ._shared import logger
@@ -123,7 +123,7 @@ def open_op(order: dict, added: List[dict], removed: List[dict], new_items: List
         "order_id": order.get("order_id"),
         "store_id": order.get("store_id"),
         "state": "OPEN",
-        "created_at": datetime.now(),
+        "created_at": utc_now_naive(),
         "lease_until": None,
         "user": {k: user.get(k) for k in _ACTOR_FIELDS},
         "added": [dict(ln) for ln in added],
@@ -223,7 +223,7 @@ def _take_lease(op: dict) -> bool:
     coll = _ops()
     if coll is None:
         return True
-    now, token = datetime.now(), uuid4().hex
+    now, token = utc_now_naive(), uuid4().hex
     try:
         taken = coll.find_one_and_update(
             {"op_id": op["op_id"], "state": "OPEN",
@@ -623,7 +623,7 @@ async def sweep_edit_ops() -> Dict[str, int]:
     out = {"settled": 0, "given_back": 0, "unfinished": 0, "tasks": 0}
     if coll is None or repo is None:
         return out
-    cutoff = datetime.now() - timedelta(minutes=CLAIM_SWEEP_MINUTES)
+    cutoff = utc_now_naive() - timedelta(minutes=CLAIM_SWEEP_MINUTES)
     try:
         await _stranded_claims(coll)
     except Exception as exc:  # noqa: BLE001 -- the rest of the tick still runs
@@ -633,7 +633,7 @@ async def sweep_edit_ops() -> Dict[str, int]:
         # OPEN for long (owed points, stuck stock) rotate and never crowd out newer ones.
         rows = list(coll.find({"state": "OPEN", "created_at": {"$lt": cutoff}}, {"_id": 0})
                     .sort("tried_at", 1).limit(200))
-        coll.update_many({"op_id": {"$in": [op["op_id"] for op in rows]}}, {"$set": {"tried_at": datetime.now()}})
+        coll.update_many({"op_id": {"$in": [op["op_id"] for op in rows]}}, {"$set": {"tried_at": utc_now_naive()}})
         for op in rows:
             order = repo.find_by_id(op["order_id"])
             if order is None:
