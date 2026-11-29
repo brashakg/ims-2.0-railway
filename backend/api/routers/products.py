@@ -4,7 +4,7 @@ IMS 2.0 - Products Router
 Product catalog management endpoints
 """
 
-from api.utils.event_time import utc_now_iso
+from api.utils.event_time import utc_now_iso, utc_now_naive
 
 import io
 from fastapi import APIRouter, HTTPException, Depends, Query, Request, UploadFile, File
@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from typing import Any, Dict, List, Optional, Tuple, Union
 from datetime import datetime, timedelta
+from api.utils.event_time import utc_now_naive
 import logging
 import hashlib
 import json
@@ -30,6 +31,7 @@ from ..services.file_store import (
 # Imported at module level so the edit endpoint below (and its test) resolve the
 # editor through THIS module -- tests monkeypatch `get_image_editor` here.
 from ..services.image_editor import get_image_editor, EditSpec
+from ..services.image_content import image_mime_of
 from ..services import catalog_list as _catalog_list
 from ..services.catalog_flags import FLAG_TYPES as _FLAG_TYPES
 
@@ -2969,7 +2971,7 @@ async def cataloguing_scorecard(
     field-blind baseline rows, which are no longer read -- those early edits
     are invisible to this metric (acceptable: the door was hours old).
     """
-    now = datetime.now()
+    now = utc_now_naive()
     cutoff = now - timedelta(days=days)
     db = _scorecard_db()
     if db is None:
@@ -3213,7 +3215,7 @@ async def generate_qc_samples(
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
 
-    now = datetime.now()
+    now = utc_now_naive()
     cutoff = now - timedelta(days=body.days)
     try:
         pool_docs = list(
@@ -3475,7 +3477,7 @@ async def qc_sample_verdict(
         }
         update["overwritten_by"] = current_user.get("user_id")
         update["overwritten_by_name"] = current_user.get("username")
-        update["overwritten_at"] = datetime.now()
+        update["overwritten_at"] = utc_now_naive()
 
     update.update(
         {
@@ -3485,7 +3487,7 @@ async def qc_sample_verdict(
             "note": body.note,
             "reviewed_by": current_user.get("user_id"),
             "reviewed_by_name": current_user.get("username"),
-            "reviewed_at": datetime.now(),
+            "reviewed_at": utc_now_naive(),
             "status": "REVIEWED",
         }
     )
@@ -3533,6 +3535,20 @@ async def qc_sample_verdict(
 _IMAGE_MIME_TYPES = frozenset(m for m in ALLOWED_MIME_TYPES if m.startswith("image/"))
 
 
+def _product_image_mime(content: bytes, *, status: int, refusal: str) -> str:
+    """The ONE content gate for every door that stores kind="product_image"
+    (audit L1-F41). A Content-Type is only a label - the browser's on an
+    upload, the remote server's on a re-host - so the BYTES decide: they must
+    be a complete image of an accepted type (services/image_content). Returns
+    the mime the bytes ARE; the caller stores and serves that, never the
+    label. Anything else is refused with `status` / `refusal` and nothing is
+    stored."""
+    mime = image_mime_of(content)
+    if mime is None or mime not in _IMAGE_MIME_TYPES:
+        raise HTTPException(status_code=status, detail=refusal)
+    return mime
+
+
 @router.post("/image", status_code=201)
 async def upload_product_image(
     file: UploadFile = File(...),
@@ -3562,6 +3578,15 @@ async def upload_product_image(
             status_code=400,
             detail=f"File type '{mime}' not allowed. Accepted image types: {sorted(_IMAGE_MIME_TYPES)}",
         )
+    mime = _product_image_mime(
+        content,
+        status=400,
+        refusal=(
+            "This file is not a valid image (it may be damaged, cut short, a "
+            "JPEG larger than 50 megapixels, or not a photo at all). Please "
+            "upload a JPEG, PNG, WebP, GIF, HEIC or AVIF image."
+        ),
+    )
 
     store = get_file_store()
     if store is None:
@@ -3635,6 +3660,11 @@ def rehost_product_image_from_url(
         )
     except ImageFetchError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from e
+    mime = _product_image_mime(
+        content,
+        status=400,
+        refusal="The URL did not return a valid image (not a valid image file).",
+    )
 
     filename = filename_from_url(final_url, mime)
     file_id = store.put(
@@ -3711,10 +3741,15 @@ async def edit_product_image(
             status_code=502, detail=f"Background removal failed. {err}"
         ) from e
 
+    edited_mime = _product_image_mime(
+        edited,
+        status=502,
+        refusal="Background removal failed. The editor did not return a valid image.",
+    )
     new_id = store.put(
         content=edited,
         filename=f"bg-{file_id}.png",
-        mime_type="image/png",
+        mime_type=edited_mime,
         metadata={
             "kind": "product_image",
             "edited_from": file_id,
@@ -4233,7 +4268,7 @@ async def update_product(
                                 "user_id": current_user.get("user_id"),
                                 "entity_type": "product",
                                 "entity_id": product_id,
-                                "timestamp": datetime.now(),
+                                "timestamp": utc_now_naive(),
                                 "ts": utc_now_iso(),
                                 "source": "spine_put",
                                 "before": _before,
