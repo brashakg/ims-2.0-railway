@@ -106,6 +106,23 @@ describe('catalogue figure cards say when they could not be read (UI-03)', () =>
     expect(within(screen.getByTestId('catalog-counts')).queryByText('0')).toBeNull();
   });
 
+  it('D102: Brand Master unreadable (pending: null): Waiting to push says not available, Retry fills it', async () => {
+    // Codex PR-1435 round 2: the gate refused every queued row, so the card
+    // read 0 ("nothing to do"). The server now sends pending: null.
+    getOnlineSummary
+      .mockResolvedValueOnce({ configured: true, reachable: true, catalog: { ...COUNTS, pending: null } })
+      .mockResolvedValue({ configured: true, reachable: true, catalog: { ...COUNTS, pending: 7 } });
+    renderPage();
+    const note = await screen.findByTestId('catalog-pending-unavailable');
+    expect(note).toHaveTextContent('Waiting to push: not available right now');
+    const cards = screen.getByTestId('catalog-counts');
+    expect(within(cards).getByText('514')).toBeTruthy();
+    expect(within(cards).queryByText('0')).toBeNull();
+    fireEvent.click(within(note).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(within(cards).getByText('7')).toBeTruthy());
+    expect(screen.queryByTestId('catalog-pending-unavailable')).toBeNull();
+  });
+
   it('positive control: figures read fine -> no notice', async () => {
     getOnlineSummary.mockResolvedValue({ configured: true, reachable: true, catalog: COUNTS });
     renderPage();

@@ -924,7 +924,7 @@ def _in_catalog(doc: Dict[str, Any]) -> bool:
     return doc.get("is_active") is not False and not in_needs_review(doc)
 
 
-def catalog_counts(db) -> Optional[Dict[str, int]]:
+def catalog_counts(db) -> Optional[Dict[str, Optional[int]]]:
     """The Catalog screen's counts row, tallied over catalog_products with the
     SAME doc_online_state the per-row columns use (push gate included) -- so
     the figures and the rows cannot disagree.
@@ -933,7 +933,10 @@ def catalog_counts(db) -> Optional[Dict[str, int]]:
           population (_in_catalog)
       pending      -- every queued row, population or not: what the "push all
                       pending" sweep walks (a row the gate refuses is not),
-                      the same figure as the Online Store screen's pending
+                      the same figure as the Online Store screen's pending.
+                      None (D102) when the push gate could not be read for a
+                      row that would otherwise be waiting: "not available"
+                      with Retry, never a low number that reads "nothing to do"
       needs_review -- the Needs-review queue's total: ordered drafts and
                       imports awaiting review (product_master.in_needs_review)
 
@@ -956,11 +959,24 @@ def catalog_counts(db) -> Optional[Dict[str, int]]:
     try:
         from .product_master import in_needs_review, resolve_category, stamp_ordered_drafts
 
+        from .shopify_push import is_variant_of
+
         docs = stamp_ordered_drafts(list(prods.find({}, {"_id": 0})), _coll(db, "products"))
+        pending_unknown = False
         for doc in docs:
             state = doc_online_state(db, doc)
             if state["queued"]:
                 out["pending"] += 1
+            elif (
+                # D102: the gate could not be read for a row that would
+                # otherwise be waiting (Brand Master / its own row unreadable):
+                # the figure is unknown, never a number that leaves it out.
+                isinstance(doc.get("ecom"), dict)
+                and doc["ecom"].get("locally_modified")
+                and not is_variant_of(doc)
+                and "could not be read" in str(state["note"] or "")
+            ):
+                pending_unknown = True
             if in_needs_review(doc):
                 out["needs_review"] += 1
             if not _in_catalog(doc):
@@ -978,6 +994,8 @@ def catalog_counts(db) -> Optional[Dict[str, int]]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ONLINE_CATALOG] catalog counts failed: %s", exc)
         return None
+    if pending_unknown:
+        out["pending"] = None
     return out
 
 

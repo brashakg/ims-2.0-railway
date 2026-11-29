@@ -460,8 +460,9 @@ export interface CatalogCounts {
   no_photo: number;
   /** On bettervision.in. */
   live: number;
-  /** Queued for the manual push — needs a human. */
-  pending: number;
+  /** Queued for the manual push — needs a human. null (D102): the push gate
+   *  (Brand Master) could not be read, so the figure is not available. */
+  pending: number | null;
   /** Imports awaiting review (the review queue's total). */
   needs_review: number;
 }

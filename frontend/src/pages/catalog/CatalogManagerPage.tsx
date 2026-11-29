@@ -206,7 +206,10 @@ function OnlineChip({ state, note }: { state: OnlineState | undefined; note?: st
 // ---------------------------------------------------------------------------
 // Counts row — four server figures (GET /catalog/online-summary → catalog).
 // ---------------------------------------------------------------------------
-function CountsRow({ counts }: { counts: CatalogCounts | null }) {
+function CountsRow({ counts, onRetry }: { counts: CatalogCounts | null; onRetry: () => void }) {
+  // D102: the push gate (Brand Master) could not be read, so the queue size is
+  // unknown -- said in words with Retry, never a low figure ("nothing to do").
+  const pendingUnknown = !!counts && counts.pending === null;
   const card = 'rounded-xl border border-gray-200 bg-white px-4 py-3';
   const eyebrow = 'text-[10.5px] font-medium uppercase tracking-[.12em] text-gray-500';
   const figure = 'mt-0.5 text-2xl font-semibold tabular-nums text-gray-900';
@@ -233,7 +236,16 @@ function CountsRow({ counts }: { counts: CatalogCounts | null }) {
       <div className={card}>
         <div className={eyebrow}>Waiting to push</div>
         <div className={figure}>{fmtN(counts?.pending)}</div>
-        <div className={sub}>queued, needs a human</div>
+        {pendingUnknown ? (
+          <div className={sub} data-testid="catalog-pending-unavailable">
+            Waiting to push: not available right now.{' '}
+            <button type="button" onClick={onRetry} className="font-medium text-gray-700 underline">
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className={sub}>queued, needs a human</div>
+        )}
       </div>
     </div>
   );
@@ -954,7 +966,7 @@ export function CatalogManagerPage({
           </button>
         </div>
       )}
-      {segment === 'catalog' && <CountsRow counts={counts} />}
+      {segment === 'catalog' && <CountsRow counts={counts} onRetry={() => void refreshCounts()} />}
 
       {/* Amber review banner — links to the queue's own address */}
       {reviewCount > 0 && segment === 'catalog' && canEdit && (

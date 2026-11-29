@@ -387,6 +387,34 @@ def test_a_failed_catalog_read_is_unknown_never_zero():
     assert online_summary(db)["catalog"]["in_catalog"] == 4
 
 
+def test_pending_is_unavailable_while_brand_master_cannot_be_read(monkeypatch):
+    """D102 / Codex PR-1435 round 2: with Brand Master unreadable the gate
+    refuses every queued row, so Waiting to push read 0 ("nothing to do").
+    It is now None (the screen says "not available right now" with Retry);
+    the other figures stay, and recovery restores the real count."""
+    from api.services import catalog_dictionary
+
+    db = _seed_counts_db()
+    monkeypatch.setattr(
+        catalog_dictionary,
+        "brand_website_refusal",
+        lambda db, brand: "Settings > Brand Master could not be read just now",
+    )
+    out = catalog_counts(db)
+    assert out["pending"] is None
+    assert out["in_catalog"] == 4 and out["no_photo"] == 1
+    assert online_summary(db)["catalog"]["pending"] is None
+    # A refusal that is a real answer (brand switched off) is not "unknown".
+    monkeypatch.setattr(
+        catalog_dictionary,
+        "brand_website_refusal",
+        lambda db, brand: "brand 'X' is not for the website (Settings > Brand Master)",
+    )
+    assert catalog_counts(db)["pending"] == 0
+    monkeypatch.setattr(catalog_dictionary, "brand_website_refusal", lambda db, brand: None)
+    assert catalog_counts(db)["pending"] == 3
+
+
 def test_pending_drops_when_the_shopify_writeback_clears_the_flag_and_never_rises():
     """The ping-pong guard, read through THIS count: a successful push's
     write-back clears the flag (pending falls) and never sets it (a second
