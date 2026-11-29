@@ -2080,7 +2080,10 @@ async def discard_payroll_draft(
             "so nothing new was discarded. Please try again.",
         )
     try:
-        check_period_locked(db, date(req.year, req.month, 1))
+        # strict, as run / approve / mark paid: a lock that cannot be read
+        # refuses (503). Read as "not locked", a month locked before its guard
+        # existed lost a draft (claim_run opens a fresh guard for it).
+        check_period_locked(db, date(req.year, req.month, 1), strict=True)
     except HTTPException:
         if done:  # finished just now; nothing new is removed in a locked month
             return {"status": "success", "discarded": len(done), "employees": done}

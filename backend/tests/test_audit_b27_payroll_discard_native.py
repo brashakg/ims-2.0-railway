@@ -587,3 +587,45 @@ def test_a_stalled_discard_landing_inside_the_lock_never_closes_the_month_unlogg
     # The stalled request finds its discard already logged: one row, no 500.
     assert first.status_code == 200, first.text
     assert len(_audits(rig)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Round 3 (independent review of dedb4cae): a period lock that cannot be
+# read is never read as "open" by a discard
+# ---------------------------------------------------------------------------
+
+
+def test_a_discard_whose_lock_read_fails_removes_nothing_in_a_locked_month(
+        audited, monkeypatch):
+    """A month locked before the payroll guard existed (a ``period_locks`` row
+    and no guard document): the read of that row fails once. Read fail-soft it
+    meant "not locked", the guard claim inserted a fresh open guard and the
+    draft was removed inside the locked month (200). Now 503, nothing moves."""
+    rig = audited
+    rig.db.get_collection("period_locks").insert_one(
+        {"month": MONTH, "year": YEAR, "locked_by": "older-lock"})
+    # An older lock: no guard document (the run above opened one; drop it),
+    # so the guard claim alone would open the month again.
+    rig.db.get_collection("payroll_period_guards").delete_many({})
+    assert rig.guard() is None
+    before = _row(rig)
+    original = rig.coll_cls.find_one
+    fired = []
+
+    def find_one(self, *a, **k):
+        if self.name == "period_locks" and not fired:
+            fired.append(True)
+            raise AutoReconnect("synthetic period lock read failure")
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(rig.coll_cls, "find_one", find_one)
+
+    r = _discard(rig)
+
+    assert fired, "the lock read was never made"
+    assert r.status_code == 503, r.text
+    assert _row(rig) == before
+    assert _audits(rig) == [] and _ops(rig) == []
+    # The same request with the read healthy is the plain 423.
+    assert _discard(rig).status_code == 423
+    assert _row(rig) == before
