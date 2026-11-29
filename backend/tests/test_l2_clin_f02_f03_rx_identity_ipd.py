@@ -457,3 +457,101 @@ def test_real_repo_missing_customer_is_still_a_404_not_a_503(monkeypatch):
     cust, rx = _real_repos()
     r = _wire_real(monkeypatch, cust, rx).get("/prescriptions/family/nobody")
     assert r.status_code == 404
+
+
+# PR-1430 round 2 (R2-A): the ordinary detail, validate, versions, photo and
+# redo doors read the Rx through the swallowing find_by_id -- a native read
+# error became a false 404 "Prescription not found", and a missing store a
+# false-empty redo list (200 {redos: [], total: 0}) or a bare 200 detail stub.
+_RX_READ_DOORS = [
+    ("get", "/prescriptions/rx-1"),
+    ("get", "/prescriptions/rx-1/validate"),
+    ("get", "/prescriptions/rx-1/versions"),
+    ("get", "/prescriptions/rx-1/photo"),
+    ("get", "/clinical/prescriptions/rx-1/redos"),
+    ("post", "/clinical/prescriptions/rx-1/redo"),
+]
+
+
+def _call(c, method, path):
+    if method == "post":
+        return c.post(path, json={"reason": "wrong axis"})
+    return c.get(path)
+
+
+@pytest.mark.parametrize("method,path", _RX_READ_DOORS)
+def test_rx_read_failure_on_detail_and_redo_doors_is_503(monkeypatch, method, path):
+    cust, rx = _real_repos(rx_dead=True)
+    r = _call(_wire_real(monkeypatch, cust, rx), method, path)
+    assert r.status_code == 503, (r.status_code, r.text[:200])
+
+
+@pytest.mark.parametrize("method,path", _RX_READ_DOORS)
+def test_rx_missing_store_on_detail_and_redo_doors_is_503(monkeypatch, method, path):
+    c = _client(monkeypatch, _exam_rx())
+    for mod in (rx_print, prescriptions, deps):
+        monkeypatch.setattr(mod, "get_prescription_repository", lambda: None)
+    r = _call(c, method, path)
+    assert r.status_code == 503, (r.status_code, r.text[:200])
+
+
+@pytest.mark.parametrize("method,path", _RX_READ_DOORS)
+def test_rx_genuinely_missing_is_still_404(monkeypatch, method, path):
+    cust, rx = _real_repos()
+    r = _call(_wire_real(monkeypatch, cust, rx), method, path.replace("rx-1", "rx-nobody"))
+    assert r.status_code == 404, (r.status_code, r.text[:200])
+
+
+def test_rx_foreign_shop_is_still_404(monkeypatch):
+    cust, rx = _real_repos(rows=[dict(_exam_rx(), store_id="store-OTHER")])
+    c = _wire_real(monkeypatch, cust, rx)
+    for method, path in _RX_READ_DOORS:
+        assert _call(c, method, path).status_code == 404, path
+
+
+def test_redo_healthy_save_then_list(monkeypatch):
+    cust, rx = _real_repos()
+    c = _wire_real(monkeypatch, cust, rx)
+    assert c.get("/prescriptions/rx-1").status_code == 200
+    r = c.post("/clinical/prescriptions/rx-1/redo", json={"reason": "wrong axis"})
+    assert r.status_code == 200 and r.json()["redoCount"] == 1
+    lst = c.get("/clinical/prescriptions/rx-1/redos").json()
+    assert lst["total"] == 1 and lst["redos"][0]["reason"] == "wrong axis"
+
+
+def test_two_redos_at_once_both_survive(monkeypatch):
+    """Two staff mark a redo at the same moment: both read redos=[]; the old
+    read-modify-write let the second $set wipe the first."""
+    cust, rx = _real_repos()
+    c = _wire_real(monkeypatch, cust, rx)
+    coll = rx.collection
+    real_find_one = coll.find_one
+    stale = dict(real_find_one({"prescription_id": "rx-1"}))
+    state = {"armed": False}
+
+    def find_one(flt, *a, **k):
+        if state["armed"]:
+            state["armed"] = False
+            return dict(stale)  # the snapshot the second request read
+        return real_find_one(flt, *a, **k)
+
+    monkeypatch.setattr(coll, "find_one", find_one)
+    assert c.post("/clinical/prescriptions/rx-1/redo", json={"reason": "first"}).status_code == 200
+    state["armed"] = True
+    r = c.post("/clinical/prescriptions/rx-1/redo", json={"reason": "second"})
+    assert r.status_code == 200, r.text
+    stored = real_find_one({"prescription_id": "rx-1"})
+    assert [e["reason"] for e in stored["redos"]] == ["first", "second"]
+    assert stored["redo_count"] == 2 and r.json()["redoCount"] == 2
+
+
+def test_redo_write_failure_is_503_not_500(monkeypatch):
+    cust, rx = _real_repos()
+    c = _wire_real(monkeypatch, cust, rx)
+
+    def boom(*_a, **_k):
+        raise ServerSelectionTimeoutError("127.0.0.1:27084: timed out")
+
+    monkeypatch.setattr(rx.collection, "update_one", boom)
+    r = c.post("/clinical/prescriptions/rx-1/redo", json={"reason": "wrong axis"})
+    assert r.status_code == 503, (r.status_code, r.text[:200])

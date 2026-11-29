@@ -1577,7 +1577,7 @@ async def download_prescription_photo(
     repo = get_prescription_repository()
     if repo is None:
         raise HTTPException(status_code=503, detail="Database not available")
-    rx_doc = repo.find_by_id(prescription_id)
+    rx_doc = read_by_id_strict(repo, prescription_id)
     if not rx_doc:
         raise HTTPException(status_code=404, detail="Prescription not found")
     _store_scope_or_404(rx_doc, current_user)
@@ -1767,21 +1767,18 @@ async def get_prescription(
     """Get prescription by ID"""
     repo = get_prescription_repository()
 
-    if repo is not None:
-        prescription = repo.find_by_id(prescription_id)
-        if prescription is not None:
-            # BUG-088: a prescription is clinical PII. Only a caller scoped to the
-            # Rx's store (admins are cross-store) may read it. Return 404 -- not
-            # 403 -- so we don't even confirm the Rx exists to an out-of-scope user.
-            if not can_access_store_scoped(
-                prescription.get("store_id"), current_user
-            ):
-                raise HTTPException(status_code=404, detail="Prescription not found")
-            # Backfill optometrist_name for older docs that only stored the id.
-            return _enrich_optometrist_name(prescription)
+    # PR-1430 r2 (R2-A): a missing store or a failed read is 503 -- never a
+    # bare 200 stub or a false "Prescription not found".
+    prescription = read_by_id_strict(repo, prescription_id)
+    # BUG-088: a prescription is clinical PII. Only a caller scoped to the
+    # Rx's store (admins are cross-store) may read it. Return 404 -- not
+    # 403 -- so we don't even confirm the Rx exists to an out-of-scope user.
+    if prescription is None or not can_access_store_scoped(
+        prescription.get("store_id"), current_user
+    ):
         raise HTTPException(status_code=404, detail="Prescription not found")
-
-    return {"prescription_id": prescription_id}
+    # Backfill optometrist_name for older docs that only stored the id.
+    return _enrich_optometrist_name(prescription)
 
 
 @router.get("/{prescription_id}/validate")
@@ -1797,15 +1794,8 @@ async def validate_prescription(
     below the canonical limits (SPH +/-25, ADD 4.00) -- so a legitimate
     high-power patient was reported "out of range" and the check lost its
     credibility. Do NOT reintroduce literal limits here."""
-    repo = get_prescription_repository()
-    if repo is None:
-        return {
-            "prescription_id": prescription_id,
-            "valid": True,
-            "expired": False,
-            "issues": [],
-        }
-    rx = repo.find_by_id(prescription_id)
+    # PR-1430 r2: no store / a failed read is 503, never a false "valid".
+    rx = read_by_id_strict(get_prescription_repository(), prescription_id)
     # BUG-088: store-scope the clinical Rx read (404 hides existence cross-store).
     if rx is None or not can_access_store_scoped(rx.get("store_id"), current_user):
         raise HTTPException(status_code=404, detail="Prescription not found")
@@ -2357,7 +2347,7 @@ async def get_prescription_versions(
     repo = get_prescription_repository()
     if repo is None:
         raise HTTPException(status_code=503, detail="Database not available")
-    doc = repo.find_by_id(prescription_id)
+    doc = read_by_id_strict(repo, prescription_id)
     # BUG-088: store-scope the clinical Rx read (404 hides existence cross-store).
     if doc is None or not can_access_store_scoped(doc.get("store_id"), current_user):
         raise HTTPException(status_code=404, detail="Prescription not found")

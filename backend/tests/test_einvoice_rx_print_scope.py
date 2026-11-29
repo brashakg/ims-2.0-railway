@@ -159,6 +159,9 @@ class _FakeRxRepo:
         self.updated.append((rx_id, fields))
         return True
 
+    def update_if(self, rx_id, _expected, fields):
+        return self.update(rx_id, fields)
+
 
 def _rx_client(monkeypatch, user, repo=None):
     repo = repo or _FakeRxRepo()

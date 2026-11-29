@@ -315,11 +315,6 @@ async def create_prescription_redo(
     if rx_repo is None:
         raise HTTPException(status_code=503, detail="Database not available")
 
-    rx = rx_repo.find_by_id(prescription_id)
-    # BUG-088 / L2-CLIN-F01: store-scope the Rx (404 hides existence cross-store).
-    if not rx or not can_access_store_scoped(rx.get("store_id"), current_user):
-        raise HTTPException(status_code=404, detail="Prescription not found")
-
     now = datetime.utcnow()
     redo_entry = {
         "redo_id": str(uuid.uuid4()),
@@ -329,25 +324,42 @@ async def create_prescription_redo(
         "redo_at": utc_event_iso(now),
     }
 
-    existing = rx.get("redos") or []
-    if not isinstance(existing, list):
-        existing = []
-    updated = existing + [redo_entry]
-
-    ok = rx_repo.update(
-        prescription_id,
-        {
-            "redos": updated,
-            "redo_count": len(updated),
-            # Latest-redo shortcut fields (linked back to the original Rx).
-            "redo_of": prescription_id,
-            "redo_reason": body.reason,
-            "redo_by": redo_entry["redo_by"],
-            "redo_at": redo_entry["redo_at"],
-        },
-    )
-    if not ok:
-        raise HTTPException(status_code=500, detail="Failed to record redo")
+    # PR-1430 r2 (R2-A): a failed read is 503, never a false "not found".
+    # The append is a compare-and-set on the redo_count this request read: two
+    # redos marked at once used to both read the same list and the second
+    # $set wiped the first. A lost race re-reads and tries again.
+    for _attempt in range(5):
+        rx = read_by_id_strict(rx_repo, prescription_id)
+        # BUG-088 / L2-CLIN-F01: store-scope the Rx (404 hides existence cross-store).
+        if not rx or not can_access_store_scoped(rx.get("store_id"), current_user):
+            raise HTTPException(status_code=404, detail="Prescription not found")
+        existing = rx.get("redos") or []
+        if not isinstance(existing, list):
+            existing = []
+        updated = existing + [redo_entry]
+        try:
+            landed = rx_repo.update_if(
+                prescription_id,
+                {"redo_count": rx.get("redo_count")},
+                {
+                    "redos": updated,
+                    "redo_count": len(updated),
+                    # Latest-redo shortcut fields (linked back to the original Rx).
+                    "redo_of": prescription_id,
+                    "redo_reason": body.reason,
+                    "redo_by": redo_entry["redo_by"],
+                    "redo_at": redo_entry["redo_at"],
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - the write may or may not have landed
+            raise HTTPException(
+                status_code=503,
+                detail="Redo could not be confirmed; check the redo list before marking it again",
+            ) from exc
+        if landed:
+            break
+    else:
+        raise HTTPException(status_code=409, detail="Prescription is busy; try again")
 
     return {
         "message": "Redo recorded",
@@ -363,11 +375,9 @@ async def list_prescription_redos(
     current_user: dict = Depends(require_rx_read),
 ):
     """Return the redo history for a prescription (most recent last)."""
-    rx_repo = get_prescription_repository()
-    if rx_repo is None:
-        return {"redos": [], "total": 0}
-
-    rx = rx_repo.find_by_id(prescription_id)
+    # PR-1430 r2 (R2-A): no store / a failed read is 503 -- never a false
+    # empty redo history or a false "not found".
+    rx = read_by_id_strict(get_prescription_repository(), prescription_id)
     # BUG-088 / L2-CLIN-F01: store-scope the Rx (404 hides existence cross-store).
     if not rx or not can_access_store_scoped(rx.get("store_id"), current_user):
         raise HTTPException(status_code=404, detail="Prescription not found")
