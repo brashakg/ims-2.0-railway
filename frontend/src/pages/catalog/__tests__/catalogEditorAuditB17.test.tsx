@@ -80,7 +80,10 @@ vi.mock('../SimilarProductsHint', () => ({
   ),
 }));
 vi.mock('../../../constants/gstRuntime', () => ({
-  hsnOptions: () => [{ value: '900410', label: '900410 - Sunglasses (18%)', gstRate: 18 }],
+  hsnOptions: () => [
+    { value: '900410', label: '900410 - Sunglasses (18%)', gstRate: 18 },
+    { value: '900490', label: '900490 - Other spectacles (18%)', gstRate: 18 },
+  ],
   resolveHsn: (c?: string | null) => (c === 'SG' ? '900410' : ''),
   resolveGstRate: () => 18,
 }));
@@ -604,5 +607,90 @@ describe('CAT-04 / D89(1): a new product with typed work asks at the form\'s own
     await waitFor(() => expect(where()).not.toBe('/catalog/add'));
     expect(confirm).not.toHaveBeenCalled();
     confirm.mockRestore();
+  });
+});
+
+// Codex round 2 (PR #1426): "New model" / Esc in variant mode, and a manual
+// HSN pick on a new form, are typed work too (D51 / D89(1)).
+describe('CAT-04 / D89: New model and a manual HSN choice keep unsaved work', () => {
+  const val = (label: RegExp) => (screen.getByLabelText(label) as HTMLInputElement).value;
+  const unload = () => {
+    const ev = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  };
+  const openCreate = async () => {
+    renderAt('/catalog/add');
+    await screen.findByRole('button', { name: /Save product/ });
+    fireEvent.click(screen.getByText('Sunglasses'));
+    await screen.findByRole('button', { name: 'sibling chip' });
+    await sleep(30);
+  };
+  const enterVariant = async () => {
+    await openCreate();
+    fireEvent.click(screen.getByRole('button', { name: 'sibling chip' }));
+    await screen.findByRole('button', { name: /New model/ });
+    await sleep(30);
+  };
+
+  it('a changed variant field: New model asks; Cancel keeps the MRP and variant mode', async () => {
+    await enterVariant();
+    fireEvent.change(screen.getByLabelText(/^MRP/), { target: { value: '8765' } });
+    await sleep(30);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', { name: /New model/ }));
+    await sleep(30);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(val(/^MRP/)).toBe('8765');
+    expect(screen.getByRole('button', { name: /New model/ })).toBeInTheDocument();
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByRole('button', { name: /New model/ }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /New model/ })).toBeNull());
+    confirm.mockRestore();
+  });
+
+  it('a changed variant field: Esc asks; Cancel keeps the MRP', async () => {
+    await enterVariant();
+    fireEvent.change(screen.getByLabelText(/^MRP/), { target: { value: '8765' } });
+    await sleep(30);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await sleep(30);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(val(/^MRP/)).toBe('8765');
+    expect(screen.getByRole('button', { name: /New model/ })).toBeInTheDocument();
+    confirm.mockRestore();
+  });
+
+  it('an untouched variant: New model leaves without a question', async () => {
+    await enterVariant();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', { name: /New model/ }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /New model/ })).toBeNull());
+    expect(confirm).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('a manual HSN choice alone on a new form holds refresh and asks at the chip', async () => {
+    await openCreate();
+    expect(unload()).toBe(false);
+    const hsn = document.getElementById('qa-field-hsn_code') as HTMLSelectElement;
+    expect(hsn.value).toBe('900410');
+    fireEvent.change(hsn, { target: { value: '900490' } });
+    await sleep(30);
+    expect(unload()).toBe(true);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    fireEvent.click(screen.getByRole('button', { name: 'sibling chip' }));
+    await sleep(50);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(productSpies.getProduct).not.toHaveBeenCalledWith('P-SIB');
+    expect((document.getElementById('qa-field-hsn_code') as HTMLSelectElement).value).toBe('900490');
+    confirm.mockRestore();
+  });
+
+  it('the category autofill alone stays clean: refresh is not held', async () => {
+    await openCreate();
+    expect((document.getElementById('qa-field-hsn_code') as HTMLSelectElement).value).toBe('900410');
+    expect(unload()).toBe(false);
   });
 });

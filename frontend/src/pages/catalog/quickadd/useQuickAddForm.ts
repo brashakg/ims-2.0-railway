@@ -109,6 +109,13 @@ export function useQuickAddForm() {
   const [description, setDescription] = useState('');
   const [hsnCode, setHsnCode] = useState('');
   const [gstRate, setGstRate] = useState('18');
+  // A deliberate HSN pick in Advanced (not the category autofill) is typed
+  // work on a new form (D89(1)); cleared whenever the form is reset / seeded.
+  const [hsnPicked, setHsnPicked] = useState(false);
+  const pickHsnCode = useCallback((v: string) => {
+    setHsnCode(v);
+    setHsnPicked(true);
+  }, []);
   const [weight, setWeight] = useState('');
 
   // Pricing
@@ -537,6 +544,7 @@ export function useQuickAddForm() {
       setErrors({});
       setDisplayName('');
       setReviewTags([]);
+      setHsnPicked(false);
       clearDifferent();
       discardPending();
       setCreateBaseline(null);
@@ -558,6 +566,7 @@ export function useQuickAddForm() {
     setDescription(v.description || '');
     setHsnCode(v.hsnCode || '');
     setGstRate(v.gstRate || '18');
+    setHsnPicked(false);
     setWeight(v.weight || '');
     setMrp(v.mrp || '');
     setOfferPrice(v.offerPrice || '');
@@ -719,7 +728,9 @@ export function useQuickAddForm() {
   );
 
   // Leave variant mode -> a fresh blank form ("New model" button / Esc).
+  // Typed variant work asks first, like every other door (D51 / D89(1)).
   const exitVariantMode = useCallback(() => {
+    if (!editLeaveOk.current()) return;
     setVariantCtx(null);
     setFlaggedFields(new Set());
     setOptedOutLeadId(null);
@@ -1190,14 +1201,16 @@ export function useQuickAddForm() {
   }, [editMode, reviewSnapshot, currentValues]);
 
   // A new product (or variant) with typed work: what the staff member typed
-  // since the form was last blank / seeded. Category, HSN / GST and discount
-  // category are derived, not typed work.
+  // since the form was last blank / seeded. Category, the AUTOFILLED HSN / GST
+  // and discount category are derived, not typed work; an HSN the staff member
+  // picked in Advanced is (hsnPicked).
   const createFingerprint = useMemo(
     () => JSON.stringify([
       typedAttributes(attributes), description, weight, mrp, offerPrice, costPrice, images,
-      typedLevel(reorderLevel),
+      typedLevel(reorderLevel), hsnPicked ? [hsnCode, gstRate] : null,
     ]),
-    [attributes, description, weight, mrp, offerPrice, costPrice, images, reorderLevel],
+    [attributes, description, weight, mrp, offerPrice, costPrice, images, reorderLevel,
+      hsnPicked, hsnCode, gstRate],
   );
   useEffect(() => {
     if (!editMode && createBaseline === null) setCreateBaseline(createFingerprint);
@@ -2026,7 +2039,7 @@ export function useQuickAddForm() {
     selectedCategory, setSelectedCategory,
     attributes, setAttributes, setAttr,
     description, setDescription,
-    hsnCode, setHsnCode, gstRate, setGstRate, hsnMatchesCategory,
+    hsnCode, setHsnCode: pickHsnCode, gstRate, setGstRate, hsnMatchesCategory,
     weight, setWeight, storedAttributes,
     mrp, setMrp, offerPrice, setOfferPrice, costPrice, setCostPrice,
     discountCategory,
