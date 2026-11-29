@@ -452,6 +452,7 @@ class ProductRepository(BaseRepository):
         skip: int = 0,
         limit: int = 100,
         anywhere: bool = False,
+        strict: bool = False,
     ) -> List[Dict]:
         extra = self._search_extra_filter(category, is_active, created_by)
         # Main's results come FIRST, in main's order, then what the new rule
@@ -474,6 +475,7 @@ class ProductRepository(BaseRepository):
             tiers,
             skip=skip,
             limit=limit,
+            strict=strict,
         )
 
     def search_products_filter(
@@ -501,11 +503,13 @@ class ProductRepository(BaseRepository):
         is_active: Optional[bool] = True,
         created_by: Optional[str] = None,
         anywhere: bool = False,
+        strict: bool = False,
     ) -> int:
         return self.count(
             self.search_products_filter(
                 query, category, is_active=is_active, created_by=created_by, anywhere=anywhere
-            )
+            ),
+            strict=strict,
         )
 
     def cataloguer_stats(self) -> List[Dict]:

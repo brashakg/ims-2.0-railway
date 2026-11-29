@@ -1157,22 +1157,33 @@ async def list_products(
 
                 _catalog_list.stamp_people(_people_db(), products)
         elif search:
-            products = repo.search_products(
-                search,
-                category,
-                is_active=filtered_active,
-                created_by=created_by,
-                skip=_skip,
-                limit=_limit,
-                anywhere=anywhere,
-            )
-            total_count = repo.count_search_products(
-                search,
-                category,
-                is_active=filtered_active,
-                created_by=created_by,
-                anywhere=anywhere,
-            )
+            # R16: a failed search read is a 503 (the global search shows
+            # "Could not search products. Retry"), never a 200 "no products"
+            # -- and never a cached empty page that outlives the outage.
+            try:
+                products = repo.search_products(
+                    search,
+                    category,
+                    is_active=filtered_active,
+                    created_by=created_by,
+                    skip=_skip,
+                    limit=_limit,
+                    anywhere=anywhere,
+                    strict=True,
+                )
+                total_count = repo.count_search_products(
+                    search,
+                    category,
+                    is_active=filtered_active,
+                    created_by=created_by,
+                    anywhere=anywhere,
+                    strict=True,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Products could not be searched right now. Try again.",
+                ) from exc
         elif brand:
             products = repo.find_by_brand(
                 brand,

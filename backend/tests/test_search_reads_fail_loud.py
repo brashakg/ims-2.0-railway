@@ -97,3 +97,39 @@ def test_failed_order_reads_answer_503_never_no_matches(wired, user):
         with pytest.raises(HTTPException) as e:
             asyncio.run(call())
         assert e.value.status_code == 503
+
+
+# --- products: the palette's third section (GET /products?search=) ----------
+# Before: a failed read answered 200 with no products AND that empty page was
+# cached, so the search still said "no products" after the database was back
+# (native probe, ims_claude_r6_1435_20261112_r2).
+
+
+def _product_client(monkeypatch, broken):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.routers import products as prod_mod
+    from api.routers.auth import get_current_user
+    from api.services.cache import cache
+    from database.repositories.product_repository import ProductRepository
+
+    db = StrictDB()
+    db.seed("products", [{"product_id": "P1", "sku": "AUDITSKU1", "brand": "Audit", "model": "AuditFrame",
+                          "name": "Audit Frame", "category": "FRAME", "is_active": True}])
+    if broken:
+        _break(db["products"])
+    monkeypatch.setattr(prod_mod, "get_product_repository", lambda: ProductRepository(db["products"]))
+    app = FastAPI()
+    app.include_router(prod_mod.router, prefix="/products")
+    app.dependency_overrides[get_current_user] = lambda: MANAGER
+    return TestClient(app), cache
+
+
+def test_failed_product_search_answers_503_and_caches_nothing(monkeypatch):
+    client, cache = _product_client(monkeypatch, broken=True)
+    res = client.get("/products", params={"search": "audit", "limit": 11})
+    assert res.status_code == 503
+    # Recovery: the next search reads the database, not a cached empty page.
+    client, _ = _product_client(monkeypatch, broken=False)
+    ok = client.get("/products", params={"search": "audit", "limit": 11})
+    assert ok.status_code == 200 and ok.json()["products"], ok.json()

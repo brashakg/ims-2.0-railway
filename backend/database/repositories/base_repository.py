@@ -449,7 +449,12 @@ class BaseRepository(ABC, Generic[T]):
             return []
 
     def find_ranked(
-        self, query: Dict, tiers: List[Dict], skip: int = 0, limit: int = 100
+        self,
+        query: Dict,
+        tiers: List[Dict],
+        skip: int = 0,
+        limit: int = 100,
+        strict: bool = False,
     ) -> List[Dict]:
         """One page of `query`'s hits ranked by tier: those matching tiers[0]
         first, then those matching tiers[1] and not tiers[0], ..., then the
@@ -463,13 +468,14 @@ class BaseRepository(ABC, Generic[T]):
             if i:
                 part["$and"].append({"$nor": tiers[:i]})
             got = self.find_many(
-                part, skip=skip, limit=limit - len(page) if limit else 0
+                part, skip=skip, limit=limit - len(page) if limit else 0,
+                strict=strict,
             )
             page += got
             if limit and len(page) >= limit:
                 break
             # Paged past this whole part: skip what is left in the next one.
-            skip = max(0, skip - self.count(part)) if skip and not got else 0
+            skip = max(0, skip - self.count(part, strict=strict)) if skip and not got else 0
         return page
 
     def search_count(self, text: str, fields: List[str], filter: Dict = None) -> int:
