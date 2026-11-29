@@ -59,7 +59,7 @@ class AttendanceRepository(BaseRepository):
         return data
 
     def update(self, id: str, data: Dict) -> bool:
-        doc = {**data, "updated_at": datetime.now()}
+        doc = {**data, "updated_at": utc_now_naive()}
         result = _strict(lambda: self.collection.update_one({self.id_field: id}, {"$set": doc}))
         matched = getattr(result, "matched_count", None)
         if matched is None:  # MockCollection reports modified_count only
