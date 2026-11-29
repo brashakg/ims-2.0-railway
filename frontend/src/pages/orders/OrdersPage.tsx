@@ -239,7 +239,12 @@ export function OrdersPage() {
     };
   }, [selectedOrder]);
 
+  // Latest request wins (1427 R2-A): a slower, older response (previous
+  // page or filter) must never overwrite the rows, total, error or spinner
+  // of the newer request. Same rule as CustomersPage.loadSeq.
+  const loadSeq = useRef(0);
   const loadOrders = async () => {
+    const seq = ++loadSeq.current;
     setIsLoading(true);
     setError(null);
     try {
@@ -275,15 +280,17 @@ export function OrdersPage() {
       params.skip = searching ? 0 : (currentPage - 1) * pageSize;
       params.limit = searching ? 500 : pageSize;
       const response = await orderApi.getOrders(params);
+      if (seq !== loadSeq.current) return;
       const list = response.orders || response || [];
       setOrders(list);
       setServerTotal(response.pagination?.total ?? list.length);
     } catch {
+      if (seq !== loadSeq.current) return;
       setError('Failed to load orders. Please try again.');
       setOrders([]);
       setServerTotal(0);
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeq.current) setIsLoading(false);
     }
   };
 
