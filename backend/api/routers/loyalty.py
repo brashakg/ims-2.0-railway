@@ -2294,7 +2294,10 @@ _CLAW_MOVED = ("applied", "already_applied", "unguarded")
 def _regate_pass(order_doc, order_id, customer_id, accounts, txns, user_id) -> Dict[str, Any]:
     """One read-compute-claw step of regate_earn_after_edit. `retry`: another
     runner took this very step first; read again and take the next one."""
-    account = accounts.find_or_create(customer_id)
+    # An unreadable account RAISES (_read_account): never find_or_create's empty
+    # seed, which read as "points already spent" (a false underflow task, the
+    # claw never taken). Raised, the edit stays owed and the next run claws.
+    account = _read_account(accounts, customer_id)
     ledger, read_ok = _read_order_ledger(txns, customer_id, order_id, account)
     if not read_ok:
         logger.error(
