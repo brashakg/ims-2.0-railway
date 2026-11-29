@@ -1056,6 +1056,7 @@ def test_d98_pool_otp_without_wording_could_not_be_sent_and_the_code_is_dead(db)
 
 def test_d98_pool_otp_with_wording_is_issued(db, monkeypatch):
     monkeypatch.setitem(ns.TEMPLATES, "POOL_REDEEM_OTP", "Code {otp} for {amount} points")
+    _code_spy(monkeypatch)
     out = asyncio.run(rail.send_pool_redemption_otp(
         db, primary_customer_id=CID, household_id="ZZ-H", amount=100, requested_by="ZZ-MGR"))
     assert out["ok"] is True
@@ -1092,3 +1093,149 @@ def test_d98_drain_never_sends_an_old_placeholder_row(db, provider, monkeypatch)
     _drain(db)
     assert sms == [] and provider == []
     assert db.notification_logs.find_one({"notification_id": "ZZ-OLD-PH"})["status"] == "FAILED"
+
+
+# ---------------------------------------------------------------------------
+# D141: a one-time code is never stored, whatever the channel or outcome; it
+# still reaches the customer through the provider call.
+# ---------------------------------------------------------------------------
+
+POOL_WORDING = "Your family wallet code is {otp} for {amount} points. Do not share it."
+
+
+def _code_spy(monkeypatch, status="SIMULATED", echo_in_error=False):
+    """Recording spy on every provider the code sender can use."""
+    import agents.providers as providers
+
+    calls = []
+
+    def _make(channel):
+        async def _send(to, *a, **_k):
+            message = a[-1] if channel == "email" else a[0]
+            calls.append({"channel": channel, "to": to, "message": message})
+            return SimpleNamespace(
+                ok=status != "FAILED", status=status, provider_id="SPY-D141",
+                error=f"provider said no to: {message}" if echo_in_error else None)
+        return _send
+
+    monkeypatch.setattr(providers, "send_sms", _make("sms"))
+    monkeypatch.setattr(providers, "send_whatsapp", _make("whatsapp"))
+    monkeypatch.setattr(providers, "send_email", _make("email"))
+    return calls
+
+
+def _stored_text(db):
+    """Every stored copy: all rows of every collection, as text."""
+    import json
+
+    return " ".join(
+        json.dumps(d, default=str) for n in db.list_collection_names() for d in db[n].find({})
+    )
+
+
+def _pool_code(db, calls):
+    """The real code: the 6-digit run the provider got whose hash is stored."""
+    import hashlib
+    import re
+
+    hashes = {r["code_hash"] for r in db.pool_otp.find({})}
+    return next(c for call in calls for c in re.findall(r"\d{6}", call["message"])
+                if hashlib.sha256(c.encode()).hexdigest() in hashes)
+
+
+def test_d141_pool_code_reaches_the_provider_and_is_never_stored(db, monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setitem(ns.TEMPLATES, "POOL_REDEEM_OTP", POOL_WORDING)
+    calls = _code_spy(monkeypatch)
+    out = asyncio.run(rail.send_pool_redemption_otp(
+        db, primary_customer_id=CID, household_id="ZZ-H", amount=100, requested_by="ZZ-MGR"))
+    assert out["ok"] is True and "code" not in out
+    # The customer gets the code, at once, through the provider.
+    assert len(calls) == 1 and calls[0]["channel"] == "sms"
+    code = _pool_code(db, calls)
+    row = db.notification_logs.find_one({"template_id": "POOL_REDEEM_OTP"})
+    assert row["message"] == "Your family wallet code is ****** for 100 points. Do not share it."
+    assert row["status"] == "SIMULATED" and row["provider_msg_id"] == "SPY-D141"
+    # No stored copy anywhere, and no log line, carries the code.
+    assert code not in _stored_text(db)
+    assert code not in caplog.text
+    # The masked row is never PENDING: the drain never sends the mask.
+    sms = []
+
+    async def _sms(*a, **_k):
+        sms.append(a)
+        return SimpleNamespace(ok=True, status="SIMULATED", provider_id="SPY", error=None)
+
+    monkeypatch.setattr(mega_mod, "send_sms", _sms)
+    _drain(db)
+    assert sms == []
+    # The code the customer holds still verifies (hash / expiry / attempts unchanged).
+    assert rail.verify_pool_redemption_otp(db, otp_id=out["otp_id"], code=code)["ok"] is True
+
+
+def test_d141_pool_code_provider_failure_is_not_sent_and_failure_text_is_masked(db, monkeypatch):
+    monkeypatch.setitem(ns.TEMPLATES, "POOL_REDEEM_OTP", POOL_WORDING)
+    calls = _code_spy(monkeypatch, status="FAILED", echo_in_error=True)
+    out = asyncio.run(rail.send_pool_redemption_otp(
+        db, primary_customer_id=CID, household_id="ZZ-H", amount=100, requested_by="ZZ-MGR"))
+    assert out == {"ok": False,
+                   "reason": "The code could not be sent: the message provider did not accept it."}
+    code = _pool_code(db, calls)
+    row = db.notification_logs.find_one({"template_id": "POOL_REDEEM_OTP"})
+    assert row["status"] == "FAILED" and "******" in row["failure_reason"]
+    assert code not in _stored_text(db)
+    assert [r["status"] for r in db.pool_otp.find({})] == ["NOT_SENT"]
+
+
+def test_d141_pool_code_unsaved_row_sends_nothing(db, monkeypatch):
+    monkeypatch.setitem(ns.TEMPLATES, "POOL_REDEEM_OTP", POOL_WORDING)
+    calls = _code_spy(monkeypatch)
+    _fail_notification_inserts(monkeypatch)
+    out = asyncio.run(rail.send_pool_redemption_otp(
+        db, primary_customer_id=CID, household_id="ZZ-H", amount=100, requested_by="ZZ-MGR"))
+    assert out["ok"] is False and calls == []
+    assert db.notification_logs.count_documents({}) == 0
+    assert [r["status"] for r in db.pool_otp.find({})] == ["NOT_SENT"]
+
+
+@pytest.mark.parametrize("channel", ["SMS", "WHATSAPP", "EMAIL"])
+@pytest.mark.parametrize("status", ["SIMULATED", "SENT", "FAILED"])
+def test_d141_every_channel_and_outcome_stores_only_the_mask(db, monkeypatch, channel, status):
+    monkeypatch.setitem(ns.TEMPLATES, "ZZ_CODE", "Code {otp}. Again: {otp}.")
+    calls = _code_spy(monkeypatch, status=status, echo_in_error=True)
+    res = asyncio.run(ns.send_notification(
+        store_id="ZZ-S1", customer_id=CID, customer_phone=PHONE, customer_name="Zz",
+        template_id="ZZ_CODE", channel=channel, variables={"otp": "424242"},
+        category="OTP", customer_email="zz@example.invalid", subject="Code 424242"))
+    # No `secret=`: an {otp} variable is a code whether or not the caller says so.
+    assert [c["message"] for c in calls] == ["Code 424242. Again: 424242."]
+    assert calls[0]["channel"] == channel.lower()
+    assert res["delivered"] is (status != "FAILED") and res["status"] == status
+    assert "424242" not in str(res)
+    row = db.notification_logs.find_one({"template_id": "ZZ_CODE"})
+    assert row["message"] == "Code ******. Again: ******." and row["status"] == status
+    assert "424242" not in _stored_text(db)
+
+
+def test_d141_portal_code_is_neither_stored_nor_logged(db, monkeypatch, caplog):
+    import logging
+    import re
+
+    caplog.set_level(logging.DEBUG)
+    out, sent = _otp(db, monkeypatch)
+    assert out["ok"] is True and len(sent) == 1
+    code = re.search(r"code is (\d{6})\.", sent[0]).group(1)
+    assert code not in _stored_text(db)
+    assert code not in caplog.text
+
+
+def test_d141_pool_code_refused_for_missing_wording_is_stored_nowhere(db, monkeypatch):
+    monkeypatch.setattr(rail.secrets, "randbelow", lambda _n: 424242)
+    calls = _code_spy(monkeypatch)
+    out = asyncio.run(rail.send_pool_redemption_otp(
+        db, primary_customer_id=CID, household_id="ZZ-H", amount=100, requested_by="ZZ-MGR"))
+    assert out["ok"] is False and calls == []
+    assert [r["status"] for r in db.pool_otp.find({})] == ["NOT_SENT"]
+    assert "424242" not in _stored_text(db)

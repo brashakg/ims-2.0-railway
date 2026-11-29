@@ -392,62 +392,37 @@ async def _send_otp_transactional(
     MEGAPHONE promotional DND window (9PM-9AM). We therefore call the raw
     provider send path in agents.providers DIRECTLY (no DND gate there).
 
-    D91: the message is first stored through THE queue-row writer (audit
-    trail, OTP masked). Not stored -> nothing is sent and the caller answers
-    "The code could not be sent". The row is written as SENDING, never
-    PENDING, so the MEGAPHONE drain can never send it a second time; it ends
-    on the transport's own status (SENT / SIMULATED / FAILED).
+    D91 / D141: THE one code-message sender (send_code_now) stores the row
+    first with the code masked, as SENDING (never PENDING, so the MEGAPHONE
+    drain can never send it a second time), then hands the real message to
+    the provider and records its status (SENT / SIMULATED / FAILED). Not
+    stored -> nothing is sent and the caller answers "The code could not be
+    sent". The code is never stored or logged (PORTAL_OTP_DEBUG is the only
+    test path that shows it).
     """
     message = (
         f"Your Better Vision verification code is {otp}. "
         f"It expires in {_OTP_TTL_SECONDS // 60} minutes. Do not share it with anyone."
     )
     try:
-        from ..services.notification_service import _get_db, queue_notification_row
+        from ..services.notification_service import send_code_now
 
-        row = queue_notification_row(
+        row = await send_code_now(
+            code=otp,
+            message=message,
             store_id=store_id or "",
             customer_id=customer_id,
             customer_phone=phone_norm,
             customer_name=customer_name or "",
             template_id="RX_PORTAL_OTP",
             channel="SMS",
-            message=message.replace(otp, "******"),  # NEVER the plaintext OTP
             category="TRANSACTIONAL",
             triggered_by="portal_rx_otp",
-            extra={"status": "SENDING"},
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[PORTAL] OTP notification-log failed: %s", exc)
+        logger.warning("[PORTAL] OTP send failed: %s", exc)
         return False
-    if not row.get("persisted"):
-        return False
-
-    # Actual transport. send_sms honors DISPATCH_MODE (off -> SIMULATED).
-    status = "FAILED"
-    try:
-        from agents.providers import send_sms
-
-        result = await send_sms(phone_norm, message)
-        status = str(getattr(result, "status", "") or "FAILED").upper()
-        if status == "SIMULATED":
-            # In off/test mode the SMS isn't really sent. Log the OTP so a
-            # developer/operator can complete the flow during testing.
-            logger.info(
-                "[PORTAL] OTP for %s (SIMULATED dispatch): %s", phone_norm[-4:], otp
-            )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[PORTAL] OTP SMS send failed: %s", exc)
-    try:
-        db = _get_db()
-        if db is not None:
-            db.get_collection("notification_logs").update_one(
-                {"notification_id": row["notification_id"]},
-                {"$set": {"status": status, "sent_at": _utcnow().isoformat()}},
-            )
-    except Exception as exc:  # noqa: BLE001 - row stays SENDING, never drained
-        logger.warning("[PORTAL] OTP log status update failed: %s", exc)
-    return status in ("SENT", "SIMULATED")
+    return bool(row.get("delivered"))
 
 
 def _generate_otp() -> str:

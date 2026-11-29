@@ -225,6 +225,20 @@ def _default_consent_basis(category: str) -> str:
     return consent_basis_for(category)
 
 
+# D141 -- THE one masking of a one-time code (portal Rx code, family-wallet
+# redemption code). Every stored copy of such a message -- the
+# notification_logs row, its failure text, the dict a door gets back -- holds
+# CODE_MASK; only the provider call (send_code_now) ever sees the code.
+CODE_MASK = "******"
+
+
+def mask_code(text, code):
+    """`text` with every occurrence of `code` replaced by CODE_MASK."""
+    if not code or not isinstance(text, str):
+        return text
+    return text.replace(str(code), CODE_MASK)
+
+
 def queue_notification_row(
     *,
     store_id: str,
@@ -240,8 +254,12 @@ def queue_notification_row(
     related_entity_id: str = None,
     consent_basis: str = None,
     extra: dict = None,
+    secret: str = None,
 ) -> dict:
     """Build + persist ONE notification_logs queue row (status PENDING).
+
+    `secret` (D141): a one-time code inside `message`. The stored row, and the
+    dict returned, carry CODE_MASK in its place -- never the code.
 
     THE one writer of the queue-row shape - send_notification (the async door
     every flow queues through) and queue_sms_fallback (the WhatsApp-FAILED ->
@@ -252,6 +270,7 @@ def queue_notification_row(
     built row so callers keep their honest PENDING contract.
     """
     mode = _dispatch_mode()
+    message = mask_code(message, secret)
     notification = {
         "notification_id": f"NTF-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}",
         "store_id": store_id,
@@ -287,7 +306,7 @@ def queue_notification_row(
         "dispatch_mode": mode,  # the mode in effect when queued
     }
     if extra:
-        notification.update(extra)
+        notification.update({k: mask_code(v, secret) for k, v in extra.items()})
 
     db = _get_db()
     # NOTE: _get_db() returns a RAW pymongo Database on the happy path (Mongo up),
@@ -363,6 +382,8 @@ def not_sent_reason(res) -> Optional[str]:
         )
     if not res.get("persisted"):
         return "it could not be saved to the queue"
+    if res.get("delivered") is False:
+        return "the message provider did not accept it"
     return None
 
 
@@ -395,9 +416,14 @@ async def send_notification(
     customer_email: str = None,
     subject: str = None,
     extra: dict = None,
+    secret: str = None,
 ) -> dict:
     """
     Queue a customer notification (does NOT itself send -- see module docstring).
+
+    Exception, D141: a message carrying a one-time code (`secret`, also passed
+    in `variables`) is sent NOW by send_code_now, because the stored row is
+    masked and the drain could only ever send the mask.
 
     Writes a notification_logs row with the HONEST status PENDING and the
     current dispatch_mode, plus per-message DLT audit fields. The returned dict
@@ -407,6 +433,9 @@ async def send_notification(
     """
     if variables is None:
         variables = {}
+    # D141: an {otp} variable IS a one-time code, whether or not the caller
+    # remembered to say so -- it is never stored in plain text.
+    secret = secret or (str(variables["otp"]) if variables.get("otp") else None)
 
     # Always include customer_name in variables
     variables.setdefault("customer_name", customer_name)
@@ -501,8 +530,7 @@ async def send_notification(
     if subject:
         extra["subject"] = subject
 
-    # Persist the PENDING row via THE one queue-row writer.
-    return queue_notification_row(
+    row = dict(
         store_id=store_id,
         customer_id=customer_id,
         customer_phone=customer_phone,
@@ -517,6 +545,86 @@ async def send_notification(
         consent_basis=consent_basis,
         extra=extra or None,
     )
+    if secret:
+        return await send_code_now(code=secret, **row)
+    # Persist the PENDING row via THE one queue-row writer.
+    return queue_notification_row(**row)
+
+
+async def send_code_now(*, code: str, message: str, channel: str = "SMS", **row) -> dict:
+    """D141 / D91: send a message that carries a one-time code.
+
+    1. Store the row first, through THE queue-row writer, with the code masked
+       and status SENDING (never PENDING, so the MEGAPHONE drain never picks
+       it up: it could only send the mask). Not stored -> nothing is sent.
+    2. Hand the real message to the provider for the row's channel (the same
+       providers the drain uses; DISPATCH_MODE gates them as always).
+    3. Record the provider's verdict on the row (failure text masked too).
+
+    Returns the masked row dict plus `delivered` (True only on SENT /
+    SIMULATED). Never raises; never logs the code. A status write that fails
+    leaves the row SENDING, which nothing re-sends.
+    """
+    extra = dict(row.pop("extra", None) or {})
+    extra["status"] = "SENDING"
+    res = queue_notification_row(channel=channel, message=message, secret=code, extra=extra, **row)
+    if not res.get("persisted"):
+        res["delivered"] = False
+        return res
+
+    status, provider_id, error = "FAILED", None, None
+    ch = (channel or "").lower()
+    try:
+        from agents import providers
+
+        if ch == "sms":
+            result = await providers.send_sms(
+                row.get("customer_phone") or "", message,
+                dlt_template_id=extra.get("dlt_template_id"),
+            )
+        elif ch == "email":
+            result = await providers.send_email(
+                extra.get("customer_email") or "",
+                extra.get("subject") or "Your verification code",
+                message,
+                to_name=row.get("customer_name"),
+            )
+        else:
+            result = await providers.send_whatsapp(
+                row.get("customer_phone") or "",
+                message,
+                template_id=row.get("template_id"),
+                store_id=row.get("store_id"),
+            )
+        status = str(getattr(result, "status", "") or "FAILED").upper()
+        provider_id = getattr(result, "provider_id", None)
+        error = getattr(result, "error", None)
+    except Exception as exc:  # noqa: BLE001 - provider clients fail soft; belt and braces
+        error = f"unexpected: {exc}"
+    error = mask_code(str(error), code) if error else None
+
+    now_iso = utc_now_iso()
+    updates = {"status": status, "dispatched_at": now_iso}
+    if provider_id:
+        updates["provider_id"] = updates["provider_msg_id"] = provider_id
+    if error:
+        updates["failure_reason"] = error
+    if status == "SENT":
+        updates["sent_at"] = now_iso
+        updates["delivery_status"] = "SENT"
+    elif status == "FAILED":
+        updates["delivery_status"] = "FAILED"
+    try:
+        db = _get_db()
+        if db is not None:
+            db.get_collection("notification_logs").update_one(
+                {"notification_id": res["notification_id"]}, {"$set": updates}
+            )
+    except Exception as exc:  # noqa: BLE001 - row stays SENDING, never drained
+        logger.warning("code message %s status update failed: %s", res["notification_id"], exc)
+    res.update(updates)
+    res["delivered"] = status in ("SENT", "SIMULATED")
+    return res
 
 
 def queue_sms_fallback(provider_message_id: str, db=None) -> str:

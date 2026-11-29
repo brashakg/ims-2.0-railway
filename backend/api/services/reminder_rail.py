@@ -811,10 +811,12 @@ async def send_pool_redemption_otp(
         except Exception:  # noqa: BLE001
             phone = ""
 
-    # Queue the OTP message on the transactional path (DISPATCH_MODE-gated).
+    # Send the OTP on the transactional path (DISPATCH_MODE-gated).
     # D91 / D98: the door says "issued" only when the message is STORED; no
-    # mobile, no approved wording or an unsaved row -> the code could not be
-    # sent (the hashed code is cancelled so it can never be used).
+    # mobile, no approved wording, an unsaved row or a provider refusal -> the
+    # code could not be sent (the hashed code is cancelled so it can never be
+    # used). D141: `secret` makes the one code-message sender store the row
+    # with the code masked and hand the real code only to the provider.
     from api.services import notification_service as ns
 
     res = None
@@ -832,6 +834,7 @@ async def send_pool_redemption_otp(
                 triggered_by=requested_by,
                 related_entity_type="pool_otp",
                 related_entity_id=otp_id,
+                secret=code,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("OTP send failed: %s", exc)
