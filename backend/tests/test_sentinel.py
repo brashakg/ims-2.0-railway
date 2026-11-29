@@ -169,9 +169,32 @@ class TestSentinelEndpoint:
             def find(self, *a, **k):
                 raise AutoReconnect("injected read failure")
 
-        monkeypatch.setattr(jarvis, "get_db_collection", lambda n: Broken() if n == broken else good.get(n))
+        class Db:
+            def get_collection(self, n):
+                return Broken() if n == broken else good[n]
+
+        monkeypatch.setattr(jarvis, "get_seeded_db", lambda: Db())
         r = client.get("/api/v1/jarvis/agents/sentinel/health", headers=auth_headers)
         assert r.status_code == 503
+
+    @pytest.mark.parametrize("fault", ["raises", "none"])
+    def test_unobtainable_store_is_503_not_empty(self, client, auth_headers, monkeypatch, fault):
+        """Codex 1432 R2-A: failing to OBTAIN the store (connection error, or
+        production with no live DB handing back None) is not 'no checks on
+        record'. The old helper swallowed it and answered 200 empty."""
+        from api.routers import jarvis
+        from pymongo.errors import AutoReconnect
+
+        class Db:
+            def get_collection(self, n):
+                if fault == "raises":
+                    raise AutoReconnect("injected acquisition failure")
+                return None
+
+        monkeypatch.setattr(jarvis, "get_seeded_db", lambda: Db())
+        r = client.get("/api/v1/jarvis/agents/sentinel/health", headers=auth_headers)
+        assert r.status_code == 503
+        assert "unavailable" in r.json()["detail"]
 
     def test_alerts_limit_bounds(self, client, auth_headers):
         r = client.get(
