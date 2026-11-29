@@ -102,7 +102,7 @@ export function EmployeeSelfService() {
   const [payslip, setPayslip] = useState<MyPayslip | null>(null);
   // A newer month whose payroll is still a draft: said plainly, no figures.
   const [payslipNotReady, setPayslipNotReady] = useState<{ month: number; year: number } | null>(null);
-  // The payslip read failed: never shown as "no payslip" (one may be saved).
+  // The payslip read failed: said so, never "No payslip generated yet".
   const [payslipFailed, setPayslipFailed] = useState(false);
   const [leaves, setLeaves] = useState<MyLeaves | null>(null);
   const [loadingMonth, setLoadingMonth] = useState(false);

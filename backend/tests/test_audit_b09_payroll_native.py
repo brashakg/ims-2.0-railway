@@ -59,6 +59,7 @@ from strict_fakes import StrictCollection, StrictDB  # noqa: E402
 from api.routers import finance as finance_router  # noqa: E402
 from api.routers import hr_self_service  # noqa: E402
 from api.routers import payroll as payroll_router  # noqa: E402
+from api.routers import reconciliation  # noqa: E402
 from api.routers.auth import get_current_user  # noqa: E402
 from api.routers.finance import _shared as finance_shared  # noqa: E402
 from api.routers.finance import period_lock  # noqa: E402
@@ -147,6 +148,7 @@ class Rig:
         app.include_router(payroll_router.router, prefix="/api/v1/payroll")
         app.include_router(hr_self_service.router, prefix="/api/v1/hr")
         app.include_router(finance_router.router, prefix="/api/v1/finance")
+        app.include_router(reconciliation.router, prefix="/api/v1/finance")
         app.dependency_overrides[get_current_user] = lambda: user
         return TestClient(app, raise_server_exceptions=False)
 
@@ -1052,3 +1054,628 @@ def test_d58_insert_whose_ack_is_lost_and_lands_after_the_lock_is_taken_back(rig
     assert rig.stranded()
     assert rig.run().status_code == 423  # the next payroll touch
     assert rig.rows() == [] and not rig.stranded() and rig.pnl() == 0
+
+
+# ===========================================================================
+# Codex round 4, R4-A -- a failed read is not an empty read
+# ===========================================================================
+# Reproduced on native Mongo with a real login before the fix
+# (C:/ims-wt/evidence-1410-r5/pnl-before.json): with the payroll read failing,
+# GET /finance/pnl answered 200 payroll_cost 0 net_profit 0 and
+# GET /finance/pnl/by-store answered 200 stores [] although two posted rows
+# (cost 45,200) were stored. The same class on the other read paths of this
+# PR: the staff payslip door said "no payslip", and a payroll run / approve /
+# mark-paid went through in a locked month whose lock could not be read.
+
+RANGE = f"from_date={YEAR}-{MONTH:02d}-01&to_date={YEAR}-{MONTH:02d}-28"
+PNL = f"/api/v1/finance/pnl?store_id={STORE}&{RANGE}"
+PNL_ALL = f"/api/v1/finance/pnl?{RANGE}"
+BY_STORE = f"/api/v1/finance/pnl/by-store?{RANGE}"
+MANAGER = {"user_id": "mgr-b09-n", "username": "mgr", "roles": ["STORE_MANAGER"],
+           "store_ids": [STORE], "active_store_id": STORE}
+ACCOUNTANT = {"user_id": "acc-b09-n", "username": "acc", "roles": ["ACCOUNTANT"],
+              "store_ids": [STORE], "active_store_id": STORE}
+
+
+def _finance_on(rig, monkeypatch):
+    """The P&L routes read the same database as the rig (the fixture wires
+    payroll, My Work and the period lock only)."""
+    from api.routers.finance import pnl, pnl_breakdown
+
+    monkeypatch.setattr(pnl, "_get_db", lambda: rig.db)
+    monkeypatch.setattr(pnl_breakdown, "_get_db", lambda: rig.db)
+
+
+class _Unreadable:
+    """While open, reads of ONE collection fail, the way a dropped connection
+    does: ``find`` raises ("call"), or the cursor raises on its first row
+    ("cursor"). ``find_one`` always raises. ``when``: only the reads whose
+    filter it accepts fail (a connection that drops between two reads)."""
+
+    def __init__(self, monkeypatch, rig, collection, how="call", when=None):
+        self.ctx = monkeypatch.context()
+        self.rig, self.collection, self.how = rig, collection, how
+        self.when = when or (lambda flt: True)
+        self.reads = 0
+
+    def __enter__(self):
+        m = self.ctx.__enter__()
+        original_find, original_one = self.rig.coll_cls.find, self.rig.coll_cls.find_one
+        outer = self
+
+        def boom():
+            raise pymongo.errors.AutoReconnect(f"{outer.collection} read failed")
+
+        def hit(coll, a, k):
+            return coll.name == outer.collection and outer.when(a[0] if a else k.get("filter"))
+
+        def find(self, *a, **k):
+            if not hit(self, a, k):
+                return original_find(self, *a, **k)
+            outer.reads += 1
+            if outer.how == "call":
+                boom()
+
+            def cursor():
+                boom()
+                yield  # pragma: no cover
+
+            return cursor()
+
+        def find_one(self, *a, **k):
+            if not hit(self, a, k):
+                return original_one(self, *a, **k)
+            outer.reads += 1
+            boom()
+
+        m.setattr(self.rig.coll_cls, "find", find)
+        m.setattr(self.rig.coll_cls, "find_one", find_one)
+        return self
+
+    def __exit__(self, *exc):
+        return self.ctx.__exit__(*exc)
+
+
+def _posted_cost(rig):
+    return round(
+        sum(r["breakdown"]["ctc_cost"] for r in rig.rows() if r["status"] in ("APPROVED", "PAID")), 2)
+
+
+@pytest.mark.parametrize("how", ["call", "cursor"])
+def test_r4a_unreadable_posted_payroll_answers_503_on_both_pnl_routes(rig, monkeypatch, how):
+    _finance_on(rig, monkeypatch)
+    assert rig.run().status_code == 200 and rig.approve().status_code == 200
+    stored, cost = _saved_figures(rig), _posted_cost(rig)
+    assert cost > 0
+    c = rig.client()
+    first, last = f"{YEAR}-{MONTH:02d}-01", f"{YEAR}-{MONTH:02d}-28"
+
+    def healthy():
+        one, every, table = c.get(PNL), c.get(PNL_ALL), c.get(BY_STORE)
+        assert (one.status_code, every.status_code, table.status_code) == (200, 200, 200), table.text
+        for body in (one.json(), every.json()):
+            assert body["payroll_cost"] == cost and body["net_profit"] == -cost
+        assert [(s["store_id"], s["payroll"], s["net_profit"]) for s in table.json()["stores"]] == [
+            (STORE, cost, -cost)]
+        assert table.json()["total_net"] == -cost
+
+    healthy()
+    with _Unreadable(monkeypatch, rig, "payroll", how) as failing:
+        for path in (PNL, PNL_ALL, BY_STORE):
+            reply = c.get(path)
+            # Never a P&L without the payroll: no 200, no figure of any kind.
+            assert reply.status_code == 503, (path, reply.status_code, reply.text)
+            assert reply.json() == {"detail": finance_shared.PAYROLL_UNREADABLE}
+        # The two shared readers themselves refuse; neither answers 0 / {}.
+        for read in (
+            lambda: finance_shared._payroll_cost(rig.db, STORE, first, last),
+            lambda: finance_shared._payroll_by_store(rig.db, first, last),
+        ):
+            with pytest.raises(Exception) as refused:
+                read()
+            assert getattr(refused.value, "status_code", None) == 503
+        assert failing.reads >= 5
+    assert _saved_figures(rig) == stored  # nothing stored moved
+    healthy()  # the identical request once the read works again
+
+
+def test_r4a_no_database_handle_answers_503_never_an_all_zero_pnl(rig, monkeypatch):
+    """A failed Mongo connect leaves ``get_db().db`` as None while a signed
+    token still authenticates. GET /finance/pnl then answered 200 with
+    revenue 0 and net_profit 0 before the payroll read was ever reached
+    (reproduced on the real app: C:/ims-wt/evidence-1410-r6/nodb-before.json),
+    the revenue summary answered 200 total_revenue 0, and the by-store and
+    by-category tables answered a bare 500. All four now say unavailable."""
+    from api.routers.finance import pnl, pnl_breakdown
+
+    _finance_on(rig, monkeypatch)
+    assert rig.run().status_code == 200 and rig.approve().status_code == 200
+    stored, cost = _saved_figures(rig), _posted_cost(rig)
+    assert cost > 0
+    by_category = f"/api/v1/finance/pnl/by-category?{RANGE}"
+    revenue = "/api/v1/finance/revenue?period=month"
+    admin = rig.client()
+
+    def healthy():
+        assert admin.get(PNL).json()["net_profit"] == -cost
+        assert admin.get(BY_STORE).json()["total_net"] == -cost
+        assert admin.get(by_category).status_code == 200
+        assert admin.get(revenue).status_code == 200
+
+    healthy()
+    with monkeypatch.context() as m:
+        m.setattr(pnl, "_get_db", lambda: None)
+        m.setattr(pnl_breakdown, "_get_db", lambda: None)
+        refused = {"detail": finance_shared.RECORDS_UNREACHABLE}
+        for user in (ADMIN, MANAGER, ACCOUNTANT):
+            c = rig.client(user)
+            for path in (PNL, PNL_ALL, by_category, revenue):
+                reply = c.get(path)
+                # No 200 and no figure of any kind, whoever asks.
+                assert reply.status_code == 503, (user["roles"], path, reply.status_code, reply.text)
+                assert reply.json() == refused
+        assert admin.get(BY_STORE).status_code == 503
+        assert admin.get(BY_STORE).json() == refused
+        # Salary stays ADMIN / SUPERADMIN only: the table is refused first.
+        for user in (MANAGER, ACCOUNTANT):
+            assert rig.client(user).get(BY_STORE).status_code == 403
+    assert _saved_figures(rig) == stored  # nothing stored moved
+    healthy()  # the identical request once the handle is back
+
+
+@pytest.mark.parametrize("user", [MANAGER, ACCOUNTANT], ids=["store-manager", "accountant"])
+def test_r4a_a_reader_who_is_not_shown_payroll_never_reads_it(rig, monkeypatch, user):
+    """Salary stays ADMIN/SUPERADMIN only. The P&L of a manager or an
+    accountant carries no payroll-derived figure, so the payroll is not read
+    for them and an unreadable payroll changes nothing in their answer."""
+    _finance_on(rig, monkeypatch)
+    assert rig.run().status_code == 200 and rig.approve().status_code == 200
+    c = rig.client(user)
+    before = c.get(PNL)
+    assert before.status_code == 200, before.text
+    for field in ("payroll_cost", "net_profit", "net_margin"):
+        assert field not in before.json()
+    assert str(_posted_cost(rig)) not in before.text
+    with _Unreadable(monkeypatch, rig, "payroll") as failing:
+        during = c.get(PNL)
+        assert during.status_code == 200 and during.json() == before.json()
+        assert failing.reads == 0
+        assert c.get(BY_STORE).status_code == 403  # the by-store table stays closed
+    assert c.get(BY_STORE).status_code == 403
+
+
+def test_r4a_by_store_company_filter_applies_to_payroll_and_an_unreadable_shop_list_refuses(
+    rig, monkeypatch
+):
+    """The company filter of the by-store table took the sales, cost and
+    expenses of that company and EVERY shop's payroll, so another company's
+    wage bill showed under it. And with the shop list unreadable the filter
+    matched no shop at all (an empty table) instead of refusing."""
+    _finance_on(rig, monkeypatch)
+    rig.db.get_collection("stores").insert_many(
+        [{"store_id": STORE, "entity_id": ENTITY},
+         {"store_id": "ST-B09-OTHER", "entity_id": "ENT-B09-OTHER"}])
+    assert rig.run().status_code == 200 and rig.approve().status_code == 200
+    cost = _posted_cost(rig)
+    rig.db.get_collection("payroll").insert_one(
+        {"payroll_id": "PAY-B09-OTHER", "employee_id": "EMP-OTHER", "store_id": "ST-B09-OTHER",
+         "entity_id": "ENT-B09-OTHER", "year": YEAR, "month": MONTH, "status": "PAID",
+         "net_salary": 9000, "breakdown": {"ctc_cost": 11000.0}})
+    c = rig.client()
+
+    def table(entity=None):
+        reply = c.get(BY_STORE + (f"&entity_id={entity}" if entity else ""))
+        assert reply.status_code == 200, reply.text
+        return sorted((s["store_id"], s["payroll"]) for s in reply.json()["stores"])
+
+    assert table() == [(STORE, cost), ("ST-B09-OTHER", 11000.0)]
+    assert table(ENTITY) == [(STORE, cost)]
+    assert table("ENT-B09-OTHER") == [("ST-B09-OTHER", 11000.0)]
+    assert table("ENT-B09-NO-SHOP") == []
+    with _Unreadable(monkeypatch, rig, "stores"):
+        reply = c.get(BY_STORE + f"&entity_id={ENTITY}")
+        assert reply.status_code >= 500, reply.text  # was 200 with the wrong shops
+        assert "stores" not in reply.text
+        # Without the filter the shop list only labels the rows: figures stay.
+        assert table() == [(STORE, cost), ("ST-B09-OTHER", 11000.0)]
+
+
+COMPANY_REPORTS = ["pnl/by-category", "pnl/by-store", "tally/sales-jv", "b2b-invoices",
+                   "tally/tender-receipt-jv"]
+
+
+@pytest.mark.parametrize("report", COMPANY_REPORTS)
+def test_r4a_company_filter_over_an_unreadable_shop_list_answers_503_on_every_report(
+    rig, monkeypatch, report
+):
+    """Every report an admin can narrow to ONE COMPANY turns the company into
+    its shops from the shop list. With that list unreadable the company had
+    no shop, so the request answered 200 with an empty report: no category
+    and a revenue of 0 on the by-category P&L, a Tally sales JV with no
+    voucher, an empty B2B invoice book, an empty tender receipt JV (the
+    by-store table already refused, with a bare 500). All five now answer 503
+    from the one reader (_company_shop_ids). A company that truly has no shop
+    keeps its plain empty report."""
+    from api.routers.finance import tally
+
+    _finance_on(rig, monkeypatch)
+    monkeypatch.setattr(tally, "_get_db", lambda: rig.db)
+    monkeypatch.setattr(reconciliation, "_get_db", lambda: rig.db)
+    monkeypatch.setattr(reconciliation, "tender_receipt_policy_enabled", lambda **_: True)
+    rig.db.get_collection("stores").insert_many(
+        [{"store_id": STORE, "entity_id": ENTITY, "state": "Jharkhand"},
+         {"store_id": "ST-B09-OTHER", "entity_id": "ENT-B09-OTHER", "state": "Jharkhand"}])
+    rig.db.get_collection("customers").insert_one(
+        {"customer_id": "CUST-B09-B2B", "name": "ZZ Trade Buyer", "customer_type": "B2B",
+         "gstin": "20ABCDE1234F1Z5", "state": "Jharkhand"})
+    rig.db.get_collection("orders").insert_one(
+        {"order_id": "ORD-B09-CO", "order_number": "ORD-B09-CO", "store_id": STORE,
+         "customer_id": "CUST-B09-B2B", "customer_name": "ZZ Trade Buyer", "status": "DELIVERED",
+         "payment_status": "PAID", "created_at": datetime(YEAR, MONTH, 10, 12),
+         "subtotal": 1000.0, "tax_amount": 180.0, "grand_total": 1180.0,
+         "items": [{"product_id": "P-B09-CO", "category": "FRAME", "item_type": "FRAME",
+                    "quantity": 1, "unit_price": 1000.0, "line_total": 1000.0, "total": 1000.0,
+                    "gst_rate": 18, "tax_amount": 180.0}],
+         "payments": [{"method": "CASH", "amount": 1180.0}]})
+    c = rig.client()
+
+    def read(entity):
+        return c.get(f"/api/v1/finance/{report}?entity_id={entity}&{RANGE}")
+
+    full, none = read(ENTITY), read("ENT-B09-NO-SHOP")
+    assert full.status_code == 200 and none.status_code == 200, (full.text, none.text)
+    assert full.content != none.content  # the company's sale is in its report
+    for how in ("call", "cursor"):
+        with _Unreadable(monkeypatch, rig, "stores", how):
+            reply = read(ENTITY)
+            assert reply.status_code == 503, reply.text  # was 200 with the empty report
+            assert "could not be reached" in _detail(reply)
+            assert "ORD-B09-CO" not in reply.text and "stores" not in reply.text
+    again = read(ENTITY)
+    assert again.status_code == 200 and again.content != none.content
+    assert read("ENT-B09-NO-SHOP").status_code == 200  # no shop: the plain empty report
+
+
+# ---------------------------------------------------------------------------
+# D116 -- the P&L reads posted manual journals strictly
+# ---------------------------------------------------------------------------
+# Reproduced on native Mongo with real logins before the fix
+# (C:/ims-wt/evidence-1410-r9/je-before.json): with the journal read failing,
+# GET /finance/pnl answered 200 with je_expense_adjustment 0 for the admin,
+# the accountant and the store manager although journals posting Rs 6,200 of
+# expense and Rs 700 of income were stored; with the chart of accounts
+# unreadable it answered 200 with the pre-snapshot journal's Rs 1,200 left out.
+
+JE_CUSTOM_CODE = "B09-REPAIRS"
+
+
+def _posted_journals(rig):
+    """Two POSTED manual journals of the shop in the P&L month (paise). The
+    first is as journals post today (each line carries its account_type);
+    the second is from before that snapshot, on an account the accountant
+    added to the chart of accounts, so its class is read from there."""
+    day = datetime(YEAR, MONTH, 15)
+
+    def journal(je_id, lines):
+        return {"je_id": je_id, "store_id": STORE, "entry_date": day, "status": "POSTED", "lines": lines}
+
+    rig.db.get_collection("chart_of_accounts").insert_one(
+        {"account_code": JE_CUSTOM_CODE, "account_name": "Shop repairs", "account_type": "EXPENSE",
+         "allow_manual_je": True, "is_active": True})
+    rig.db.get_collection("journal_entries").insert_many([
+        journal("JE-B09-SNAP", [
+            {"account_code": "5004", "account_type": "EXPENSE", "debit": 500000, "credit": 0},
+            {"account_code": "4001", "account_type": "REVENUE", "debit": 0, "credit": 70000},
+            {"account_code": "2001", "account_type": "LIABILITY", "debit": 0, "credit": 430000}]),
+        journal("JE-B09-LEGACY", [
+            {"account_code": JE_CUSTOM_CODE, "debit": 120000, "credit": 0},
+            {"account_code": "2001", "debit": 0, "credit": 120000}]),
+    ])
+
+
+def _stored_journals(rig):
+    return sorted(
+        (
+            {k: v for k, v in row.items() if k != "_id"}
+            for row in rig.db.get_collection("journal_entries").find({})
+        ),
+        key=lambda row: row["je_id"],
+    )
+
+
+@pytest.mark.parametrize("user", [ADMIN, ACCOUNTANT, MANAGER], ids=["admin", "accountant", "store-manager"])
+@pytest.mark.parametrize("how", ["call", "cursor"])
+@pytest.mark.parametrize("collection", ["journal_entries", "chart_of_accounts"])
+def test_d116_unreadable_journals_answer_503_never_a_pnl_without_them(
+    rig, monkeypatch, user, how, collection
+):
+    from api.services import je_service
+
+    _finance_on(rig, monkeypatch)
+    _posted_journals(rig)
+    stored = _stored_journals(rig)
+    c = rig.client(user)
+    paths = (PNL, PNL_ALL) if user is ADMIN else (PNL,)
+    window = {"store_id": STORE, "from_dt": datetime(YEAR, MONTH, 1), "to_dt": datetime(YEAR, MONTH, 28)}
+
+    def healthy():
+        for path in paths:
+            reply = c.get(path)
+            assert reply.status_code == 200, reply.text
+            body = reply.json()
+            assert (body["je_expense_adjustment"], body["je_revenue_adjustment"]) == (6200.0, 700.0)
+            assert body["total_expenses"] == 6200.0
+            if user is ADMIN:  # the only reader shown the bottom line
+                assert body["net_profit"] == -5500.0
+
+    healthy()
+    with _Unreadable(monkeypatch, rig, collection, how) as failing:
+        for path in paths:
+            reply = c.get(path)
+            # Never a P&L with the journals (or one of them) left out.
+            assert reply.status_code == 503, (path, reply.status_code, reply.text)
+            assert reply.json() == {"detail": finance_shared.RECORDS_UNREACHABLE}
+        # The shared reader itself refuses; it no longer answers zeros.
+        with pytest.raises(pymongo.errors.AutoReconnect):
+            je_service.pnl_adjustments(rig.db, **window)
+        assert failing.reads >= len(paths) + 1
+    assert _stored_journals(rig) == stored  # nothing stored moved
+    healthy()  # the identical request once the read works again
+
+
+def test_d116_a_month_with_no_journal_is_still_a_plain_zero(rig, monkeypatch):
+    """The other side of the distinction: no posted journal in the range is
+    200 with the adjustment at 0, as before."""
+    from api.services import je_service
+
+    _finance_on(rig, monkeypatch)
+    _posted_journals(rig)
+    other_month = f"from_date={YEAR}-{MONTH + 1:02d}-01&to_date={YEAR}-{MONTH + 1:02d}-28"
+    reply = rig.client().get(f"/api/v1/finance/pnl?store_id={STORE}&{other_month}")
+    assert reply.status_code == 200, reply.text
+    assert (reply.json()["je_expense_adjustment"], reply.json()["je_revenue_adjustment"]) == (0.0, 0.0)
+    # No journal store at all is not "no journals" (the route answers 503 for
+    # a missing handle before it gets here: test_r4a_no_database_handle...).
+    with pytest.raises(RuntimeError):
+        je_service.pnl_adjustments(None, store_id=None, from_dt=None, to_dt=None)
+
+
+# ---------------------------------------------------------------------------
+# D106 -- a Tally door never decides a sale's GST head (IGST, or CGST + SGST)
+# from records it could not read
+# ---------------------------------------------------------------------------
+
+INTER = "ORD-B09-INTER"
+B2B_BOOK = "/api/v1/finance/b2b-invoices"
+
+
+def _inter_state_sale(rig, monkeypatch):
+    """A Maharashtra shop's delivered sale to a Jharkhand trade buyer, carrying
+    no ``interstate`` / ``place_of_supply`` / ``customer_gstin`` stamp of its
+    own (an order from before those stamps existed): its GST head is IGST, and
+    it is decided from the shop's and the customer's records."""
+    from api.routers.finance import tally
+
+    monkeypatch.setattr(tally, "_get_db", lambda: rig.db)
+    rig.db.get_collection("stores").insert_one(
+        {"store_id": STORE, "entity_id": ENTITY, "state": "Maharashtra", "state_code": "27"})
+    rig.db.get_collection("customers").insert_one(
+        {"customer_id": "CUST-B09-JH", "name": "ZZ Jharkhand Buyer", "customer_type": "B2B",
+         "gstin": "20ABCDE1234F1Z5", "state": "Jharkhand"})
+    rig.db.get_collection("orders").insert_one(
+        {"order_id": INTER, "order_number": INTER, "store_id": STORE,
+         "customer_id": "CUST-B09-JH", "customer_name": "ZZ Jharkhand Buyer", "status": "DELIVERED",
+         "payment_status": "PAID", "created_at": datetime(YEAR, MONTH, 10, 12),
+         "subtotal": 1000.0, "tax_amount": 180.0, "grand_total": 1180.0,
+         "items": [{"product_id": "P-B09-INTER", "category": "FRAME", "item_type": "FRAME",
+                    "quantity": 1, "unit_price": 1000.0, "line_total": 1000.0, "total": 1000.0,
+                    "gst_rate": 18, "taxable_value": 1000.0, "tax_amount": 180.0}],
+         "payments": [{"method": "CASH", "amount": 1180.0}]})
+
+
+def _tally_doors(c):
+    jv = "/api/v1/finance/tally/sales-jv?"
+    return {
+        "sales JV, every shop in reach": lambda: c.get(jv + RANGE),
+        "sales JV, one shop": lambda: c.get(jv + f"store_id={STORE}&{RANGE}"),
+        "B2B invoice book": lambda: c.get(f"{B2B_BOOK}?{RANGE}"),
+        "one B2B invoice as Tally XML": lambda: c.get(f"{B2B_BOOK}/{INTER}/tally-xml"),
+        "B2B bulk export": lambda: c.post(
+            f"{B2B_BOOK}/export", json={"order_ids": [INTER], "mark_in_tally": True}),
+    }
+
+
+def _tally_mark(rig):
+    return rig.db.get_collection("orders").find_one({"order_id": INTER}).get("tally_status")
+
+
+def _every_door_books_igst(doors):
+    for name, call in doors.items():
+        reply = call()
+        assert reply.status_code == 200, (name, reply.text)
+        if name == "B2B invoice book":
+            (row,) = reply.json()["invoices"]
+            assert (row["interstate"], row["igst"], row["cgst"], row["sgst"]) == (True, 180.0, 0.0, 0.0)
+            assert row["needs_eway"] is True
+        else:
+            assert "IGST Output" in reply.text and "CGST Output" not in reply.text, name
+
+
+@pytest.mark.parametrize("user", [ADMIN, ACCOUNTANT], ids=["admin", "accountant-own-shop"])
+@pytest.mark.parametrize("unreadable", ["stores", "customers", "orders", "the sale read"])
+def test_d106_tally_doors_refuse_when_a_record_the_gst_head_needs_cannot_be_read(
+    rig, monkeypatch, unreadable, user
+):
+    """Decision D106. The Tally sales JV, the B2B invoice book, the single
+    invoice XML and the bulk export read the shops' states leniently: with
+    the shop list unreadable the supplier state was unknown, so an INTER-state
+    sale was written with CGST + SGST ledgers on a 200 (the book also said
+    "no e-way bill needed"), and the bulk export marked that file as handed to
+    Tally. An unreadable customer list did the same on the sales JV and
+    emptied the B2B book; a sale read that failed after the first read left
+    the book empty too. Every one now answers 503 and marks nothing."""
+    _inter_state_sale(rig, monkeypatch)
+    doors = _tally_doors(rig.client(user))
+    orders = rig.db.get_collection("orders")
+    collection, when = unreadable, None
+    if unreadable == "the sale read":  # the connection drops after real_sale_match's own read
+        collection, when = "orders", lambda flt: "advance_refund_status" in (flt or {})
+
+    _every_door_books_igst(doors)
+    assert _tally_mark(rig) == "IN_TALLY"
+    orders.update_one({"order_id": INTER}, {"$unset": {"tally_status": "", "tally_in_tally_at": ""}})
+    for how in ("call", "cursor"):
+        with _Unreadable(monkeypatch, rig, collection, how, when=when) as failing:
+            for name, call in doors.items():
+                reply = call()
+                # Never a file or a list worked out without that record.
+                assert reply.status_code == 503, (name, how, reply.status_code, reply.text)
+                assert "could not be reached" in _detail(reply), (name, reply.text)
+                assert "Output" not in reply.text and "invoices" not in reply.text
+            assert failing.reads >= len(doors)
+        assert _tally_mark(rig) is None  # nothing was marked as handed to Tally
+    _every_door_books_igst(doors)  # the identical requests once the read works
+    assert _tally_mark(rig) == "IN_TALLY"
+
+
+def test_d106_tally_doors_with_no_database_handle_answer_503(rig, monkeypatch):
+    """A failed Mongo connect leaves no handle. The B2B invoice book then
+    answered 200 with no invoice in it (each lenient reader swallowed the
+    missing handle); the other doors answered a bare 500 or "not found"."""
+    from api.routers.finance import tally
+
+    _inter_state_sale(rig, monkeypatch)
+    doors = _tally_doors(rig.client())
+    with monkeypatch.context() as m:
+        m.setattr(tally, "_get_db", lambda: None)
+        for name, call in doors.items():
+            reply = call()
+            assert reply.status_code == 503, (name, reply.status_code, reply.text)
+            assert "could not be reached" in _detail(reply) and "invoices" not in reply.text
+    assert _tally_mark(rig) is None
+    _every_door_books_igst(doors)
+
+
+def test_d106_tally_marks_refuse_when_the_orders_cannot_be_read(rig, monkeypatch):
+    """The three Tally worklist writes first read which of the chosen orders
+    the caller may touch. With that read failing they answered "marked 0
+    invoices" on a 200 (mark exported) or "B2B invoice not found" (mark done,
+    attention note). They answer 503 and store nothing."""
+    _inter_state_sale(rig, monkeypatch)
+    c = rig.client()
+    writes = {
+        "mark exported": lambda: c.post(f"{B2B_BOOK}/mark-exported", json={"order_ids": [INTER]}),
+        "mark done": lambda: c.post(f"{B2B_BOOK}/{INTER}/mark-done"),
+        "attention note": lambda: c.post(f"{B2B_BOOK}/{INTER}/attention-note", json={"note": "check"}),
+    }
+    stored = rig.db.get_collection("orders").find_one({"order_id": INTER})
+    for how in ("call", "cursor"):
+        with _Unreadable(monkeypatch, rig, "orders", how):
+            for name, call in writes.items():
+                reply = call()
+                assert reply.status_code == 503, (name, how, reply.status_code, reply.text)
+                assert "ok" not in reply.json()
+        assert rig.db.get_collection("orders").find_one({"order_id": INTER}) == stored
+    for name, call in writes.items():
+        assert call().status_code == 200, name
+    after = rig.db.get_collection("orders").find_one({"order_id": INTER})
+    assert (after["exported_to_tally"], after["tally_status"], after["attention_note"]) == (
+        True, "DONE", "check")
+    # An order that is not there (or not the caller's) is still "not found".
+    assert c.post(f"{B2B_BOOK}/NO-SUCH-ORDER/mark-done").status_code == 404
+    assert c.get(f"{B2B_BOOK}/NO-SUCH-ORDER/tally-xml").status_code == 404
+
+
+@pytest.mark.parametrize("collection", ["payroll", "payslips"])
+def test_staff_payslip_that_cannot_be_read_answers_503_not_no_payslip(rig, monkeypatch, collection):
+    assert rig.run().status_code == 200 and rig.approve().status_code == 200
+    c = rig.client(STAFF)
+    shown = c.get(MINE)
+    assert shown.status_code == 200 and shown.json()["payslip"]["status"] == "APPROVED"
+    with _Unreadable(monkeypatch, rig, collection):
+        reply = c.get(MINE)
+        assert reply.status_code == 503, reply.text  # was 200 {"payslip": null}
+        assert "could not be loaded" in _detail(reply) and "payslip" not in reply.json()
+    assert c.get(MINE).json() == shown.json()
+    # Someone with no payslip at all still gets the plain "none" answer.
+    nobody = {**STAFF, "user_id": "EMP-B09-NOBODY"}
+    assert rig.client(nobody).get(MINE).json() == {"payslip": None}
+
+
+def test_staff_payslip_with_no_database_handle_answers_503_not_no_payslip(rig, monkeypatch):
+    """The same door when a failed connect leaves no handle at all: it
+    answered 200 {"payslip": null} ("No payslip generated yet.") with an
+    approved payslip on file (C:/ims-wt/evidence-1410-r6)."""
+    assert rig.run().status_code == 200 and rig.approve().status_code == 200
+    c = rig.client(STAFF)
+    shown = c.get(MINE)
+    assert shown.status_code == 200 and shown.json()["payslip"]["status"] == "APPROVED"
+    with monkeypatch.context() as m:
+        m.setattr(hr_self_service, "_get_db", lambda: None)
+        reply = c.get(MINE)
+        assert reply.status_code == 503, reply.text  # was 200 {"payslip": null}
+        assert "could not be loaded" in _detail(reply) and "payslip" not in reply.json()
+    assert c.get(MINE).json() == shown.json()
+
+
+@pytest.mark.parametrize(
+    "action, status_before",
+    [("run", "DRAFT"), ("approve", "DRAFT"), ("pay", "APPROVED")],
+    ids=["save-run", "approve", "mark-paid"],
+)
+def test_lock_that_cannot_be_read_refuses_payroll_writes_in_that_month(
+    rig, monkeypatch, action, status_before
+):
+    """A month locked before the run/lock guard existed has a period_locks row
+    and no guard document. With that row unreadable the check read as "not
+    locked": a run saved rows, an approval posted the wages into the locked
+    month and mark-paid went through. They now answer 503 and write nothing;
+    the healthy request answers 423 as before."""
+    rig.db.get_collection("period_locks").insert_one(
+        {"month": MONTH, "year": YEAR, "locked_by": "before-the-guard"})
+    rig.db.get_collection("payroll").insert_one(
+        {"payroll_id": "PAY-B09-LEGACY", "employee_id": EMP, "store_id": STORE, "entity_id": ENTITY,
+         "year": YEAR, "month": MONTH, "status": status_before, "net_salary": 17750.0,
+         "breakdown": {"ctc_cost": 22600.0}})
+    stored = _saved_figures(rig)
+    cost_before = rig.pnl()
+    press = {"run": rig.run, "approve": rig.approve, "pay": rig.pay}[action]
+    assert press().status_code == 423
+    with _Unreadable(monkeypatch, rig, "period_locks"):
+        reply = press()
+        assert reply.status_code == 503, reply.text  # was 200
+        assert "could not be read" in _detail(reply) and "nothing was saved" in _detail(reply)
+        # A preview writes nothing and is not gated, as before.
+        assert rig.run(dry_run=True).status_code == 200
+    assert _saved_figures(rig) == stored and rig.statuses() == [status_before]
+    assert rig.guard() is None and rig.pnl() == cost_before
+    assert press().status_code == 423  # the identical retry, lock readable again
+    assert _saved_figures(rig) == stored
+
+
+def test_incentive_summary_that_cannot_be_read_is_not_answered_as_not_found(rig, monkeypatch):
+    path = f"/api/v1/payroll/incentive-summary/{EMP}/{MONTH}/{YEAR}"
+    rig.db.get_collection("incentives").insert_one(
+        {"staff_id": EMP, "month": MONTH, "year": YEAR, "amount": 500})
+    c = rig.client()
+    assert c.get(path).json()["incentive"]["amount"] == 500
+    with _Unreadable(monkeypatch, rig, "incentives"):
+        reply = c.get(path)
+        assert reply.status_code == 500, reply.text  # was 200 "Incentive data not found"
+        assert "incentive" not in reply.json()
+    assert c.get(path).json()["incentive"]["amount"] == 500
+
+
+def test_other_postings_keep_their_fail_soft_lock_check():
+    """Only payroll asks for the strict check: a till sale or a supplier bill
+    is not stopped by a lock that cannot be read (unchanged)."""
+
+    class _Down:
+        def get_collection(self, name):
+            raise pymongo.errors.AutoReconnect("down")
+
+    finance_shared.check_period_locked(_Down(), "2026-09-10")  # no raise
+    assert finance_shared.is_period_locked(_Down(), 9, 2026) is False
+    with pytest.raises(Exception) as refused:
+        finance_shared.check_period_locked(_Down(), "2026-09-10", strict=True)
+    assert getattr(refused.value, "status_code", None) == 503

@@ -1294,16 +1294,12 @@ async def get_incentive_summary(
         return {"incentive": None}
 
     try:
-        # Try to get from incentives collection if available
-        try:
-            incentives_coll = db.get_collection("incentives")
-            incentive = incentives_coll.find_one(
-                {"staff_id": employee_id, "month": month, "year": year}
-            )
-            return {"incentive": _strip_id(incentive)}
-        except Exception as e:
-            logger.error(f"Error fetching incentive: {str(e)}", exc_info=True)
-            return {"incentive": None, "message": "Incentive data not found"}
+        # A failed read answers 500 below: it used to answer 200 "Incentive
+        # data not found", which reads as "no incentive this month".
+        incentive = db.get_collection("incentives").find_one(
+            {"staff_id": employee_id, "month": month, "year": year}
+        )
+        return {"incentive": _strip_id(incentive)}
     except Exception as e:
         logger.error("Payroll operation failed: %s", e)
         raise HTTPException(
@@ -1643,7 +1639,9 @@ def _refuse_if_month_locked(db, year: int, month: int) -> None:
     from .finance import check_period_locked
 
     try:
-        check_period_locked(db, date(year, month, 1))
+        # strict: a lock that cannot be read refuses (503). Read as "not
+        # locked", a run saved and an approval posted inside a locked month.
+        check_period_locked(db, date(year, month, 1), strict=True)
     except HTTPException:
         payroll_period_guard.sweep_stranded(db, year, month)
         raise

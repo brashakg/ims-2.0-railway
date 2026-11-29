@@ -341,8 +341,8 @@ async def my_latest_payslip(current_user: dict = Depends(get_current_user)):
 
     The SAME read as GET /payroll/payslip/{id} (payroll._latest_payslip), so
     the shape and the figures always match the payroll run. Self-only.
-    A read that fails answers 503, never "no payslip" (the screen would say
-    none was generated while one is saved).
+    A payslip that cannot be read answers 503: answering "no payslip" told
+    staff "No payslip generated yet" while an approved one was on file.
 
     This is the STAFF door, for every role: a payslip is shown once payroll is
     APPROVED or PAID. While the newest run is a draft the answer carries
@@ -351,20 +351,21 @@ async def my_latest_payslip(current_user: dict = Depends(get_current_user)):
     caller = _caller_id(current_user)
     if not caller:
         return {"payslip": None}
-    db = _get_db()
-    if db is None:
-        raise HTTPException(status_code=503, detail=_PAYSLIP_UNREADABLE)
-
     try:
         from .payroll import _latest_payslip
 
+        db = _get_db()
+        if db is None:
+            # No database handle (a failed connect) is a payslip that cannot
+            # be read, not "no payslip": the same 503 as any failed read.
+            raise RuntimeError("no database handle")
         return _latest_payslip(db, caller, include_draft=False)
     except Exception as e:
         logger.error("Self payslip read failed: %s", e)
-        raise HTTPException(status_code=503, detail=_PAYSLIP_UNREADABLE)
-
-
-_PAYSLIP_UNREADABLE = "Your payslip could not be loaded just now. Try again in a minute."
+        raise HTTPException(
+            status_code=503,
+            detail="Your payslip could not be loaded just now. Try again.",
+        )
 
 
 # ============================================================================

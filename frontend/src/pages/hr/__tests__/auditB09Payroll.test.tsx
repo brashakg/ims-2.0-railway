@@ -134,6 +134,31 @@ describe('L3-02 Payroll Run: Tally JV and PF ECR wait for an approved row', () =
   });
 });
 
+// Codex round 4 (R4-A class): a failed read is not an empty list. The screen
+// used to say "No payroll rows yet. Run payroll above." when the register
+// could not be read, and "No salary configs in scope" when the setups could not.
+describe('Payroll Run: a list that could not be loaded says so', () => {
+  it('the register read failed: no "No payroll rows yet"', async () => {
+    payrollApi.listRunRows.mockRejectedValue(new Error('Payroll operation failed. Please try again.'));
+    render(<PayrollRunPage />);
+    expect(await screen.findByText(/The payroll register could not be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText(/No payroll rows yet/)).not.toBeInTheDocument();
+  });
+
+  it('the salary setups read failed: no "No salary configs in scope"', async () => {
+    payrollApi.listConfigs.mockRejectedValue(new Error('Payroll operation failed. Please try again.'));
+    render(<PayrollRunPage />);
+    expect(await screen.findByText(/The salary setups could not be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText(/No salary configs in scope/)).not.toBeInTheDocument();
+  });
+
+  it('an empty month still reads as empty', async () => {
+    render(<PayrollRunPage />);
+    expect(await screen.findByText(/No payroll rows yet/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // L3-14
 // ---------------------------------------------------------------------------
@@ -324,5 +349,17 @@ describe('L3-23 My Work: a payslip still in draft is "not ready yet", with no fi
     await openMyWork({ payslip: null });
     expect(await screen.findByText('No payslip generated yet.')).toBeInTheDocument();
     expect(screen.queryByText(/not ready yet/)).not.toBeInTheDocument();
+  });
+
+  // Codex round 4 (R4-A class): the server answers 503 when the payslip
+  // cannot be read. The card used to turn any failure into "No payslip
+  // generated yet." while an approved payslip was on file.
+  it('the payslip could not be read: the card says so, never "No payslip generated yet."', async () => {
+    currentUser = { id: 'emp-A', name: 'Sunil Kumar', roles: ['SALES_STAFF'], activeStoreId: 'ZZ-STORE' };
+    getMyPayslip.mockRejectedValue(new Error('Your payslip could not be loaded just now. Try again.'));
+    render(<EmployeeSelfService />);
+    expect(await screen.findByText(/Your payslip could not be loaded just now/)).toBeInTheDocument();
+    expect(screen.queryByText('No payslip generated yet.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /View \/ Download/ })).not.toBeInTheDocument();
   });
 });
