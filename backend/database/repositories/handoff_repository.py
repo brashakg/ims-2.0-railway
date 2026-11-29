@@ -4,8 +4,8 @@ IMS 2.0 — Handoff Repository
 
 Stores file-handoff documents (uploaded image/PDF assigned to one or
 more recipients with a 3-30 day TTL). The Mongo TTL index on
-`expires_at` auto-deletes documents server-side; the orphan-file
-sweep (NEXUS hourly tick) removes the corresponding GridFS blobs.
+`expires_at` auto-deletes documents server-side. No sweep frees the GridFS
+blob of an expired row (bytes are freed only by revoke / an abandoned forward).
 
 Per-recipient state lives nested in `recipients[]` so a single row
 captures the full multi-recipient handoff. Reshare creates a NEW row
@@ -17,12 +17,14 @@ from datetime import datetime, timezone
 
 from .base_repository import BaseRepository
 
-# Audit R23 / decision D47: a reshare child is inserted as "pending" and only
-# becomes a usable copy once its parent is proven alive (commit_reshare) and the
-# child is published. Every read below hides pending rows, so an unfinished
-# forward can never be opened, listed or forwarded onward.
-FORWARD_PENDING = "pending"
-_NOT_PENDING = {"forward_state": {"$ne": FORWARD_PENDING}}
+# Audit R23 / decisions D47 + D99: an unfinished forward (reshare child) is
+# stored WRAPPED: the row has no top-level handoff_id, recipients, uploader_id,
+# handoff_type, status or file -- only pending_forward_id / pending_parent_id /
+# pending_file_id / expires_at and the finished row under pending_doc. Every
+# query this code and the code before it (main) runs keys on those top-level
+# fields, so a pending forward is invisible to both BY CONSTRUCTION, during a
+# rolling deploy too. publish_reshare swaps it for the real row in one write.
+PENDING_DOC = "pending_doc"
 
 
 class HandoffRepository(BaseRepository):
@@ -35,17 +37,6 @@ class HandoffRepository(BaseRepository):
     @property
     def id_field(self) -> str:
         return "handoff_id"
-
-    def find_by_id(self, id: str) -> Optional[Dict]:
-        """Like the base lookup, but an unfinished (pending) forward does not
-        exist for any route: open, file, respond, dismiss, reshare, revoke."""
-        try:
-            return self._clean_id(
-                self.collection.find_one({self.id_field: id, **_NOT_PENDING})
-            )
-        except Exception as e:
-            print(f"Error finding {self.entity_name}: {e}")
-            return None
 
     # ------------------------------------------------------------------
     # Inbox / outbox queries
@@ -70,7 +61,7 @@ class HandoffRepository(BaseRepository):
         # recipient sub-doc with this user_id. Result still contains
         # all recipient sub-docs; the router filters per-user view.
         # A read error is RAISED (the route answers 503), never a false empty inbox.
-        query: Dict = {"recipients.user_id": user_id, **_NOT_PENDING}
+        query: Dict = {"recipients.user_id": user_id}
         if handoff_type is not None:
             query["handoff_type"] = handoff_type
         return self._find_many_strict(query)
@@ -176,7 +167,7 @@ class HandoffRepository(BaseRepository):
     def find_sent_by_user(self, user_id: str) -> List[Dict]:
         if not user_id:
             return []
-        return self._find_many_strict({"uploader_id": user_id, **_NOT_PENDING})
+        return self._find_many_strict({"uploader_id": user_id})
 
     def _find_many_strict(self, query: Dict) -> List[Dict]:
         """Newest 200 rows; raises on a read error (BaseRepository.find_many
@@ -185,14 +176,36 @@ class HandoffRepository(BaseRepository):
         return [self._clean_id(d) for d in cursor]
 
     def file_still_referenced(self, file_id: str) -> bool:
-        """True when any handoff row still points at this blob (audit R23:
-        a reshare shares its parent's file). Fails SAFE: on any read error
-        the blob counts as still in use, so a revoke never deletes bytes it
-        could not prove are unused."""
+        """True when any handoff row, or any unfinished forward, still points
+        at this blob (audit R23: a reshare shares its parent's file). Fails
+        SAFE: on any read error the blob counts as still in use, so a revoke
+        never deletes bytes it could not prove are unused."""
         try:
-            return self.collection.count_documents({"file.file_id": file_id}, limit=1) > 0
+            return self.collection.count_documents(
+                {"$or": [{"file.file_id": file_id}, {"pending_file_id": file_id}]}, limit=1
+            ) > 0
         except Exception:
             return True
+
+    def create_pending_forward(self, doc: Dict) -> None:
+        """Store an unfinished forward, invisible to every handoff query (D99).
+        ``_id`` is the child's handoff_id, so the publish below keeps it and a
+        second insert of the same forward is a DuplicateKeyError. Raises on a
+        driver error (the caller takes it back)."""
+        child_id = doc["handoff_id"]
+        self.collection.insert_one({
+            "_id": child_id,
+            "pending_forward_id": child_id,
+            "pending_parent_id": doc.get("parent_handoff_id"),
+            "pending_file_id": (doc.get("file") or {}).get("file_id"),
+            "expires_at": doc.get("expires_at"),  # the TTL index still removes it
+            "created_at": doc.get("created_at"),
+            PENDING_DOC: doc,
+        })
+
+    def discard_pending_forward(self, child_id: str) -> None:
+        """Delete an unfinished forward; never touches a published row."""
+        self.collection.delete_one({"_id": child_id, "pending_forward_id": child_id})
 
     def commit_reshare(self, parent_id: str) -> bool:
         """Prove the parent of a pending reshare child is still a live, usable
@@ -202,22 +215,27 @@ class HandoffRepository(BaseRepository):
         keeps the bytes. False means the parent is gone. A driver error is
         raised: the caller cannot know, so it must not publish."""
         result = self.collection.update_one(
-            {"handoff_id": parent_id, **_NOT_PENDING},
+            {"handoff_id": parent_id},
             {"$set": {"last_reshared_at": datetime.now(timezone.utc)}},
         )
         return result.matched_count > 0
 
     def publish_reshare(self, child_id: str) -> bool:
-        """Make a committed pending child a usable copy. Raises on a driver
-        error (the caller then reads back to learn the real state)."""
-        result = self.collection.update_one(
-            {"handoff_id": child_id, "forward_state": FORWARD_PENDING},
-            {"$set": {"forward_state": "live"}},
+        """Turn a committed pending forward into the real handoff row, in ONE
+        replace of the same document (the file reference never lapses).
+        Raises on a driver error (the caller then reads back)."""
+        row = self.collection.find_one({"_id": child_id, "pending_forward_id": child_id})
+        if row is None:
+            return False
+        live = dict(row[PENDING_DOC])
+        live["_id"] = child_id
+        result = self.collection.replace_one(
+            {"_id": child_id, "pending_forward_id": child_id}, live
         )
         return result.matched_count > 0
 
     def find_raw(self, handoff_id: str) -> Optional[Dict]:
-        """Read a row whatever its forward_state. Raises on a read error."""
+        """Read a published row by id. Raises on a read error."""
         return self._clean_id(self.collection.find_one({"handoff_id": handoff_id}))
 
     # ------------------------------------------------------------------

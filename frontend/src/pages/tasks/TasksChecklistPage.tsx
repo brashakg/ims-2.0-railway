@@ -138,6 +138,13 @@ export function TasksChecklistPage() {
         <div className="flex items-center justify-center h-40">
           <Loader2 className="w-8 h-8 animate-spin text-bv-red-600" />
         </div>
+      ) : checklistQ.isError ? (
+        // A failed read must never look like a checklist nobody has ticked.
+        <div role="alert" className="s-section flex items-center gap-2" style={{ padding: 12, background: 'var(--err-50)' }}>
+          <AlertTriangle className="w-5 h-5" style={{ color: 'var(--err)' }} />
+          <span style={{ color: 'var(--err)' }}>This checklist could not be loaded. Nothing was changed.</span>
+          <button onClick={() => checklistQ.refetch()} className="btn sm ml-auto">Retry</button>
+        </div>
       ) : !checklist ? (
         <div className="text-center py-10 text-gray-500 text-sm">Select a checklist above.</div>
       ) : (

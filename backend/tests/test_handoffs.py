@@ -32,6 +32,10 @@ def _doc_matches(doc, filter_):
     if not filter_:
         return True
     for k, expected in filter_.items():
+        if k == "$or":
+            if not any(_doc_matches(doc, alt) for alt in expected):
+                return False
+            continue
         # Dotted-path support for filters like "recipients.user_id" (used by
         # find_inbox_for_user). Mongo treats the path as "any element of
         # the array has matching field".
@@ -158,6 +162,13 @@ class FakeCollection:
                 else:
                     d[k] = v
             return type("R", (), {"modified_count": 1, "matched_count": 1})()
+        return type("R", (), {"modified_count": 0, "matched_count": 0})()
+
+    def replace_one(self, filter_, replacement):
+        for i, d in enumerate(self.docs):
+            if _doc_matches(d, filter_):
+                self.docs[i] = dict(replacement)
+                return type("R", (), {"modified_count": 1, "matched_count": 1})()
         return type("R", (), {"modified_count": 0, "matched_count": 0})()
 
     def delete_one(self, filter_):
@@ -618,6 +629,12 @@ def test_r23_revoking_the_original_keeps_a_live_forwarded_copy_and_last_revoke_c
 # Codex PR-1436 round 1 P2 / decision D47: a reshare racing the sender's
 # revoke must never answer 201 for a copy whose file is gone.
 
+def _ANY_CHILD(parent):
+    """A forwarded copy of ``parent``, published or still unfinished (D99)."""
+    pid = parent["handoff_id"]
+    return {"$or": [{"parent_handoff_id": pid}, {"pending_parent_id": pid}]}
+
+
 def _race(patched_handoffs, parent, *, revoke_before_insert):
     """Run the sender's revoke (delete the row, then free the bytes when no
     row still uses them -- exactly what DELETE does) inside the reshare's
@@ -629,11 +646,11 @@ def _race(patched_handoffs, parent, *, revoke_before_insert):
     def revoke():
         coll.delete_one({"handoff_id": parent["handoff_id"]})
         fid = parent["file"]["file_id"]
-        if coll.count_documents({"file.file_id": fid}) == 0:
+        if not patched_handoffs["handoff_repo"].file_still_referenced(fid):
             fs.delete(fid)
 
     def racing_insert(doc):
-        if doc.get("parent_handoff_id") == parent["handoff_id"]:
+        if doc.get("pending_parent_id") == parent["handoff_id"]:
             if revoke_before_insert:
                 revoke()
                 return real_insert(doc)
@@ -661,7 +678,7 @@ def test_r23_d47_reshare_racing_revoke_never_answers_201_without_the_file(
     assert r.status_code == 409, r.text
     assert "withdrew" in r.json()["detail"]
     coll = patched_handoffs["db"].get_collection("handoffs")
-    assert coll.count_documents({"parent_handoff_id": parent["handoff_id"]}) == 0
+    assert coll.count_documents(_ANY_CHILD(parent)) == 0
     assert coll.count_documents({"recipients.user_id": "u-acct"}) == 0
     # Nothing left pointing at the file, so no orphaned bytes either.
     assert file_id not in patched_handoffs["file_store"]._files
@@ -714,8 +731,8 @@ def test_r23_d47_unfinished_forward_cannot_be_seen_or_forwarded_onward(client, p
 
     def paused_insert(doc):
         out = real_insert(doc)
-        if doc.get("parent_handoff_id") == parent["handoff_id"]:
-            holder["child"] = doc["handoff_id"]
+        if doc.get("pending_parent_id") == parent["handoff_id"]:
+            holder["child"] = doc["pending_forward_id"]
             inserted.set()
             assert go.wait(10)
         return out
@@ -750,7 +767,7 @@ def test_r23_d47_unfinished_forward_cannot_be_seen_or_forwarded_onward(client, p
         t.join(10)
     assert result["r"].status_code == 409, result["r"].text
     assert coll.count_documents({"recipients.user_id": "u-admin"}) == 0
-    assert coll.count_documents({"file.file_id": file_id}) == 0
+    assert not patched_handoffs["handoff_repo"].file_still_referenced(file_id)
     assert file_id not in patched_handoffs["file_store"]._files
 
 
@@ -766,7 +783,7 @@ def test_r23_d47_failed_take_back_leaves_no_visible_or_forwardable_copy(client, 
     real_delete = coll.delete_one
 
     def failing_delete(filter_):
-        if filter_.get("handoff_id") not in (None, parent["handoff_id"]):
+        if filter_.get("pending_forward_id"):
             raise ConnectionError("synthetic AutoReconnect on take-back")
         return real_delete(filter_)
 
@@ -774,15 +791,15 @@ def test_r23_d47_failed_take_back_leaves_no_visible_or_forwardable_copy(client, 
     r = client.post(f"/api/v1/handoffs/{parent['handoff_id']}/reshare", headers=_auth(mgr),
                     json={"recipient_user_ids": ["u-acct"]})
     assert r.status_code == 409, r.text
-    left = coll.find_one({"parent_handoff_id": parent["handoff_id"]})
+    left = coll.find_one({"pending_parent_id": parent["handoff_id"]})
     assert left is not None
     inbox = client.get("/api/v1/handoffs/inbox", headers=_auth(acct)).json()
     assert inbox["handoffs"] == []
-    assert _download(client, left["handoff_id"], acct).status_code == 404
-    assert client.post(f"/api/v1/handoffs/{left['handoff_id']}/reshare", headers=_auth(acct),
+    assert _download(client, left["pending_forward_id"], acct).status_code == 404
+    assert client.post(f"/api/v1/handoffs/{left['pending_forward_id']}/reshare", headers=_auth(acct),
                        json={"recipient_user_ids": ["u-admin"]}).status_code == 404
     sent = client.get("/api/v1/handoffs/sent", headers=_auth(mgr)).json()
-    assert all(h["handoff_id"] != left["handoff_id"] for h in sent["handoffs"])
+    assert all(h["handoff_id"] != left["pending_forward_id"] for h in sent["handoffs"])
 
 
 def test_r23_d47_revoke_after_commit_keeps_the_forwarded_copy_usable(client, patched_handoffs):
@@ -800,7 +817,7 @@ def test_r23_d47_revoke_after_commit_keeps_the_forwarded_copy_usable(client, pat
     def commit_then_revoke(pid):
         ok = real_commit(pid)
         coll.delete_one({"handoff_id": pid})           # what DELETE does ...
-        if coll.count_documents({"file.file_id": file_id}) == 0:
+        if not repo.file_still_referenced(file_id):
             fs.delete(file_id)                          # ... then frees unused bytes
         return ok
 
@@ -826,7 +843,7 @@ def test_r23_d47_lost_commit_reply_takes_the_child_back_and_keeps_the_file(clien
                     json={"recipient_user_ids": ["u-acct"]})
     assert r.status_code == 503 and "nothing was forwarded" in r.json()["detail"]
     coll = patched_handoffs["db"].get_collection("handoffs")
-    assert coll.count_documents({"parent_handoff_id": parent["handoff_id"]}) == 0
+    assert coll.count_documents(_ANY_CHILD(parent)) == 0
     assert _download(client, parent["handoff_id"], mgr).status_code == 200
 
 

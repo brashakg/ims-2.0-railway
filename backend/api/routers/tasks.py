@@ -7,6 +7,8 @@ Complete task management with auto-escalation and SOP templates
 import io
 import logging
 
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
 from fastapi import APIRouter, HTTPException, Depends, Query, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, Field, model_validator
@@ -2237,6 +2239,10 @@ class SopChecklistItemToggle(BaseModel):
 
 
 SOP_STALE_DETAIL = "This checklist was changed by an editor; refresh to continue"
+SOP_TICK_UNCONFIRMED = "Could not confirm this tick was saved. Refresh the checklist and tick again if needed."
+SOP_TICK_BUSY = "Others are ticking this checklist right now; refresh and tick again"
+_SOP_TICK_TRIES = 8
+SOP_CHECKLIST_UNAVAILABLE = "The checklist could not be loaded right now; try again"
 
 
 @router.get("/sop-checklist")
@@ -2254,15 +2260,17 @@ async def get_sop_checklist(
     day = date or ist_today().isoformat()
 
     ccol = _sop_completions_collection()
-    completion = None
-    if ccol is not None:
-        try:
-            completion = ccol.find_one(
-                {"template_id": template_id, "store_id": active_store, "date": day},
-                {"_id": 0},
-            )
-        except Exception:
-            completion = None
+    if ccol is None:
+        raise HTTPException(status_code=503, detail=SOP_CHECKLIST_UNAVAILABLE)
+    try:
+        completion = ccol.find_one(
+            {"template_id": template_id, "store_id": active_store, "date": day},
+            {"_id": 0},
+        )
+    except Exception:
+        # Never show signed steps as unticked because the read failed.
+        logger.exception("[SOP] checklist completion read failed")
+        raise HTTPException(status_code=503, detail=SOP_CHECKLIST_UNAVAILABLE)
 
     items, progress = merge_checklist(
         tpl.get("steps") or [], (completion or {}).get("items")
@@ -2326,46 +2334,62 @@ async def toggle_sop_checklist_item(
     ):
         raise HTTPException(status_code=409, detail=SOP_STALE_DETAIL)
 
-    existing = ccol.find_one(
-        {"template_id": payload.template_id, "store_id": active_store, "date": day}
-    )
-    items = apply_item_toggle(
-        (existing or {}).get("items") or [],
-        steps,
-        payload.step_number,
-        payload.completed,
-        by=current_user.get("user_id"),
-        at=now,
-    )
-    merged, progress = merge_checklist(steps, items)
-    status = completion_status(progress)
-
-    doc_set = {
-        "template_id": payload.template_id,
-        "store_id": active_store,
-        "date": day,
-        "title": tpl.get("title"),
-        "items": items,
-        "progress": progress,
-        "status": status,
-        "updated_at": now,
-        "updated_by": current_user.get("user_id"),
-    }
-    if status == "COMPLETED":
-        doc_set["completed_at"] = now
-        doc_set["completed_by"] = current_user.get("user_id")
-
-    ccol.update_one(
-        {"template_id": payload.template_id, "store_id": active_store, "date": day},
-        {
-            "$set": doc_set,
-            "$setOnInsert": {
-                "completion_id": f"SOPC-{uuid.uuid4().hex[:8].upper()}",
-                "created_at": now,
-            },
-        },
-        upsert=True,
-    )
+    key = {"template_id": payload.template_id, "store_id": active_store, "date": day}
+    # Codex PR-1436 round 3: two staff ticking different steps at once both
+    # got 200 while one signature vanished (each saved the whole items array
+    # built from the same old read). The save is now compare-and-set on the
+    # doc's `rev`: a write that lost the race re-reads and re-applies its own
+    # tick on top of the winner's, so no signed tick is ever dropped. A first
+    # tick inserts under a fixed _id, so two first ticks cannot make two docs.
+    for _attempt in range(_SOP_TICK_TRIES):
+        try:
+            existing = ccol.find_one(key)
+        except PyMongoError:
+            raise HTTPException(status_code=503, detail=SOP_TICK_UNCONFIRMED)
+        items = apply_item_toggle(
+            (existing or {}).get("items") or [],
+            steps,
+            payload.step_number,
+            payload.completed,
+            by=current_user.get("user_id"),
+            at=now,
+        )
+        merged, progress = merge_checklist(steps, items)
+        status = completion_status(progress)
+        rev = (existing or {}).get("rev")
+        doc_set = {
+            **key,
+            "title": tpl.get("title"),
+            "items": items,
+            "progress": progress,
+            "status": status,
+            "updated_at": now,
+            "updated_by": current_user.get("user_id"),
+            "rev": (rev or 0) + 1,
+        }
+        if status == "COMPLETED":
+            doc_set["completed_at"] = now
+            doc_set["completed_by"] = current_user.get("user_id")
+        try:
+            if existing is None:
+                ccol.insert_one({
+                    "_id": "SOPC:" + "|".join([payload.template_id, str(active_store), day]),
+                    "completion_id": f"SOPC-{uuid.uuid4().hex[:8].upper()}",
+                    "created_at": now,
+                    **doc_set,
+                })
+                break
+            # rev None also matches a doc saved before `rev` existed.
+            if ccol.update_one({"_id": existing["_id"], "rev": rev}, {"$set": doc_set}).matched_count:
+                break
+        except DuplicateKeyError:
+            continue  # another first tick created the doc: re-read, re-apply
+        except PyMongoError:
+            # The save may or may not have landed; ticking again is safe (it
+            # sets the same step to the same state).
+            raise HTTPException(status_code=503, detail=SOP_TICK_UNCONFIRMED)
+    else:
+        raise HTTPException(status_code=409, detail=SOP_TICK_BUSY)
     return {
         "template_id": payload.template_id,
         "title": tpl.get("title"),

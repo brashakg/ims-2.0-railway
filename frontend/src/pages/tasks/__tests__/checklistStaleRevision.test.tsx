@@ -89,4 +89,19 @@ describe('daily checklist tick', () => {
     const boxes = await screen.findAllByRole('checkbox');
     await waitFor(() => expect(boxes[0].closest('label')).toHaveTextContent('Verify safe is locked'));
   });
+
+  // Codex PR-1436 round 3 follow-up: the server now answers 503 when the
+  // completion read fails (it used to return every step unticked). The page
+  // must say so and offer Retry, never show signed steps as not done.
+  it('a failed checklist read shows unavailable with Retry, not an unticked list', async () => {
+    getSopChecklist
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 503, data: { detail: 'x' } } })
+      .mockResolvedValue({ ...opened, items: [{ ...opened.items[0], completed: true }, opened.items[1]] });
+    renderPage();
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const box = await screen.findByRole('checkbox', { name: /Count display pieces/ });
+    expect(box).toBeChecked();
+  });
 });

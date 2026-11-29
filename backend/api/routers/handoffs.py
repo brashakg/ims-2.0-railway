@@ -49,7 +49,6 @@ from ..dependencies import (
     get_audit_repository,
 )
 from ..utils.event_time import parse_event_utc
-from database.repositories.handoff_repository import FORWARD_PENDING
 from ..services.file_store import (
     ANY_KIND,
     get_file_store,
@@ -634,17 +633,17 @@ async def reshare_handoff(
         "expires_at": parent_expires,
         "validity_days": parent.get("validity_days"),
         "parent_handoff_id": parent.get("handoff_id"),
-        # Audit R23 / decision D47: hidden from every read until committed.
-        "forward_state": FORWARD_PENDING,
     }
     file_id = parent_file.get("file_id")
 
-    # Insert the child FIRST (pending, so nobody can open or forward it), so
-    # any revoke that runs after our commit below sees it as a reference and
-    # keeps the bytes.
-    saved = repo.create(new_doc)
-    if saved is None:
+    # Insert the child FIRST as an unfinished forward (D99: stored where no
+    # handoff query, old or new, can see it), so any revoke that runs after our
+    # commit below sees it as a reference and keeps the bytes.
+    try:
+        repo.create_pending_forward(new_doc)
+    except Exception:
         # The insert may still have landed (lost reply): take it back.
+        logger.exception("[HANDOFF] reshare pending insert failed")
         _abandon_forward(repo, new_handoff_id, file_id)
         raise HTTPException(
             status_code=500, detail="Failed to persist reshared handoff"
@@ -676,7 +675,7 @@ async def reshare_handoff(
             status_code=503,
             detail="Could not confirm the forward; it may not have gone through. Please try again.",
         )
-    saved["forward_state"] = "live"
+    saved = new_doc
 
     # Mark the parent recipient's record as 'reshared'
     repo.update_recipient(
@@ -770,7 +769,11 @@ def _abandon_forward(repo, child_id: str, file_id: Optional[str]) -> None:
     so even if this delete fails the row stays invisible to every route (the
     TTL index removes the row; its bytes are then never freed, storage only);
     its bytes are freed here only when nothing uses them."""
-    repo.delete(child_id)
+    try:
+        repo.discard_pending_forward(child_id)
+    except Exception:
+        logger.exception("[HANDOFF] could not take back pending forward %s", child_id)
+        return
     _release_file(repo, file_id)
 
 
@@ -784,8 +787,7 @@ def _publish_forward(repo, child_id: str) -> bool:
         except Exception:
             pass
         try:
-            row = repo.find_raw(child_id)
-            if row and row.get("forward_state") == "live":
+            if repo.find_raw(child_id) is not None:
                 return True
         except Exception:
             pass
