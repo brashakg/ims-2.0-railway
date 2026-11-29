@@ -240,10 +240,11 @@ def test_a_review_row_queued_after_the_imports_read_is_refused_at_confirm(db, mo
 
 
 def test_without_the_claim_index_the_import_books_nothing_and_the_confirm_books_once(db, monkeypatch):
-    """uniq_shopify_refund_id missing and not buildable: the live door's
-    claim is then no claim at all, so the import books nothing (reported
-    failed) instead of a row the accountant's Confirm would double. With the
-    index back the re-import finds the refund booked by the live door."""
+    """uniq_shopify_refund_id missing and not buildable: a claim is then no
+    claim at all, so the import books nothing (reported failed) and -- F-1423-L
+    -- the accountant's Confirm books nothing either ('could not tell', retried).
+    With the index back the Confirm books once and the re-import finds the
+    refund booked by the live door."""
     monkeypatch.delenv("SHOPIFY_REFUND_AUTO", raising=False)
     s = seed(db, "D")
     index_back = no_claim_index(monkeypatch, db)
@@ -253,8 +254,11 @@ def test_without_the_claim_index_the_import_books_nothing_and_the_confirm_books_
     assert (run["credit_notes"], run["cn_failed"], run["cn_failed_refund_ids"]) == (0, 1, [s.refund_id])
     b = books(db, s)
     assert (len(b.rows), len(b.docs), b.returned) == (0, 0, 0.0)  # nothing written at all
-    assert live_confirm(db, s)["status"] == "credited"
+    refused = live_confirm(db, s)
+    assert (refused["status"], refused.get("claim_unknown")) == ("error", True), refused
+    assert not books(db, s).rows
     index_back()
+    assert live_confirm(db, s)["status"] == "credited"
     again = import_run(db, s)
     assert (again["credit_notes"], again["cn_failed"], again["duplicate_refunds"]) == (0, 0, 1)
     b = books(db, s)
@@ -1294,12 +1298,12 @@ def native_missing_index_race(db, monkeypatch, tag="M"):
     """The index missing and not buildable, default mode: the webhook queues
     its review row after the import's read, and the accountant's Confirm then
     runs on its own thread while the import is still between its read and
-    its booking. The import books nothing; the Confirm books the one note."""
+    its booking. Both book nothing (F-1423-L: the Confirm checks the index
+    strictly too); with the index back the Confirm books the one note."""
     from api.services import shopify_refund
 
     monkeypatch.delenv("SHOPIFY_REFUND_AUTO", raising=False)
     s = seed(db, tag)
-    no_claim_index(monkeypatch, db)
     real, seen = shopify_refund._refund_already_processed, {}
 
     def read(d, rid, strict=False):
@@ -1312,9 +1316,15 @@ def native_missing_index_race(db, monkeypatch, tag="M"):
         return answer
 
     monkeypatch.setattr(shopify_refund, "_refund_already_processed", read)
+    index_back = no_claim_index(monkeypatch, db)
     run = import_run(db, s)
-    assert seen["queued"]["status"] == "queued" and seen["confirm"]["status"] == "credited", seen
+    assert seen["queued"]["status"] == "queued", seen
+    assert (seen["confirm"]["status"], seen["confirm"].get("claim_unknown")) == ("error", True), seen
     assert (run["credit_notes"], run["cn_failed"]) == (0, 1)
+    assert not books(db, s).rows
+    index_back()
+    monkeypatch.setattr(shopify_refund, "_refund_already_processed", real)
+    assert live_confirm(db, s)["status"] == "credited"
     b = books(db, s)
     assert len(b.rows) == 1 and (b.gross, b.tax) == (s.gross, s.tax) and len(b.docs) == 1
     return b
@@ -1324,7 +1334,8 @@ def native_missing_index_race(db, monkeypatch, tag="M"):
 def native_db(monkeypatch):
     from pymongo import MongoClient
 
-    url = os.getenv("MONGODB_URL") or os.getenv("MONGODB_URI") or "mongodb://localhost:27017"
+    url = (os.getenv("IMS_NATIVE_MONGO_URL") or os.getenv("MONGODB_URL") or os.getenv("MONGODB_URI")
+           or "mongodb://localhost:27017")
     client = MongoClient(url, serverSelectionTimeoutMS=2000)
     client.admin.command("ping")
     d = client[f"ims_test_oneclaim_{uuid.uuid4().hex[:8]}"]

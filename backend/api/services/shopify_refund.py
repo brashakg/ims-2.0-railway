@@ -462,9 +462,9 @@ def _ensure_unique_refund_index(db, collection: str, strict: bool = False) -> No
     (only over docs that carry a string refund id -- legacy / in-store rows with
     no refund id are unaffected). Built the same idempotent way webhooks.py builds
     uniq_webhook_event_id. Fail-soft: never raises -- unless ``strict`` (the
-    order-history import, PR #1423 review F-1423-G): its claim of a refund is
-    only a claim while this index holds, so an index that cannot be confirmed
-    RAISES and the import books nothing."""
+    order-history import, PR #1423 review F-1423-G, and the live refund doors'
+    claim, F-1423-L): a claim of a refund is only a claim while this index
+    holds, so an index that cannot be confirmed RAISES and nothing is booked."""
     if db is None:
         if strict:
             raise RuntimeError("no database")
@@ -2295,7 +2295,19 @@ def _post_locked(
     #     BEFORE any side effect, so a concurrent / replayed delivery is blocked.
     #     The order's refund mark before that (multi-location PR 5: Re-map).
     _mark_order(db, order_id)
-    _ensure_unique_refund_index(db, _RETURNS_COLLECTION)
+    # F-1423-L (D104, D131(1)): the claim is only a claim while the unique
+    # index holds -- checked STRICTLY, with the import's own helper. Not
+    # confirmed: nothing is booked; the caller retries (the webhook's inbox
+    # row fails, the Confirm says it could not tell and to confirm again).
+    try:
+        _ensure_unique_refund_index(db, _RETURNS_COLLECTION, strict=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[SHOPIFY_REFUND] refund=%s order=%s: uniq_shopify_refund_id could not be "
+                     "confirmed (%s) -- nothing booked, retried", refund_id, order_id, exc)
+        return {"status": "error", "reason": NOT_CLAIMED, "error": CLAIM_UNKNOWN_TEXT,
+                "refund_id": refund_id, "order_id": order_id, "customer_id": customer_id,
+                "credit_note_issued": False, "store_credit_reason": CLAIM_UNKNOWN_TEXT,
+                "claim_unknown": True}
     now = datetime.now(timezone.utc).isoformat()
     # The points step is OWED once this refund is credited. Its marker (the
     # flag the loyalty sweep reads on a COMPLETED return) is written with the
