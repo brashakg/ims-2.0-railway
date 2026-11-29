@@ -588,7 +588,7 @@ def test_rx_reminder_dedup_allows_retry_on_failed(monkeypatch):
         "customer_id": "C1",
         "template_id": "PRESCRIPTION_EXPIRY",
         "status": "FAILED",
-        "created_at": (datetime.now() - timedelta(minutes=30)).isoformat(),
+        "created_at": (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(),
     }
     db = _FakeDB(
         {
