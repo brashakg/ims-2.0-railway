@@ -65,6 +65,10 @@ class Flaky:
         self._maybe_fail("count_documents")
         return self._inner.count_documents(*a, **k)
 
+    def update_one(self, *a, **k):
+        self._maybe_fail("update_one")
+        return self._inner.update_one(*a, **k)
+
 
 @pytest.fixture
 def world(monkeypatch):
@@ -357,6 +361,25 @@ def test_a_missing_task_repository_is_503_never_a_fabricated_success(world, monk
     tid = client.post("/tasks", json=_body("k-r3a")).json()["task_id"]
     before = db.tasks.find_one({"task_id": tid})
     monkeypatch.setattr(tasks, "get_task_repository", lambda: None)
+    res = client.request(method, path.format(tid=tid), json=body)
+    assert res.status_code == 503, (res.status_code, res.text)
+    assert db.tasks.find_one({"task_id": tid}) == before
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("PATCH", "/tasks/{tid}", {"notes": "must not read as saved"}),
+    ("POST", "/tasks/{tid}/start", None),
+    ("POST", "/tasks/{tid}/reassign", {"assigned_to": "same-shop"}),
+    ("POST", "/tasks/{tid}/escalate?escalate_to=same-shop", None),
+])
+def test_a_task_write_that_fails_is_503_never_a_200(world, method, path, body):
+    """A note / start / reassignment / escalation whose write did not land is
+    a 503 -- before, a failed note write answered 200 "No changes made" and
+    start/reassign/escalate answered 200 as if saved."""
+    client, db, state = world
+    tid = client.post("/tasks", json=_body("k-wfail")).json()["task_id"]
+    before = db.tasks.find_one({"task_id": tid})
+    state["tasks"].failing.add("update_one")
     res = client.request(method, path.format(tid=tid), json=body)
     assert res.status_code == 503, (res.status_code, res.text)
     assert db.tasks.find_one({"task_id": tid}) == before

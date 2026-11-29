@@ -122,6 +122,14 @@ def _named_target(user_id: str, task: dict, *, any_shop: bool = False) -> dict:
 
 
 _TASKS_DOWN = "Task records are not available right now. Try again."
+_NOT_SAVED = "The change could not be saved. Nothing was changed; try again."
+
+
+def _saved(ok) -> None:
+    """A task write that did not land is a 503, never a 200 the screen reads
+    as saved (a note, start, reassignment or escalation that was lost)."""
+    if not ok:
+        raise HTTPException(status_code=503, detail=_NOT_SAVED)
 _SOPS_DOWN = "Checklists and SOPs could not be loaded right now. Try again."
 
 
@@ -1076,14 +1084,14 @@ async def update_task(
     if update_data:
         update_data["updated_at"] = utc_now_naive()
         # push only when there is a note: other repository doubles take (id, data).
-        if repo.update(task_id, update_data, **({"push": note_push} if note_push else {})):
-            if update_data.get("status") == "CANCELLED":
-                # A catalogue-flag task: cancelling it withdraws its open flags
-                # (services/catalog_flags, the one rule; fail-soft).
-                from ..services.catalog_flags import on_task_closed
+        _saved(repo.update(task_id, update_data, **({"push": note_push} if note_push else {})))
+        if update_data.get("status") == "CANCELLED":
+            # A catalogue-flag task: cancelling it withdraws its open flags
+            # (services/catalog_flags, the one rule; fail-soft).
+            from ..services.catalog_flags import on_task_closed
 
-                on_task_closed(existing, current_user, "CANCELLED")
-            return {"task_id": task_id, "message": "Task updated"}
+            on_task_closed(existing, current_user, "CANCELLED")
+        return {"task_id": task_id, "message": "Task updated"}
 
     return {"task_id": task_id, "message": "No changes made"}
 
@@ -1552,7 +1560,7 @@ async def escalate_task(
             "by": by,
             "at": now,
         }
-        repo.update(
+        _saved(repo.update(
             task_id,
             {
                 "status": "ESCALATED",
@@ -1564,7 +1572,7 @@ async def escalate_task(
                 "escalated_by": by,
                 "history": (task.get("history") or []) + [history_entry],
             },
-        )
+        ))
         # Alert the explicit target (in-app + WhatsApp).
         await notify_escalation(
             _notifications_coll(),
@@ -2587,7 +2595,7 @@ async def start_task(
             detail=f"Cannot start a task in '{existing}' status.",
         )
     now = utc_now_naive()
-    repo.update(
+    _saved(repo.update(
         task_id,
         {
             "status": "IN_PROGRESS",
@@ -2595,7 +2603,7 @@ async def start_task(
             "updated_at": now,
             "started_by": current_user.get("user_id"),
         },
-    )
+    ))
     return {"task_id": task_id, "status": "IN_PROGRESS", "message": "Task started"}
 
 
@@ -2627,7 +2635,7 @@ async def reassign_task(
         "by": current_user.get("user_id"),
         "at": utc_now_naive(),
     }
-    repo.update(
+    _saved(repo.update(
         task_id,
         {
             "assigned_to": body.assigned_to,
@@ -2635,7 +2643,7 @@ async def reassign_task(
             "reassigned_by": current_user.get("user_id"),
             "history": (task.get("history") or []) + [history_entry],
         },
-    )
+    ))
     return {
         "task_id": task_id,
         "assigned_to": body.assigned_to,
