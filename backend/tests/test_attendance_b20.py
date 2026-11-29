@@ -813,3 +813,36 @@ def test_r3c_correction_over_a_change_made_after_its_read_is_refused(real, monke
     assert _correct(c, door, rid, "ABSENT").status_code == 200  # reload + save again
     edits = [(a["before_state"]["status"], a["after_state"]["status"]) for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]
     assert edits == [("HALF_DAY", "ABSENT")]
+
+
+def test_r3c_mark_that_loses_the_first_write_race_is_refused_not_overwritten(real, monkeypatch):
+    """R3-C (reviewer must-fix): no row yet; the staff check-in (10:00) and a
+    manager's first mark (ABSENT, no times) both read 'no row'. The check-in
+    inserts first. The mark's insert then hits the unique index; it must not
+    patch the winner's row (that wiped check_in and changed PRESENT -> ABSENT
+    with no ATTENDANCE_EDIT row). It is a 409 and the check-in is kept; the
+    reloaded mark then goes through the audited existing-row branch."""
+    c, coll, audit = real
+    find = hr._find_day_row
+    calls = {"n": 0}
+
+    def check_in_lands_between_read_and_insert(repo, emp, store, day):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            coll.insert_one({"_id": "ci-1", "attendance_id": "ci-1", "employee_id": "emp-a", "store_id": "S1", "date": DAY, "status": "PRESENT", "check_in": DAY + "T04:30:00+00:00"})
+            return None
+        return find(repo, emp, store, day)
+
+    monkeypatch.setattr(hr, "_find_day_row", check_in_lands_between_read_and_insert)
+    r = c.post("/api/v1/hr/attendance/mark", headers=_admin(), json={"employee_id": "emp-a", "store_id": "S1", "date": DAY, "status": "ABSENT"})
+    assert r.status_code == 409, r.text
+    row = coll.find_one({"_id": "ci-1"})
+    assert row["status"] == "PRESENT" and row["check_in"] == DAY + "T04:30:00+00:00"
+    assert coll.count_documents({"employee_id": "emp-a"}) == 1
+    assert [a for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"] == []
+    r = c.post("/api/v1/hr/attendance/mark", headers=_admin(), json={"employee_id": "emp-a", "store_id": "S1", "date": DAY, "status": "ABSENT"})
+    assert r.status_code == 200, r.text
+    row = coll.find_one({"_id": "ci-1"})
+    assert row["status"] == "ABSENT" and row["check_in"] == DAY + "T04:30:00+00:00"
+    edits = [(a["before_state"]["status"], a["after_state"]["status"]) for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]
+    assert edits == [("PRESENT", "ABSENT")]

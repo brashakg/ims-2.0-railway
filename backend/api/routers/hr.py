@@ -973,14 +973,17 @@ def _update_day_row(attendance_repo, row_id, data: dict, expected: Optional[dict
         )
 
 
-def _create_day_row_safe(attendance_repo, data: dict):
+def _create_day_row_safe(attendance_repo, data: dict, patch_on_race: bool = True):
     """Insert a fresh attendance day-row, race-safe against the unique index.
 
     If two check-ins for the same (employee_id, date) race, the unique index
     makes the second insert raise DuplicateKeyError; we catch it and UPDATE the
     row the winner just created instead of surfacing a 500 or leaving a dup.
     A database error raises (503) unless the row is found to have landed (a
-    lost acknowledgement), so a check-in is never "recorded" without a row."""
+    lost acknowledgement), so a check-in is never "recorded" without a row.
+    With patch_on_race=False (a manager's mark) losing the race is a 409: the
+    mark was built for an empty day, so patching the winner would wipe its
+    times and skip the ATTENDANCE_EDIT audit the existing-row path writes."""
     try:
         attendance_repo.create(data)
         return
@@ -997,6 +1000,11 @@ def _create_day_row_safe(attendance_repo, data: dict):
         )
         if existing is None:
             raise
+        if not patch_on_race:
+            raise HTTPException(
+                status_code=409,
+                detail="This day was just recorded. Reload and try again.",
+            )
     if (existing.get("store_id") or None) != (data.get("store_id") or None):
         # The racing winner holds this day under another shop (or none, D48):
         # never move it here.
@@ -1409,7 +1417,7 @@ async def mark_attendance(
             _settle_after_write_or_503(attendance_repo, {**before, **data})
     else:
         data["attendance_id"] = str(uuid.uuid4())
-        _create_day_row_safe(attendance_repo, data)
+        _create_day_row_safe(attendance_repo, data, patch_on_race=False)
 
     return {"message": "Attendance marked", "date": request.date.isoformat()}
 
