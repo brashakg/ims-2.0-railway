@@ -123,6 +123,14 @@ class _Repo:
         self.coll.update_one({"store_id": store_id}, {"$set": dict(data)})
         return True
 
+    # The router's strict doors (#1434 round 2): same reads/writes, but a
+    # database error raises and a write reports whether it matched the row.
+    read_or_raise = find_by_id
+
+    def update_if(self, store_id, expected, data):
+        self.coll.update_one({"store_id": store_id, **expected}, {"$set": dict(data)})
+        return self.coll.find_one({"store_id": store_id}) is not None
+
 
 def _world(monkeypatch, docs):
     db = StrictDB()

@@ -159,3 +159,117 @@ def test_d73_legacy_blanks_edit_ok_but_never_blank_a_filled_field(env):
     assert r.status_code == 422, r.text
     doc = mdb.stores.find_one({"_id": "BV-OLD-01"})
     assert doc["state"] == "Jharkhand" and doc["store_name"] == "Old 2"
+
+
+# ---------------------------------------------------------------------------
+# #1434 round 2 (Codex R2-A / R2-B): detail + alternate writers.
+# ---------------------------------------------------------------------------
+
+LIVE = {"_id": "BV-LIVE-1", "store_id": "BV-LIVE-1", "store_code": "BV-LIVE-1",
+        "store_name": "Live", "state": "Jharkhand", "is_active": True}
+
+
+def _break(monkeypatch, coll, method):
+    """Fault one driver method; returns a callable that heals it (keeping the
+    fixture's other patches, which monkeypatch.undo() would also drop)."""
+    original = getattr(type(coll), method)
+
+    def boom(*_a, **_k):
+        raise AutoReconnect(f"store {method} unavailable")
+    monkeypatch.setattr(type(coll), method, boom)
+    return lambda: monkeypatch.setattr(type(coll), method, original)
+
+
+DOORS = [
+    ("get", "/api/v1/stores/BV-LIVE-1", None),
+    ("put", "/api/v1/stores/BV-LIVE-1", {"store_name": "NOT SAVED"}),
+    ("delete", "/api/v1/stores/BV-LIVE-1", None),
+    ("post", "/api/v1/stores/BV-LIVE-1/categories/FRAMES", None),
+    ("delete", "/api/v1/stores/BV-LIVE-1/categories/FRAMES", None),
+]
+
+
+def _call(client, verb, path, body):
+    return client.request(verb.upper(), path, json=body) if body else client.request(verb.upper(), path)
+
+
+@pytest.mark.parametrize("verb,path,body", DOORS)
+def test_r2b_detail_read_failure_is_503_not_404(env, monkeypatch, verb, path, body):
+    client, mdb, _ = env
+    mdb.stores.insert_one(dict(LIVE))
+    before = mdb.stores.find_one({"_id": "BV-LIVE-1"})
+    heal = _break(monkeypatch, mdb.stores, "find_one")
+    r = _call(client, verb, path, body)
+    assert r.status_code == 503, r.text
+    heal()
+    assert mdb.stores.find_one({"_id": "BV-LIVE-1"}) == before
+
+
+@pytest.mark.parametrize("verb,path,body", DOORS)
+def test_r2a_no_repository_is_503_never_success_or_stub(env, monkeypatch, verb, path, body):
+    client, mdb, _ = env
+    mdb.stores.insert_one(dict(LIVE))
+    monkeypatch.setattr(stores, "get_store_repository", lambda: None)
+    r = _call(client, verb, path, body)
+    assert r.status_code == 503, r.text
+    assert mdb.stores.find_one({"_id": "BV-LIVE-1"})["store_name"] == "Live"
+
+
+def test_truly_missing_store_stays_404(env):
+    client, _, _ = env
+    for verb, path, body in DOORS:
+        assert _call(client, verb, path.replace("BV-LIVE-1", "NOPE"), body).status_code == 404
+
+
+@pytest.mark.parametrize("verb,body", [("put", {"store_name": "NOT SAVED"}), ("delete", None)])
+def test_r2a_failed_write_is_503_then_retry_lands(env, monkeypatch, verb, body):
+    client, mdb, _ = env
+    mdb.stores.insert_one(dict(LIVE))
+    heal = _break(monkeypatch, mdb.stores, "update_one")
+    r = _call(client, verb, "/api/v1/stores/BV-LIVE-1", body)
+    assert r.status_code == 503, r.text
+    heal()
+    doc = mdb.stores.find_one({"_id": "BV-LIVE-1"})
+    assert doc["is_active"] is True and doc["store_name"] == "Live"
+    # retry after recovery lands, and an identical second retry is still 200
+    for _ in range(2):
+        assert _call(client, verb, "/api/v1/stores/BV-LIVE-1", body).status_code == 200
+    doc = mdb.stores.find_one({"_id": "BV-LIVE-1"})
+    if verb == "put":
+        assert doc["store_name"] == "NOT SAVED"
+    else:
+        assert doc["is_active"] is False
+
+
+def test_r2a_lost_ack_delete_retry_is_200(env, monkeypatch):
+    """Write landed, reply lost (503) -> the retry confirms, never a 404."""
+    client, mdb, _ = env
+    mdb.stores.insert_one(dict(LIVE))
+    real = type(mdb.stores).update_one
+
+    def land_then_lose(self, *a, **k):
+        real(self, *a, **k)
+        raise AutoReconnect("reply lost")
+    monkeypatch.setattr(type(mdb.stores), "update_one", land_then_lose)
+    heal = lambda: monkeypatch.setattr(type(mdb.stores), "update_one", real)  # noqa: E731
+    assert client.delete("/api/v1/stores/BV-LIVE-1").status_code == 503
+    heal()
+    assert client.delete("/api/v1/stores/BV-LIVE-1").status_code == 200
+    assert mdb.stores.find_one({"_id": "BV-LIVE-1"})["is_active"] is False
+
+
+@pytest.mark.parametrize("coll", ["orders", "users"])
+def test_dependents_read_failure_blocks_deactivation(env, monkeypatch, coll):
+    client, mdb, _ = env
+    mdb.stores.insert_one(dict(LIVE))
+    target = mdb[coll]
+    assert mdb[coll] is target  # the router sees this same object
+
+    def boom(*_a, **_k):
+        raise AutoReconnect(f"{coll} count unavailable")
+    # instance-level: only THIS collection's count fails (stock reads stay up)
+    monkeypatch.setattr(target, "count_documents", boom, raising=False)
+    r = client.delete("/api/v1/stores/BV-LIVE-1")
+    assert r.status_code == 503, r.text
+    assert "dependents" in r.json()["detail"]
+    assert mdb.stores.find_one({"_id": "BV-LIVE-1"})["is_active"] is True

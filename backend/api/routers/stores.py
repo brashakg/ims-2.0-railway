@@ -11,7 +11,7 @@ import re
 
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from agents.nexus_providers import _as_shopify_gid
 
@@ -555,10 +555,10 @@ async def _release_location_or_refuse(db, store_id: str, location_gid) -> None:
 
 def _store_active_dependents(db, store_id: str) -> Optional[str]:
     """Human description if a store still has stock / open orders / staff, so
-    deactivation can be blocked. The STOCK half is STRICT -- an unreadable
-    shelf raises 503 through ``_on_hand_count``, never "holds nothing" (the
-    docstring used to say the whole function was fail-soft; only the orders and
-    staff halves are)."""
+    deactivation can be blocked. Every half is STRICT: an unreadable shelf,
+    order book or staff list raises 503, never "has none" (#1434 round 2 --
+    the orders and staff halves used to swallow the error and allow the
+    deactivation)."""
     if db is None:
         return None
     held = _store_on_hand_units(db, store_id)
@@ -571,10 +571,11 @@ def _store_active_dependents(db, store_id: str) -> Optional[str]:
                 "status": {"$nin": ["DELIVERED", "CANCELLED", "COMPLETED", "REFUNDED"]},
             }
         )
-        if n:
-            return f"{n} open order(s)"
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("store dependents: orders read failed: %s", e)
+        raise HTTPException(status_code=503, detail="Store dependents unavailable")
+    if n:
+        return f"{n} open order(s)"
     try:
         n = db.get_collection("users").count_documents(
             {
@@ -582,11 +583,44 @@ def _store_active_dependents(db, store_id: str) -> Optional[str]:
                 "$or": [{"store_ids": store_id}, {"home_store_id": store_id}],
             }
         )
-        if n:
-            return f"{n} assigned staff member(s)"
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("store dependents: staff read failed: %s", e)
+        raise HTTPException(status_code=503, detail="Store dependents unavailable")
+    if n:
+        return f"{n} assigned staff member(s)"
     return None
+
+
+def _read_store(repo, store_id: str) -> Dict:
+    """THE store detail read for every door (GET / PUT / DELETE / categories).
+    No repository or a failed read is 503 -- never "Store not found" (a fail-soft
+    find_by_id turned an outage into a false 404) and never a stub store."""
+    if repo is None:
+        raise HTTPException(status_code=503, detail="Store unavailable")
+    try:
+        store = repo.read_or_raise(store_id)
+    except Exception as e:
+        logger.error("store read failed for %s: %s", store_id, e)
+        raise HTTPException(status_code=503, detail="Store unavailable")
+    if store is None:
+        raise HTTPException(status_code=404, detail="Store not found")
+    return store
+
+
+def _write_store(repo, store_id: str, data: Dict) -> None:
+    """THE store field write for PUT and DELETE. Success only when the database
+    confirms it matched the row; a failed or unacknowledged write is 503 (the
+    caller re-reads before retrying -- the write is idempotent, so a retry of
+    a write whose reply was lost lands the same values)."""
+    try:
+        matched = repo.update_if(store_id, {}, data)
+    except Exception as e:
+        logger.error("store write failed for %s: %s", store_id, e)
+        raise HTTPException(
+            status_code=503, detail="Store change not saved (database unavailable)"
+        )
+    if not matched:
+        raise HTTPException(status_code=404, detail="Store not found")
 
 
 # ============================================================================
@@ -999,24 +1033,17 @@ async def get_store(store_id: str, current_user: dict = Depends(get_current_user
     """Get store by ID"""
     # Store-scope: a non-HQ user may only read a store they're assigned to.
     validate_store_access(store_id, current_user)
-    repo = get_store_repository()
-
-    if repo is not None:
-        store = repo.find_by_id(store_id)
-        if store is not None:
-            # RESOLVED EMI RATE, on the one store read every POS role already
-            # has (this route is AUTHENTICATED + store-scoped). The policies
-            # endpoint is deliberately NOT open to SALES_CASHIER/SALES_STAFF,
-            # and widening it would hand cashiers every policy value in the
-            # system just to fetch one number. Delivering the single resolved
-            # figure here keeps least-privilege AND closes the quote-vs-charge
-            # gap: the same shared resolver computes what the order will
-            # actually charge (orders.py imports it too).
-            store["emi_annual_rate_percent"] = resolve_emi_annual_rate(store_id)
-            return store
-        raise HTTPException(status_code=404, detail="Store not found")
-
-    return {"store_id": store_id}
+    store = _read_store(get_store_repository(), store_id)
+    # RESOLVED EMI RATE, on the one store read every POS role already
+    # has (this route is AUTHENTICATED + store-scoped). The policies
+    # endpoint is deliberately NOT open to SALES_CASHIER/SALES_STAFF,
+    # and widening it would hand cashiers every policy value in the
+    # system just to fetch one number. Delivering the single resolved
+    # figure here keeps least-privilege AND closes the quote-vs-charge
+    # gap: the same shared resolver computes what the order will
+    # actually charge (orders.py imports it too).
+    store["emi_annual_rate_percent"] = resolve_emi_annual_rate(store_id)
+    return store
 
 
 @router.get("/{store_id}/stats")
@@ -1140,75 +1167,66 @@ async def update_store(
             detail="Store configuration is restricted to HQ (Admin/Superadmin)",
         )
     repo = get_store_repository()
-
-    if repo is not None:
-        existing = repo.find_by_id(store_id)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Store not found")
-
-        update_data = store.model_dump(exclude_unset=True)
-        db = _get_db()
-        release_old = _validate_store_payload(
-            update_data, db=db, store_id=store_id, existing=existing
+    existing = _read_store(repo, store_id)
+    update_data = store.model_dump(exclude_unset=True)
+    db = _get_db()
+    release_old = _validate_store_payload(
+        update_data, db=db, store_id=store_id, existing=existing
+    )
+    if release_old:
+        # The shop is moving off a Shopify location. THE writer zeroes the
+        # units that location advertises (once the gid is gone from the
+        # store list nothing ever writes it again) and re-arms the
+        # per-store baseline so the NEW location is written on the next
+        # pass. The save only happens if that succeeded, so a failure
+        # leaves the mapping as it was instead of stranding numbers on an
+        # orphaned location -- or saving a gid the diff will never send.
+        await _release_location_or_refuse(db, store_id, release_old)
+    if update_data.get("shopify_location_id"):
+        update_data["shopify_location_name"] = (
+            await _shopify_location_name(db, update_data["shopify_location_id"])
+            or update_data.get("shopify_location_name")
         )
-        if release_old:
-            # The shop is moving off a Shopify location. THE writer zeroes the
-            # units that location advertises (once the gid is gone from the
-            # store list nothing ever writes it again) and re-arms the
-            # per-store baseline so the NEW location is written on the next
-            # pass. The save only happens if that succeeded, so a failure
-            # leaves the mapping as it was instead of stranding numbers on an
-            # orphaned location -- or saving a gid the diff will never send.
-            await _release_location_or_refuse(db, store_id, release_old)
-        if update_data.get("shopify_location_id"):
-            update_data["shopify_location_name"] = (
-                await _shopify_location_name(db, update_data["shopify_location_id"])
-                or update_data.get("shopify_location_name")
+
+    # Integrity: block deactivation while the store still holds stock, has
+    # open orders, or has staff assigned to it.
+    if update_data.get("is_active") is False:
+        dep = _store_active_dependents(db, store_id)
+        if dep:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Cannot deactivate store: it still has {dep}. "
+                    "Clear/transfer those first."
+                ),
             )
+        # Going inactive drops the shop out of physical_stores, so its
+        # Shopify location leaves the store map and nothing writes it
+        # again. Release it first -- the gid the doc will carry AFTER this
+        # write, so a remap+deactivate in one PUT releases both.
+        await _release_location_or_refuse(
+            db,
+            store_id,
+            update_data.get("shopify_location_id")
+            if "shopify_location_id" in update_data
+            else existing.get("shopify_location_id"),
+        )
 
-        # Integrity: block deactivation while the store still holds stock, has
-        # open orders, or has staff assigned to it.
-        if update_data.get("is_active") is False:
-            dep = _store_active_dependents(db, store_id)
-            if dep:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Cannot deactivate store: it still has {dep}. "
-                        "Clear/transfer those first."
-                    ),
-                )
-            # Going inactive drops the shop out of physical_stores, so its
-            # Shopify location leaves the store map and nothing writes it
-            # again. Release it first -- the gid the doc will carry AFTER this
-            # write, so a remap+deactivate in one PUT releases both.
-            await _release_location_or_refuse(
-                db,
-                store_id,
-                update_data.get("shopify_location_id")
-                if "shopify_location_id" in update_data
-                else existing.get("shopify_location_id"),
-            )
+    # Re-derive the store GSTIN whenever its entity or state changes, so the
+    # store always bills under the correct registration.
+    if any(k in update_data for k in ("entity_id", "state", "state_code")):
+        entity_id = update_data.get("entity_id") or existing.get("entity_id")
+        state_code = _state_code_for(
+            update_data.get("state_code") or existing.get("state_code"),
+            update_data.get("state") or existing.get("state"),
+        )
+        update_data["state_code"] = state_code
+        update_data["gstin"] = _derive_store_gstin(db, entity_id, state_code)
 
-        # Re-derive the store GSTIN whenever its entity or state changes, so the
-        # store always bills under the correct registration.
-        if any(k in update_data for k in ("entity_id", "state", "state_code")):
-            entity_id = update_data.get("entity_id") or existing.get("entity_id")
-            state_code = _state_code_for(
-                update_data.get("state_code") or existing.get("state_code"),
-                update_data.get("state") or existing.get("state"),
-            )
-            update_data["state_code"] = state_code
-            update_data["gstin"] = _derive_store_gstin(db, entity_id, state_code)
+    update_data["updated_by"] = current_user.get("user_id")
 
-        update_data["updated_by"] = current_user.get("user_id")
-
-        if repo.update(store_id, update_data):
-            return {"store_id": store_id, "message": "Store updated"}
-
-        raise HTTPException(status_code=500, detail="Failed to update store")
-
-    return {"message": "Store updated"}
+    _write_store(repo, store_id, update_data)
+    return {"store_id": store_id, "message": "Store updated"}
 
 
 @router.delete("/{store_id}")
@@ -1220,11 +1238,7 @@ async def delete_store(store_id: str, current_user: dict = Depends(get_current_u
     if not any(r in {"SUPERADMIN", "ADMIN"} for r in roles):
         raise HTTPException(status_code=403, detail="SUPERADMIN/ADMIN required")
     repo = get_store_repository()
-    if repo is None:
-        return {"store_id": store_id, "message": "Store deactivated"}
-    existing = repo.find_by_id(store_id)
-    if existing is None:
-        raise HTTPException(status_code=404, detail="Store not found")
+    existing = _read_store(repo, store_id)
     db = _get_db()
     dep = _store_active_dependents(db, store_id)
     if dep:
@@ -1239,7 +1253,8 @@ async def delete_store(store_id: str, current_user: dict = Depends(get_current_u
     # physical_stores, so whatever its location is advertising must come down
     # first or it stays on sale for ever.
     await _release_location_or_refuse(db, store_id, existing.get("shopify_location_id"))
-    repo.update(
+    _write_store(
+        repo,
         store_id,
         {
             "is_active": False,
@@ -1262,18 +1277,10 @@ async def enable_category(
             detail="Store configuration is restricted to HQ (Admin/Superadmin)",
         )
     repo = get_store_repository()
-
-    if repo is not None:
-        existing = repo.find_by_id(store_id)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Store not found")
-
-        if repo.enable_category(store_id, category):
-            return {"message": f"Category {category} enabled"}
-
-        raise HTTPException(status_code=500, detail="Failed to enable category")
-
-    return {"message": f"Category {category} enabled"}
+    _read_store(repo, store_id)
+    if repo.enable_category(store_id, category):
+        return {"message": f"Category {category} enabled"}
+    raise HTTPException(status_code=503, detail="Category change not saved")
 
 
 @router.delete("/{store_id}/categories/{category}")
@@ -1288,15 +1295,7 @@ async def disable_category(
             detail="Store configuration is restricted to HQ (Admin/Superadmin)",
         )
     repo = get_store_repository()
-
-    if repo is not None:
-        existing = repo.find_by_id(store_id)
-        if existing is None:
-            raise HTTPException(status_code=404, detail="Store not found")
-
-        if repo.disable_category(store_id, category):
-            return {"message": f"Category {category} disabled"}
-
-        raise HTTPException(status_code=500, detail="Failed to disable category")
-
-    return {"message": f"Category {category} disabled"}
+    _read_store(repo, store_id)
+    if repo.disable_category(store_id, category):
+        return {"message": f"Category {category} disabled"}
+    raise HTTPException(status_code=503, detail="Category change not saved")
