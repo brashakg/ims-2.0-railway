@@ -451,7 +451,7 @@ def test_d48_self_check_in_never_attributes_a_no_shop_day(real):
     c, coll, audit = real
     today = now_ist().date().isoformat()
     _noshop(coll, "F1", "u-s", today, check_in=today + "T08:30:00+05:30")
-    _noshop(coll, "F2", "u-c", today, status="ABSENT")
+    _noshop(coll, "F2", "u-c", today)  # pre-marked PRESENT, no times (an ABSENT day is refused: review r4)
     r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_headers(["SALES_STAFF"], user_id="u-s", store_id="S1"))
     assert r.status_code == 200 and r.json()["already_checked_in"] is True
     row = coll.find_one({"_id": "F1"})
@@ -846,3 +846,111 @@ def test_r3c_mark_that_loses_the_first_write_race_is_refused_not_overwritten(rea
     assert row["status"] == "ABSENT" and row["check_in"] == DAY + "T04:30:00+00:00"
     edits = [(a["before_state"]["status"], a["after_state"]["status"]) for a in audit.rows if a["action"] == "ATTENDANCE_EDIT"]
     assert edits == [("PRESENT", "ABSENT")]
+
+
+# ------------------------------------------------- reviewer round 4 must-fix
+# Ordinary staff could undo a manager's audited ABSENT / LWP / LEAVE by
+# pressing check-in again: the repeat tap rewrote status to PRESENT with no
+# ATTENDANCE_EDIT row (marked_by still named the manager). Discriminating
+# power: on head 1dec5634 the repeat tap answers 200 and the stored row is
+# PRESENT; the race case stores PRESENT over the manager's HALF_DAY.
+
+
+def _today():
+    return hr.now_ist_naive().date().isoformat()
+
+
+def _staff():
+    return _headers(["SALES_STAFF"], user_id="emp-a", store_id="S1")
+
+
+def _mgr_mark(c, status):
+    return c.post("/api/v1/hr/attendance/mark", headers=_admin(), json={"employee_id": "emp-a", "store_id": "S1", "date": _today(), "status": status})
+
+
+@pytest.mark.parametrize("status", ["ABSENT", "LWP", "LEAVE"])
+def test_repeat_check_in_never_undoes_a_managers_correction(real, status):
+    c, coll, audit = real
+    assert c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff()).status_code == 200
+    assert _mgr_mark(c, status).status_code == 200
+    row_before = coll.find_one({"employee_id": "emp-a"})
+    audits_before = list(audit.rows)
+    r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff())
+    assert r.status_code == 200 and r.json()["already_checked_in"] is True
+    row = coll.find_one({"employee_id": "emp-a"})
+    assert row["status"] == status and row == row_before  # the tap writes nothing
+    assert audit.rows == audits_before
+
+
+@pytest.mark.parametrize("status", ["ABSENT", "LWP", "LEAVE"])
+def test_first_check_in_over_a_managers_mark_is_refused(real, status):
+    """No check-in yet but the manager already recorded the day: the staff tap
+    may not silently turn it PRESENT (no audit row); the manager corrects it."""
+    c, coll, audit = real
+    assert _mgr_mark(c, status).status_code == 200
+    row_before = coll.find_one({"employee_id": "emp-a"})
+    r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff())
+    assert r.status_code == 409, r.text
+    assert coll.find_one({"employee_id": "emp-a"}) == row_before
+
+
+def test_check_in_racing_a_manager_correction_never_overwrites_it(real, monkeypatch):
+    """A manager PRESENT row with no times; the staff check-in reads it, the
+    manager's HALF_DAY lands, then the check-in write: it is a 409, the
+    manager's HALF_DAY stands."""
+    c, coll, audit = real
+    assert _mgr_mark(c, "PRESENT").status_code == 200
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    find = hr._find_day_row
+
+    def manager_lands_after_read(repo, emp, store, day):
+        row = find(repo, emp, store, day)
+        coll.update_one({"_id": rid}, {"$set": {"status": "HALF_DAY"}})
+        return row
+
+    monkeypatch.setattr(hr, "_find_day_row", manager_lands_after_read)
+    r = c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff())
+    assert r.status_code == 409, r.text
+    row = coll.find_one({"_id": rid})
+    assert row["status"] == "HALF_DAY" and not row.get("check_in")
+
+
+def test_check_out_racing_a_manager_correction_never_overwrites_it(real, monkeypatch):
+    c, coll, audit = real
+    assert c.post("/api/v1/hr/attendance/check-in", params=GEO, headers=_staff()).status_code == 200
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    find = hr._find_day_row
+
+    def manager_lands_after_read(repo, emp, store, day):
+        row = find(repo, emp, store, day)
+        coll.update_one({"_id": rid}, {"$set": {"status": "ABSENT"}})
+        return row
+
+    monkeypatch.setattr(hr, "_find_day_row", manager_lands_after_read)
+    r = c.post("/api/v1/hr/attendance/check-out", params=GEO, headers=_staff())
+    assert r.status_code == 409, r.text
+    row = coll.find_one({"_id": rid})
+    assert row["status"] == "ABSENT" and not row.get("check_out")
+
+
+def test_put_over_a_concurrent_change_to_another_field_is_refused(real, monkeypatch):
+    """Reviewer minor: manager 1 PUTs status while manager 2's check_in change
+    lands after manager 1's read; the audit snapshot would show the old
+    check_in. The correction is a 409 instead, and the reloaded save is
+    audited against the true stored row."""
+    c, coll, audit = real
+    _seed(c)
+    rid = coll.find_one({"employee_id": "emp-a"})["attendance_id"]
+    settle = hr._settle_or_503
+
+    def other_manager_changes_check_in(repo, row):
+        settle(repo, row)
+        coll.update_one({"_id": rid}, {"$set": {"check_in": DAY + "T11:00:00+05:30"}})
+
+    monkeypatch.setattr(hr, "_settle_or_503", other_manager_changes_check_in)
+    r = c.put(f"/api/v1/hr/attendance/{rid}", headers=_admin(), json={"status": "HALF_DAY"})
+    assert r.status_code == 409, r.text
+    assert coll.find_one({"_id": rid})["status"] == "PRESENT"
+    monkeypatch.setattr(hr, "_settle_or_503", settle)
+    r = c.put(f"/api/v1/hr/attendance/{rid}", headers=_admin(), json={"status": "HALF_DAY"})
+    assert r.status_code == 200 and r.json()["record"]["checkIn"] == DAY + "T11:00:00+05:30"

@@ -1141,17 +1141,38 @@ async def check_in(
     today_iso = now.date().isoformat()
     existing = _find_day_row(attendance_repo, employee_id, active_store, today_iso)
     already_checked_in = bool(existing and existing.get("check_in"))
+    if already_checked_in:
+        # A repeat tap writes NOTHING: the first stamp of the day is the
+        # system of record, and a manager's audited correction since then
+        # (ABSENT / LWP / LEAVE / HALF_DAY) must stand -- the tap used to
+        # rewrite it to PRESENT with no ATTENDANCE_EDIT row (#1433 review r4).
+        return {
+            "message": "Already checked in today",
+            "checkInTime": existing.get("check_in"),
+            "already_checked_in": True,
+            "is_late": bool(existing.get("is_late")),
+            "late_minutes": existing.get("late_minutes") or 0,
+            "geo": {
+                "verified": geo["reason"] in ("WITHIN_RADIUS", "EXEMPT_ROLE"),
+                "reason": geo["reason"],
+            },
+        }
     if existing is not None:
-        # Preserve an EARLIER check-in time + its late-mark: the first stamp
-        # of the day is the system of record. A repeat tap just keeps the row
-        # PRESENT and never duplicates.
-        base_status = (
-            existing.get("status")
-            if existing.get("status") in ("PRESENT", "HALF_DAY")
-            else "PRESENT"
-        )
+        # A day a manager already recorded with no check-in (e.g. pre-marked
+        # PRESENT): stamp the arrival. A day recorded as ABSENT / LWP / LEAVE /
+        # HOLIDAY / WEEK_OFF is a manager's call -- a self check-in never
+        # overrides it unaudited; the manager corrects it (audited).
+        base_status = existing.get("status") or "PRESENT"
+        if base_status not in ("PRESENT", "HALF_DAY"):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Today is already recorded as {base_status}. "
+                    "Ask your manager to correct it before checking in."
+                ),
+            )
         # Only ever DOWNGRADE a PRESENT day to HALF_DAY (the late-arrival
-        # trigger); never touch a manual HALF_DAY / other status.
+        # trigger); never touch a manual HALF_DAY.
         if base_status == "PRESENT" and checkin_half_day:
             base_status = "HALF_DAY"
         update_data = {
@@ -1162,17 +1183,19 @@ async def check_in(
             "status": base_status,
             "shift_id": (shift or {}).get("shift_id") or existing.get("shift_id"),
             "geo_verified": geo["reason"] in ("WITHIN_RADIUS", "EXEMPT_ROLE"),
+            "check_in": ist_event_iso(now),
+            "is_late": late["is_late"],
+            "late_minutes": late["late_minutes"],
+            "marked_by": employee_id,
+            "marked_at": ist_event_iso(now),
         }
-        if not already_checked_in:
-            update_data["check_in"] = ist_event_iso(now)
-            update_data["is_late"] = late["is_late"]
-            update_data["late_minutes"] = late["late_minutes"]
-            update_data["marked_by"] = employee_id
-            update_data["marked_at"] = ist_event_iso(now)
+        # Compare-and-set on what was read: a manager correction (or another
+        # check-in) landing after our read makes this a 409, never overwritten.
         _update_day_row(
             attendance_repo,
             existing.get("attendance_id") or existing.get("_id"),
             update_data,
+            expected=_as_read(existing, ("status", "check_in", "check_out", "store_id")),
         )
     else:
         data = {
@@ -1265,8 +1288,10 @@ async def check_out(
         )
         if hd["is_half_day"]:
             update["status"] = "HALF_DAY"
+    # Compare-and-set: a manager correction landing after our read is a 409.
     _update_day_row(
-        attendance_repo, existing.get("attendance_id") or existing.get("_id"), update
+        attendance_repo, existing.get("attendance_id") or existing.get("_id"), update,
+        expected=_as_read(existing, ("status", "check_in", "check_out", "store_id")),
     )
     return {
         "attendance_id": existing.get("attendance_id") or existing.get("_id"),
@@ -1702,7 +1727,11 @@ async def edit_attendance(
         # Compare-and-set on the marker and the values read (see POST /attendance/mark).
         _update_day_row(
             attendance_repo, row_id, updates,
-            expected=_as_read(before, [k for k in updates if k not in ("edited_by", "edited_at", "audit_pending")]),
+            # Every correctable field, not only those sent, so the audit
+            # snapshot and the response never show a value changed meanwhile.
+            expected=_as_read(before, {"store_id", "date", "status", "check_in", "check_out"}.union(
+                k for k in updates if k not in ("edited_by", "edited_at", "audit_pending")
+            )),
         )
     after = {**before, **updates}
     if changed:
