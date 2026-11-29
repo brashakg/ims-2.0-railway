@@ -67,6 +67,9 @@ export function PayrollRunPage() {
   const [busy, setBusy] = useState(false);
   const [payslip, setPayslip] = useState<PayrollRow | null>(null);
   const [summary, setSummary] = useState<StatutorySummary | null>(null);
+  // D96: a failed statutory-summary read is said in place of the summary,
+  // never a hidden section that reads as "nothing to declare".
+  const [summaryFailed, setSummaryFailed] = useState(false);
   // A failed load says so: an empty list here reads as "no salary setups" /
   // "payroll not run yet", which is a different fact.
   const [configsFailed, setConfigsFailed] = useState(false);
@@ -90,6 +93,22 @@ export function PayrollRunPage() {
     }
   }, [entityId]);
 
+  const loadSummary = useCallback(async () => {
+    try {
+      const s = await payrollApi.getSummary({ month, year, ...scope() });
+      setSummary(s.summary);
+      setSummaryFailed(false);
+    } catch (e) {
+      setSummary(null);
+      setSummaryFailed(!isForbiddenError(e));
+      if (isForbiddenError(e)) {
+        setNoAccess((prev) =>
+          prev || forbiddenDetail(e, 'Payroll totals are restricted to administrators.'),
+        );
+      }
+    }
+  }, [month, year, scope]);
+
   const loadRows = useCallback(async () => {
     try {
       const r = await payrollApi.listRunRows({ month, year, ...scope() });
@@ -105,18 +124,8 @@ export function PayrollRunPage() {
         setNoAccess(forbiddenDetail(e, 'The payroll register is restricted to administrators.'));
       }
     }
-    try {
-      const s = await payrollApi.getSummary({ month, year, ...scope() });
-      setSummary(s.summary);
-    } catch (e) {
-      setSummary(null);
-      if (isForbiddenError(e)) {
-        setNoAccess((prev) =>
-          prev || forbiddenDetail(e, 'Payroll totals are restricted to administrators.'),
-        );
-      }
-    }
-  }, [month, year, scope]);
+    await loadSummary();
+  }, [month, year, scope, loadSummary]);
 
   useEffect(() => {
     entitiesApi.list().then((r) => setEntities(r.entities || [])).catch(() => setEntities([]));
@@ -138,6 +147,8 @@ export function PayrollRunPage() {
   const exportHint = nothingToExport ? 'Approve the payroll run first - a draft is not exported' : undefined;
 
   const doRun = async (dryRun: boolean) => {
+    // D96: without the salary setup the run cannot be checked; never run blind.
+    if (configsFailed) return;
     // A recovery takes money back; a negative one would RAISE net pay. The
     // server refuses it too -- this just says so before the round trip.
     const negative = Object.entries(advances).find(([, amount]) => !(amount >= 0));
@@ -302,11 +313,12 @@ export function PayrollRunPage() {
       {/* Inputs */}
       <div className="card overflow-x-auto">
         <div className="px-4 py-2 text-sm font-medium text-gray-700 border-b border-gray-100">
-          1. Inputs — {configs.length} employee{configs.length === 1 ? '' : 's'}
+          1. Inputs{configsFailed ? '' : ` — ${configs.length} employee${configs.length === 1 ? '' : 's'}`}
         </div>
         {configsFailed ? (
           <div role="alert" className="p-6 text-center text-red-700 text-sm">
-            The salary setups could not be loaded. Reload the page to try again.
+            Salary setup could not be loaded, so Run and Preview are unavailable.{' '}
+            <button type="button" className="underline" onClick={() => loadConfigs()}>Retry</button>
           </div>
         ) : configs.length === 0 ? (
           <div className="p-6 text-center text-gray-500 text-sm">
@@ -356,7 +368,7 @@ export function PayrollRunPage() {
             and download the PF and Tally files. This is a permission limit, not a fault.
           </div>
         )}
-        {canRun && configs.length > 0 && (
+        {canRun && !configsFailed && configs.length > 0 && (
           <div className="flex justify-end gap-2 p-3 border-t border-gray-100">
             <button className="btn-secondary" onClick={() => doRun(true)} disabled={busy}>Preview</button>
             <button className="btn-primary" onClick={() => doRun(false)} disabled={busy || anyLocked}>
@@ -367,7 +379,12 @@ export function PayrollRunPage() {
       </div>
 
       {/* Statutory summary */}
-      {summary && summary.count ? (
+      {summaryFailed ? (
+        <div role="alert" className="card p-4 text-sm text-red-700">
+          Statutory summary could not be loaded.{' '}
+          <button type="button" className="underline" onClick={() => loadSummary()}>Retry</button>
+        </div>
+      ) : summary && summary.count ? (
         <div className="card p-4">
           <div className="text-sm font-medium text-gray-700 mb-2">Statutory summary — {MONTHS[month - 1]} {year}</div>
           <div className="flex flex-wrap gap-6">
