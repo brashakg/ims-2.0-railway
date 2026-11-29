@@ -11,18 +11,11 @@ Distinct from marketing /notifications/* (customer-facing notification_logs).
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Optional
 from datetime import datetime
+from api.utils.event_time import utc_now_naive, parse_event_utc_naive
 
 from .auth import get_current_user
 from ..dependencies import get_db
-from ..utils.event_time import parse_event_utc_naive, utc_now
 
-
-def _utc_now() -> datetime:
-    """One clock for this collection (audit R06): stored instants are NAIVE
-    UTC -- what Mongo hands back and what the screens read a zone-less value
-    as. The host's local clock (IST on a shop PC) made a 1-hour snooze look
-    like the past and could not be compared with stored values."""
-    return utc_now().replace(tzinfo=None)
 
 router = APIRouter()
 
@@ -76,7 +69,7 @@ async def list_notifications(
         # Audit R40: an unreadable list is not an empty one.
         raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
 
-    now = _utc_now()
+    now = utc_now_naive()
     base = {"user_id": uid}
     query = dict(base)
     if unread_only:
@@ -110,7 +103,7 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
             {
                 "user_id": uid,
                 "status": {"$in": _UNREAD_STATUSES},
-                **_not_snoozed(_utc_now()),
+                **_not_snoozed(utc_now_naive()),
             }
         )
     except Exception:
@@ -130,7 +123,7 @@ async def mark_read(
         raise HTTPException(status_code=503, detail="DB unavailable")
     res = col.update_one(
         {"notification_id": notification_id, "user_id": uid},
-        {"$set": {"status": "READ", "read_at": _utc_now()}},
+        {"$set": {"status": "READ", "read_at": utc_now_naive()}},
     )
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Notification not found")
@@ -146,7 +139,7 @@ async def mark_all_read(current_user: dict = Depends(get_current_user)):
         return {"updated": 0}
     res = col.update_many(
         {"user_id": uid, "status": {"$in": _UNREAD_STATUSES}},
-        {"$set": {"status": "READ", "read_at": _utc_now()}},
+        {"$set": {"status": "READ", "read_at": utc_now_naive()}},
     )
     return {"updated": res.modified_count}
 
@@ -163,13 +156,19 @@ async def snooze_notification(
     if col is None or not uid:
         raise HTTPException(status_code=503, detail="DB unavailable")
 
-    # Audit R06: an offset (the screens send ...Z) is converted to UTC, not
-    # dropped; a zone-less value is read as UTC, the frame stored here.
+    # Parse the requested time (accept trailing 'Z').
+    try:
+        datetime.fromisoformat(until.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid 'until' datetime")
+    # RUN-02: the instant, in the stored naive-UTC frame. Stripping the offset
+    # kept the UTC digits and compared them with the host's local clock: on an
+    # IST host a 1-hour snooze was refused as "in the past".
     until_dt = parse_event_utc_naive(until)
     if until_dt is None:
         raise HTTPException(status_code=400, detail="Invalid 'until' datetime")
 
-    if until_dt <= _utc_now():
+    if until_dt <= utc_now_naive():
         raise HTTPException(status_code=400, detail="Snooze time must be in the future")
 
     doc = col.find_one({"notification_id": notification_id, "user_id": uid})
@@ -186,7 +185,7 @@ async def snooze_notification(
     col.update_one(
         {"notification_id": notification_id, "user_id": uid},
         {
-            "$set": {"snoozed_until": until_dt, "snoozed_at": _utc_now()},
+            "$set": {"snoozed_until": until_dt, "snoozed_at": utc_now_naive()},
             "$inc": {"snooze_count": 1},
         },
     )

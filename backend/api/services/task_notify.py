@@ -18,7 +18,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
+from api.utils.event_time import utc_now_naive
 from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -104,8 +105,7 @@ def build_escalation_notification(
         "channels": ["IN_APP"],
         "priority": notification_priority(priority),
         "status": "SENT",
-        # Naive UTC, the frame every notification reader uses (audit R06).
-        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        "created_at": utc_now_naive(),
     }
 
 
