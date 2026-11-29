@@ -438,12 +438,21 @@ def _raise_total_mismatch_task(db, order: Dict[str, Any]) -> None:
     order_ref = order.get("order_number") or order.get("shopify_order_id")
     try:
         from ..dependencies import get_task_repository
-        from .task_triggers import _person_holding, active_tasks, create_system_task
+        from .task_triggers import _person_holding, create_system_task, task_on_worklist
 
         repo = get_task_repository()
         ref = f"online_total_mismatch:{order_id}"
+        # ONE id per mismatch EPISODE (this order, this pair of totals), the
+        # insert-once rule (D128(1)): two sweeps at once raise it once, the
+        # database refusing the copy. A later, DIFFERENT pair is a new episode
+        # with its own id, so it is never swallowed by a closed old task.
+        task_id = (
+            f"TSK-TMM-{order_id}-{_paise(check.get('shopify_total'))}"
+            f"-{_paise(check.get('ims_total'))}"
+        )
         created = create_system_task(
             repo,
+            task_id=task_id,
             title=f"Online order {order_ref}: IMS total differs from what Shopify charged",
             description=(
                 f"Shopify charged Rs {check['shopify_total']:.2f}; the IMS invoice is "
@@ -460,7 +469,9 @@ def _raise_total_mismatch_task(db, order: Dict[str, Any]) -> None:
             assigned_to=_person_holding("ADMIN", None, any_store=True),
             extra={"link": "/online-store/orders", "payload": {"order_id": order_id}},
         )
-        if created or active_tasks(repo, ref):
+        # Refused as a duplicate = the task exists: stamp it all the same so
+        # the sweep stops feeding (never an endless retry).
+        if task_on_worklist(repo, created, ref, task_id):
             db.get_collection("orders").update_one(
                 {"order_id": order_id}, {"$set": {"shopify_totals_check.task_raised": True}}
             )

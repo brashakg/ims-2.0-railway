@@ -830,14 +830,28 @@ class _FakeStockRepoPerStore:
         return None
 
 
+class DuplicateKeyError(Exception):
+    """Matched by class name, as BaseRepository.create does."""
+
+
 class _FakeTaskRepo:
+    """No active task is ever reported (as after an admin closed it); a fixed
+    task_id is the _id, so a second insert of it is refused, as in Mongo."""
+
     def __init__(self):
         self.created = []
 
     def find_many(self, q):
         return []
 
-    def create(self, task):
+    def find_by_id(self, task_id):
+        return next((t for t in self.created if t["task_id"] == task_id), None)
+
+    def create(self, task, raise_on_duplicate=False):
+        if self.find_by_id(task["task_id"]) is not None:
+            if raise_on_duplicate:
+                raise DuplicateKeyError("E11000 duplicate key")
+            return None
         self.created.append(task)
         return task
 
@@ -1469,6 +1483,34 @@ def test_mismatch_task_raised_again_when_the_first_attempt_was_lost(wired, monke
     assert len(task_repo.created) == 1
 
 
+def test_two_sweeps_at_once_raise_one_mismatch_task_and_both_stamp(wired, monkeypatch):
+    """F-1444-A: two raisers that both read the order before either stamped
+    it (a SUPERADMIN run-now over the hourly tick, a deploy rollover) and both
+    passed the read-then-write dedupe. The fixed per-episode id makes the
+    database refuse the copy; the refused raiser still stamps task_raised
+    (the task exists), so the sweep stops feeding."""
+    import api.dependencies as deps
+
+    payload = _charged(7111, total="950.00")
+    real_raise = shopify_ingest._raise_total_mismatch_task
+    monkeypatch.setattr(shopify_ingest, "_raise_total_mismatch_task", lambda *a, **k: None)
+    _book(wired, payload)
+    monkeypatch.setattr(shopify_ingest, "_raise_total_mismatch_task", real_raise)
+    task_repo = _FakeTaskRepo()
+    monkeypatch.setattr(deps, "get_task_repository", lambda: task_repo)
+    doc = wired["orders"].find_one({"shopify_order_id": "7111"})
+    assert not doc["shopify_totals_check"].get("task_raised")
+
+    shopify_ingest._raise_total_mismatch_task(wired["db"], dict(doc))  # sweep 1
+    wired["orders"].update_one({"order_id": doc["order_id"]},
+                               {"$unset": {"shopify_totals_check.task_raised": ""}})
+    shopify_ingest._raise_total_mismatch_task(wired["db"], dict(doc))  # sweep 2, same read
+    assert [t["task_id"] for t in task_repo.created] == [
+        f"TSK-TMM-{doc['order_id']}-95000-99900"]
+    after = wired["orders"].find_one({"order_id": doc["order_id"]})
+    assert after["shopify_totals_check"]["task_raised"] is True
+
+
 # ---------------------------------------------------------------------------
 # A Shopify order edit before dispatch (orders/updated) re-reads the check
 # from current_total_price, which follows the edit, and the COD courier gate
@@ -1536,14 +1578,23 @@ def test_more_edits_keep_one_task_and_an_edit_back_clears_the_gate(wired, monkey
     _edit(wired, payload, "600.00", minute=1)
     order = _edit(wired, payload, "650.00", minute=2)
     assert order["shopify_totals_check"]["shopify_total"] == 650.0
-    # The existing dedupe: one task per order (the fake repo reports no
-    # active task, as after an admin closed it).
-    assert len(_mismatch_tasks(task_repo, order)) == 1
+    # F-1444-A: one task per mismatch EPISODE. The Rs 600 task was closed
+    # (the fake repo reports no active task), so the different Rs 650
+    # mismatch raises its own task under its own id: a lost alert is worse
+    # than a duplicate.
+    tasks = _mismatch_tasks(task_repo, order)
+    oid = order["order_id"]
+    assert [t["task_id"] for t in tasks] == [
+        f"TSK-TMM-{oid}-60000-109800", f"TSK-TMM-{oid}-65000-109800"]
+    assert order["shopify_totals_check"]["task_raised"] is True
+    # The same Rs 650 body delivered again is the same episode: no third.
+    _edit(wired, payload, "650.00", minute=3)
+    assert len(_mismatch_tasks(task_repo, order)) == 2
 
-    order = _edit(wired, payload, "1098.00", minute=3)
+    order = _edit(wired, payload, "1098.00", minute=4)
     assert order["shopify_totals_check"]["status"] == "MATCH"
     assert cod_collectable(order) == 1098.0
-    assert len(_mismatch_tasks(task_repo, order)) == 1
+    assert len(_mismatch_tasks(task_repo, order)) == 2
 
 
 @pytest.mark.parametrize("status,over", [

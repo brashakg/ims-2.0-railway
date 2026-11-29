@@ -759,8 +759,10 @@ def _edit_recheck(
     (delivery_gate.cod_collectable). A refund on an unpaid COD order moves no
     money, the buyer simply owes less, so it stays a MISMATCH and the courier
     never collects the old, higher IMS balance. Once the goods are out
-    (returns) there is no re-check. One task per order, as at booking:
-    task_raised carries over."""
+    (returns) there is no re-check. One task per mismatch episode (the same
+    pair of totals): task_raised carries over only while the pair is
+    unchanged; a different pair is a new episode and raises its own task
+    (a lost alert is worse than a duplicate)."""
     from .online_order_status import BOOKED_STATUSES, GOODS_OUT
     from .shopify_ingest import _totals_check
 
@@ -771,7 +773,12 @@ def _edit_recheck(
     if check["status"] == "UNCHECKED":
         return None
     old = existing.get("shopify_totals_check")
-    if isinstance(old, dict) and old.get("task_raised"):
+    if (
+        isinstance(old, dict)
+        and old.get("task_raised")
+        and old.get("shopify_total") == check.get("shopify_total")
+        and old.get("ims_total") == check.get("ims_total")
+    ):
         check["task_raised"] = True
     return check
 
