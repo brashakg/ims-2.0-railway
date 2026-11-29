@@ -189,6 +189,22 @@ def test_redeem_row_written_later_is_not_counted_twice(client, auth_headers, env
     assert env.balance("c3") == 100
 
 
+def test_unrowed_redeem_debit_without_a_time_makes_the_lots_wait(client, auth_headers, env):
+    """A redeem debit whose marker carries no readable time cannot be placed
+    in FIFO order; the run never guesses: the customer's lots wait."""
+    _two_lots(env, "c7")
+    _bill_redeem_without_row(env, "c7", "ORD-7", 50)
+    marks = env.accounts.find_one({"customer_id": "c7"})["money_ledger"]
+    for m in marks:
+        m.pop("created_at", None)
+    env.accounts.update_one({"customer_id": "c7"}, {"$set": {"money_ledger": marks}})
+
+    res = client.post(URL, headers=auth_headers)
+    assert res.status_code == 503, res.text
+    assert res.json()["detail"]["incomplete_lots"] == ["A-c7"]
+    assert env.balance("c7") == 150 and env.expire_rows("c7") == []
+
+
 def test_balance_above_the_ledger_makes_the_lot_wait(client, auth_headers, env):
     """A credit with no ledger row: balance 250, ledger 200. The run cannot
     tell which lot the extra points belong to, so the lot waits (503 naming
