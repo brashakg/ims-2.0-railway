@@ -132,3 +132,57 @@ def test_overlapping_identical_requests_keep_the_audit_chain_intact(monkeypatch)
         assert verdict["entries_checked"] == audit_coll.count_documents({}), verdict
     finally:
         raw.client.drop_database(name)
+
+
+class _LoseFirstReply:
+    """audit_logs whose first CRM insert LANDS but whose reply is lost."""
+
+    def __init__(self, coll, cid):
+        self._c, self._cid, self.lost = coll, cid, 0
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+    def insert_one(self, doc, *a, **k):
+        out = self._c.insert_one(doc, *a, **k)
+        if doc.get("entity_id") == self._cid and not self.lost:
+            from pymongo.errors import AutoReconnect
+
+            self.lost += 1
+            raise AutoReconnect("reply lost after the write landed")
+        return out
+
+
+def test_audit_write_landed_but_reply_lost_answers_saved_once_chain_intact(monkeypatch):
+    raw = _native_db()
+    if raw is None:
+        pytest.skip("no native Mongo reachable")
+    name = f"{raw.name}_lostack_{uuid.uuid4().hex[:6]}"
+    fresh = raw.client[name]
+    assert fresh.name == name and name.startswith(("ims_claude_", "ims_test_"))
+    try:
+        from database.repositories.audit_chain import verify_chain
+        from database.repositories.audit_repository import AuditRepository
+
+        db = _NativeDB(fresh)
+        _c1, c2 = _seed(db)
+        client = _client(monkeypatch, db)
+        audit_coll = fresh.get_collection("audit_logs")
+        repo = AuditRepository(audit_coll)
+        repo.create({"action": "seed", "entity_type": "test", "entity_id": "SEED"})
+        lossy = _LoseFirstReply(audit_coll, c2)
+        repo.collection = lossy
+        monkeypatch.setattr(crm_mod, "get_audit_repository", lambda: repo)
+        url, body = _react(c2)
+        first = client.post(url, headers=_hdr(), json=body)
+        assert lossy.lost == 1
+        assert first.status_code == 200, first.text  # the row is there: read back, saved
+        again = client.post(url, headers=_hdr(), json=body)
+        assert again.status_code == 200 and again.json() == first.json()
+        assert len(list(audit_coll.find({"entity_id": c2}))) == 1
+        repo.collection = audit_coll
+        repo.create({"action": "next ordinary", "entity_type": "test", "entity_id": "NEXT"})
+        verdict = verify_chain(audit_coll)
+        assert verdict["intact"] is True, verdict
+    finally:
+        raw.client.drop_database(name)
