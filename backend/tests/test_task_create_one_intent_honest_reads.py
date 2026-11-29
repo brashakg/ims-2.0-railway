@@ -314,3 +314,49 @@ def test_checklist_template_list_outage_is_503_not_no_checklist(world, monkeypat
                         (lambda: Flaky(db.sop_templates, "find")) if broken == "read" else (lambda: None))
     down = client.get("/tasks/sop-templates?store_id=S1")
     assert down.status_code == 503, down.text
+
+
+# ------------------------------------------------------- round 3 (R3-A/B) --
+
+def test_a_later_edit_never_becomes_the_original_create_intent(world):
+    """R3-B: once the task was edited, a create retry carrying the EDITED
+    content is still a changed intent (409), not a replay -- the stored
+    original fingerprint is the only one a retry is compared with."""
+    client, db, _ = world
+    first = client.post("/tasks", json=_body("k-r3b", "Original title"))
+    assert first.status_code == 201, first.text
+    tid = first.json()["task_id"]
+    assert client.patch(f"/tasks/{tid}", json={"title": "Edited later"}).status_code == 200
+    edited = db.tasks.find_one({"task_id": tid})
+    changed = client.post("/tasks", json=_body("k-r3b", "Edited later"))
+    assert changed.status_code == 409, changed.text
+    assert tid in changed.json()["detail"]
+    again = client.post("/tasks", json=_body("k-r3b", "Original title"))
+    assert again.status_code == 201 and again.json()["replayed"] is True
+    assert len(_rows(db, "k-r3b")) == 1
+    assert db.tasks.find_one({"task_id": tid}) == edited
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("GET", "/tasks/{tid}", None),
+    ("PATCH", "/tasks/{tid}", {"notes": "must not be acknowledged"}),
+    ("POST", "/tasks/{tid}/start", None),
+    ("POST", "/tasks/{tid}/acknowledge", None),
+    ("PATCH", "/tasks/{tid}/complete", {"completion_notes": "all done here"}),
+    ("POST", "/tasks/{tid}/escalate", {"reason": "stuck"}),
+    ("POST", "/tasks/{tid}/reassign", {"assigned_to": "same-shop"}),
+    ("GET", "/tasks/checklists?type=opening&store_id=S1", None),
+    ("POST", "/tasks/auto-generate?store_id=S1", None),
+    ("POST", "/tasks/auto-escalate-overdue?store_id=S1", None),
+])
+def test_a_missing_task_repository_is_503_never_a_fabricated_success(world, monkeypatch, method, path, body):
+    """R3-A: with no task repository nothing was read or saved, so every door
+    says "unavailable" (503) -- never 200 "Task updated", a placeholder
+    detail, an empty checklist or "0 escalated"."""
+    client, db, _ = world
+    tid = client.post("/tasks", json=_body("k-r3a")).json()["task_id"]
+    before = db.tasks.find_one({"task_id": tid})
+    monkeypatch.setattr(tasks, "get_task_repository", lambda: None)
+    res = client.request(method, path.format(tid=tid), json=body)
+    assert res.status_code == 503, (res.status_code, res.text)
+    assert db.tasks.find_one({"task_id": tid}) == before

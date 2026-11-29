@@ -745,9 +745,12 @@ def _row_fingerprint(row: dict) -> str:
 
 def _replay_or_conflict(existing: dict, fingerprint) -> dict:
     task_id = existing.get("task_id")
-    # The stored fingerprint, or (a row from before fingerprints, or from an
-    # earlier encoding) the one its saved content gives.
-    if fingerprint in (existing.get("request_fingerprint"), _row_fingerprint(existing)):
+    # The ORIGINAL request's stored fingerprint is the only intent a retry is
+    # compared with: a later edit to the task never becomes an "original"
+    # (Codex #1431 R3-B). Only a row saved before fingerprints were stored
+    # falls back to the one its saved content gives.
+    original = existing.get("request_fingerprint") or _row_fingerprint(existing)
+    if fingerprint == original:
         return {"task_id": task_id, "message": "Task already created", "replayed": True}
     raise HTTPException(
         status_code=409,
@@ -945,7 +948,9 @@ async def get_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     return _canon_task_out(_visible_task(repo, task_id, current_user))
 
@@ -966,7 +971,9 @@ async def update_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "message": "Task updated"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     existing = _visible_task(repo, task_id, current_user)
     if "due_at" in update.model_fields_set:
@@ -1110,7 +1117,9 @@ async def complete_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "status": "COMPLETED"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     task = _visible_task(repo, task_id, current_user)
     _ensure_may_close(task, current_user)
@@ -1175,12 +1184,9 @@ async def get_daily_checklists(
     repo = get_task_repository()
 
     if repo is None:
-        return {
-            "type": checklist_type,
-            "items": [],
-            "completed_items": [],
-            "progress": 0,
-        }
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     active_store = store_in_view(store_id, current_user, one_shop=True)
 
@@ -1238,7 +1244,9 @@ async def auto_generate_daily_tasks(
     active_store = store_in_view(store_id, current_user, writing=True)
 
     if repo is None:
-        return {"generated": 0, "message": "Auto-generate failed"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     # Persisted DAILY templates assigned to this store (or global).
     templates: list = []
@@ -1436,7 +1444,9 @@ async def acknowledge_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "message": "Task acknowledged"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     task = _visible_task(repo, task_id, current_user)
 
@@ -1489,7 +1499,9 @@ async def escalate_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "status": "ESCALATED"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     task = _visible_task(repo, task_id, current_user)
 
@@ -1664,7 +1676,9 @@ async def auto_escalate_overdue_tasks(
     repo = get_task_repository()
 
     if repo is None:
-        return {"escalated": 0, "message": "Auto-escalation failed"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     # A write (it escalates and reassigns): the shop it acts on, never the
     # reserved no-shop id -- an admin's top-bar shop when none is named.
@@ -1753,7 +1767,9 @@ async def scan_payment_variance(
     order_repo = get_order_repository()
     task_repo = get_task_repository()
     if order_repo is None:
-        return {"scanned": 0, "anomalies": 0, "tasks_created": 0}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     active_store = store_in_view(store_id, current_user, one_shop=True)
     # BUG-031 dual window. `orders.created_at` is a BSON Date on every live
@@ -2553,7 +2569,9 @@ async def start_task(
     """Transition a task from open → in_progress."""
     repo = get_task_repository()
     if repo is None:
-        return {"task_id": task_id, "status": "IN_PROGRESS"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
     task = _visible_task(repo, task_id, current_user)
     existing = canon_status(task.get("status"))
     if existing == "IN_PROGRESS":
@@ -2590,7 +2608,9 @@ async def reassign_task(
     """Reassign an open/in-progress task to another user. Audit-logged via task history."""
     repo = get_task_repository()
     if repo is None:
-        return {"task_id": task_id, "assigned_to": body.assigned_to}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
     task = _visible_task(repo, task_id, current_user)
     task_status = canon_status(task.get("status"))
     if task_status in TERMINAL_STATUSES:
