@@ -5,7 +5,7 @@ split): no path, method, dependency, status code, response_model, default,
 rounding or validation was changed.
 """
 
-from api.utils.event_time import utc_now_iso
+from api.utils.event_time import utc_now_iso, utc_now_naive
 
 from database.repositories.order_repository import (
     InvoiceNumberError,
@@ -14,7 +14,6 @@ from database.repositories.order_repository import (
     next_document_number,
 )
 from contextlib import asynccontextmanager
-from datetime import datetime
 from fastapi import Depends, HTTPException
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
@@ -922,7 +921,7 @@ async def superadmin_invoice_change(
             "round_off": gst["round_off"],
             "pricing_model": gst.get("pricing_model", "inclusive"),
             "invoice_number": new_invoice_number,
-            "invoice_date": datetime.now(),
+            "invoice_date": utc_now_naive(),  # D100: one UTC instant, as the counter mint (set_invoice)
             **mint_stamp,
             "superseded_invoice_number": original_invoice,
             "invoice_revision_id": revised_doc["revision_id"],
