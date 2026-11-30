@@ -185,8 +185,9 @@ def write_push_audit(result: Dict[str, Any], current_user: dict) -> None:
         pass
 
 
-def all_docs(db, name: str) -> List[Dict]:
-    """All docs in a collection (Mongo _id stripped). Fail-soft -> []."""
+def all_docs(db, name: str, strict: bool = False) -> List[Dict]:
+    """All docs in a collection (Mongo _id stripped). Fail-soft -> [];
+    ``strict``: a read error RAISES (for counts, where [] would read as 0)."""
     try:
         rows = list(db[name].find({}, {"_id": 0}))
         for r in rows:
@@ -194,6 +195,8 @@ def all_docs(db, name: str) -> List[Dict]:
                 r.pop("_id", None)
         return rows
     except Exception:  # noqa: BLE001
+        if strict:
+            raise
         return []
 
 

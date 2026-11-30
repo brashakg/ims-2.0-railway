@@ -578,3 +578,19 @@ describe('products pending while Brand Master cannot be read (D102)', () => {
     await waitFor(() => expect((pushApi.getStatus as any).mock.calls.length).toBeGreaterThan(calls));
   });
 });
+
+describe('a push count block whose collection cannot be read', () => {
+  it('says "Counts not available right now" with Retry, never 0 staged / 0 pushed / 0 pending', async () => {
+    const s = status();
+    s.counts.products = { staged: null, pushed: null, pending: null } as any;
+    (pushApi.getStatus as any).mockResolvedValue(s);
+    render(<OnlineShopifySyncPage />);
+    const cell = await screen.findByTestId('products-counts-unavailable');
+    expect(cell.textContent).toMatch(/Counts not available right now/);
+    expect(screen.queryByText('staged')).toBeNull();
+    expect(screen.queryByTestId('publish-counter')).toBeNull();
+    const calls = (pushApi.getStatus as any).mock.calls.length;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect((pushApi.getStatus as any).mock.calls.length).toBeGreaterThan(calls));
+  });
+});

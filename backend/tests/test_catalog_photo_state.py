@@ -387,6 +387,29 @@ def test_a_failed_catalog_read_is_unknown_never_zero():
     assert online_summary(db)["catalog"]["in_catalog"] == 4
 
 
+
+def test_a_failed_read_is_no_push_count_never_zero():
+    """Codex verifier, PR-1435 round 3: with catalog_products unreadable the
+    Online Store push screen said '0 staged / 0 pushed / 0 pending' while the
+    Catalog screen (same outage) said its counts were unavailable. Every push
+    count block whose collection cannot be read comes back as no figure
+    (None), so the card shows 'not available right now' + Retry."""
+    from api.routers.online_store_push import _doc_counts, _image_counts, _product_counts
+
+    db = _seed_counts_db()
+    healthy = _product_counts(db)
+    assert healthy["staged"] > 0 and healthy["pending"] == 3
+
+    def boom(*a, **k):
+        raise RuntimeError("injected read failure")
+
+    for name in ("catalog_products", "ecom_collections", "ecom_menus", "product_images"):
+        db[name].find = boom
+    assert _product_counts(db) == {"staged": None, "pushed": None, "pending": None}
+    assert _doc_counts(db, "ecom_collections", "shopify_collection_id") == {"total": None, "pushed": None, "pending": None}
+    assert _doc_counts(db, "ecom_menus", "shopify_menu_id") == {"total": None, "pushed": None, "pending": None}
+    assert _image_counts(db) == {"approved": None, "pushed": None, "pending": None}
+
 def test_pending_is_unavailable_while_brand_master_cannot_be_read(monkeypatch):
     """D102 / Codex PR-1435 round 2: with Brand Master unreadable the gate
     refuses every queued row, so Waiting to push read 0 ("nothing to do").

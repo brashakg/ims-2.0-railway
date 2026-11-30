@@ -1466,10 +1466,10 @@ export interface PushResult {
 /** Per-entity pushed-vs-pending counts (shapes differ per entity, mirroring the
  *  backend GET /push/status counts block). All fields optional + nullable. */
 export interface PushCounts {
-  products?: { staged?: number; pushed?: number; pending?: number } | null;
-  collections?: { total?: number; pushed?: number; pending?: number } | null;
-  menus?: { total?: number; pushed?: number; pending?: number } | null;
-  images?: { approved?: number; pushed?: number; pending?: number } | null;
+  products?: { staged?: number | null; pushed?: number | null; pending?: number | null } | null;
+  collections?: { total?: number | null; pushed?: number | null; pending?: number | null } | null;
+  menus?: { total?: number | null; pushed?: number | null; pending?: number | null } | null;
+  images?: { approved?: number | null; pushed?: number | null; pending?: number | null } | null;
 }
 
 /** The GET /push/status payload. `db_connected=false` => the push store is

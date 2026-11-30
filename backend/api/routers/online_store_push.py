@@ -360,8 +360,9 @@ async def push_status(
     # `$exists`, so a server-side query would silently mis-count there; (2) this is
     # a status/dashboard endpoint (not a hot path) and these collections are small
     # (the PIM master is one row per product, collections/menus are tens of rows),
-    # so a single bounded pass is cheap AND exact on BOTH backends. Fail-soft -> the
-    # entity block degrades to zeros, never a 500.
+    # so a single bounded pass is cheap AND exact on BOTH backends. A collection
+    # that cannot be read gives its block None figures ("not available right
+    # now" + Retry on the screen, D102) -- never zeros, never a 500.
     counts = {
         "products": _product_counts(db),
         "collections": _doc_counts(db, "ecom_collections", "shopify_collection_id"),
@@ -1011,7 +1012,11 @@ def _product_counts(db) -> Dict[str, Optional[int]]:
     (portable + exact)."""
     staged = pushed = pending = 0
     unknown = False
-    for doc in _all_docs(db, "catalog_products"):
+    try:
+        docs = _all_docs(db, "catalog_products", strict=True)
+    except Exception:  # noqa: BLE001 -- unreadable: no figure, never 0
+        return {"staged": None, "pushed": None, "pending": None}
+    for doc in docs:
         ecom = doc.get("ecom")
         if not ecom:
             continue
@@ -1032,11 +1037,16 @@ def _product_counts(db) -> Dict[str, Optional[int]]:
     return {"staged": staged, "pushed": pushed, "pending": None if unknown else pending}
 
 
-def _doc_counts(db, name: str, shopify_field: str) -> Dict[str, int]:
+def _doc_counts(db, name: str, shopify_field: str) -> Dict[str, Optional[int]]:
     """total / pushed (has the shopify id) / pending (locally_modified) for a
-    flat ecom collection (ecom_collections, ecom_menus)."""
+    flat ecom collection (ecom_collections, ecom_menus). All None when the
+    collection cannot be read (no figure, never 0)."""
     total = pushed = pending = 0
-    for doc in _all_docs(db, name):
+    try:
+        docs = _all_docs(db, name, strict=True)
+    except Exception:  # noqa: BLE001
+        return {"total": None, "pushed": None, "pending": None}
+    for doc in docs:
         total += 1
         if doc.get(shopify_field):
             pushed += 1
@@ -1045,11 +1055,15 @@ def _doc_counts(db, name: str, shopify_field: str) -> Dict[str, int]:
     return {"total": total, "pushed": pushed, "pending": pending}
 
 
-def _image_counts(db) -> Dict[str, int]:
+def _image_counts(db) -> Dict[str, Optional[int]]:
     """approved (push-eligible) / pushed (has shopify_image_id) / pending (APPROVED
-    but not yet pushed)."""
+    but not yet pushed). All None when product_images cannot be read."""
     approved = pushed = pending = 0
-    for doc in _all_docs(db, "product_images"):
+    try:
+        docs = _all_docs(db, "product_images", strict=True)
+    except Exception:  # noqa: BLE001
+        return {"approved": None, "pushed": None, "pending": None}
+    for doc in docs:
         is_approved = str(doc.get("status") or "").upper() == "APPROVED"
         has_gid = bool(doc.get("shopify_image_id"))
         if is_approved:
