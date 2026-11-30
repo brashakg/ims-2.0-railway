@@ -454,15 +454,32 @@ async def settle(op: dict, after: dict, repo) -> bool:
     # it. Points already spent (underflow) go on the Tasks board (_points_task),
     # and the row stays OPEN until that task is there (Codex r8 R8-A): a task
     # that could not be written is still owed, never a settled edit.
+    # Decided on the bill as STORED, not as this press saved it (verifier 11-30):
+    # a later edit may have replaced it, and a slower press regating its own
+    # copy closed or rewrote the task that edit raised. A bill that changed
+    # while this ran is decided again by the next runner (the row stays OPEN).
     regated: Dict[str, Any] = {"ok": False, "reason": "error"}
+    bill: Optional[dict] = None
     with suppress(Exception):
         from ..loyalty import regate_earn_after_edit
 
-        regated = regate_earn_after_edit(after, user_id=op["user"].get("user_id")) or {}
+        bill = repo.find_by_id(order_id) or after
+        regated = regate_earn_after_edit(bill, user_id=op["user"].get("user_id")) or {}
     owed = not regated.get("ok") and regated.get("reason") not in _LOYALTY_FINAL
-    owed = not _points_task(after, regated) or owed
+    owed = bill is None or not _points_task(bill, regated) or owed or _bill_moved(repo, bill)
     _end(op, None if failed or owed else "SETTLED")
     return not failed
+
+
+def _bill_moved(repo, bill: dict) -> bool:
+    """Did an edit land on this bill (or change its customer) since `bill` was
+    read? Every edit press adds its op id to `edit_ops` in its own save. An
+    unreadable bill counts as moved: owed, never settled on a guess."""
+    try:
+        now = repo.find_by_id(bill.get("order_id")) or {}
+    except Exception:  # noqa: BLE001
+        return True
+    return any(now.get(k) != bill.get(k) for k in ("edit_ops", "customer_id"))
 
 
 def _points_task(order: dict, regated: dict) -> bool:
@@ -491,13 +508,24 @@ def _points_task(order: dict, regated: dict) -> bool:
     if not regated.get("ok") and reason not in _POINTS_SPENT:
         return True
     ref = f"{POINTS_UNCLAWED_REF}{order_id}"
+    # The customer the answer is about (a claw still owed may be on the one the
+    # bill moved off). A task about another customer is not this answer's to
+    # close or rewrite (verifier 11-30): IMS recorded nothing against them, so
+    # it stays for head office (D81) -- unless it is a recorded claw (owed),
+    # which an ok answer proves has moved (loyalty._finish_moved_off_claws).
+    customer = regated.get("customer_id") or order.get("customer_id")
+
+    def ours(task: dict) -> bool:
+        return (task.get("payload") or {}).get("customer_id") == customer
+
     try:
         repo = get_task_repository()
         if regated.get("ok"):
             standing = active_tasks(repo, ref) if repo is not None else []
-            if standing:
-                close(ref, {"user_id": "system"}, _closing_note(regated, standing))
-            return repo is None or not active_tasks(repo, ref)
+            if not standing or not all(ours(t) or (t.get("payload") or {}).get("owed") for t in standing):
+                return True
+            close(ref, {"user_id": "system"}, _closing_note(regated, standing))
+            return not active_tasks(repo, ref)
         if repo is None:
             return _ops() is None  # no database at all: nothing to keep open
         number, points = order.get("order_number") or order_id, regated.get("delta")
@@ -506,7 +534,7 @@ def _points_task(order: dict, regated: dict) -> bool:
             "title": f"Order {number}: {points} loyalty points not yet taken back",
             "description": (
                 f"An edit of order {number} lowered the points it earns by {points}, but customer "
-                f"{order.get('customer_id')} had already spent them. "
+                f"{customer} had already spent them. "
                 + ("IMS has recorded taking them back and takes them as soon as the customer's "
                    "balance covers them, then closes this task." if owed else
                    "IMS has not taken them back. Head office decides what to do; only an admin "
@@ -516,19 +544,27 @@ def _points_task(order: dict, regated: dict) -> bool:
 
         def says_it(task: dict) -> bool:
             pay = task.get("payload") or {}
-            return (task.get("title") == said["title"] and pay.get("points") == points
+            return (ours(task) and task.get("title") == said["title"] and pay.get("points") == points
                     and pay.get("owed") is owed)
 
         standing = active_tasks(repo, ref)
         if standing:
-            if all(says_it(t) for t in standing):
+            mine = [t for t in standing if ours(t)]
+            if not mine:
+                # Another customer's task holds the bill's one slot: this one is
+                # raised once head office closes that (the row stays OPEN).
+                return False
+            if all(says_it(t) for t in mine):
                 return True
             repo.collection.update_many(
-                {"source_ref": ref, "status": {"$in": sorted(_ACTIVE)}},
+                {"source_ref": ref, "status": {"$in": sorted(_ACTIVE)}, "payload.customer_id": customer},
                 {"$set": {**said, "payload.points": points, "payload.owed": owed,
                           "updated_at": utc_now_naive()}},
             )
-            return all(says_it(t) for t in active_tasks(repo, ref))
+            # An Admin may close it between the rewrite and this read: then
+            # nothing says it, as on the create path (verifier 11-30).
+            now = [t for t in active_tasks(repo, ref) if ours(t)]
+            return bool(now) and all(says_it(t) for t in now)
         create_system_task(
             repo,
             **said,
@@ -538,7 +574,7 @@ def _points_task(order: dict, regated: dict) -> bool:
             dedupe_ref=ref,
             assigned_to=(_person_holding("ADMIN", None, any_store=True)
                          or _person_holding("SUPERADMIN", None, any_store=True)),
-            extra={"payload": {"order_id": order_id, "customer_id": order.get("customer_id"),
+            extra={"payload": {"order_id": order_id, "customer_id": customer,
                                "points": points, "owed": owed}},
             task_id=_points_task_id(repo, ref),
         )

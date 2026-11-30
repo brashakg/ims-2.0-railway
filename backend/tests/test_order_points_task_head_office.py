@@ -240,3 +240,48 @@ def test_the_closing_note_says_what_happened(boards, raised, settled, taken):
     assert (row["completion_notes"] == TOOK) is taken, row["completion_notes"]
     if not taken:
         assert "took nothing back" in row["completion_notes"]
+
+
+def test_a_rewrite_that_finds_the_task_closed_is_not_the_handoff(boards, monkeypatch):
+    """Verifier 11-30: an Admin closes the old-figure task between the rewrite
+    and its read-back. The read-back found no task and answered True (all of
+    nothing), so the edit settled with its new figure on no task. Now it is
+    False, as on the create path, and the next runner raises the task."""
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(ORDER), dict(SPENT)) is True
+    kind = type(boards.tasks)
+    real = kind.update_many
+
+    def closed_by_an_admin(self, flt, *a, **k):
+        if self.name == "tasks":
+            self.update_one({"source_ref": REF}, {"$set": {"status": "COMPLETED"}})
+            return real(self, flt, *a, **k)
+        return real(self, flt, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(kind, "update_many", closed_by_an_admin)
+        assert _points_task(dict(ORDER), {**SPENT, "delta": 20}) is False
+    assert _points_task(dict(ORDER), {**SPENT, "delta": 20}) is True
+    rows = [t for t in boards.tasks.find({"source_ref": REF}) if t["status"] == "OPEN"]
+    assert len(rows) == 1 and rows[0]["payload"]["points"] == 20
+
+
+def test_another_customers_task_is_left_for_head_office(boards):
+    """Verifier 11-30: a task about the customer the bill moved off, on which
+    IMS recorded nothing (balance_underflow), is neither closed nor rewritten by
+    an answer about the bill's new customer; a recorded claw's task (owed) is
+    closed once the answer says every claw moved."""
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(ORDER), dict(SPENT)) is True
+    moved = {**ORDER, "customer_id": "C-2"}
+    assert _points_task(moved, {"ok": True, "clawed": 0, "customer_id": "C-2"}) is True
+    assert _row(boards)["status"] == "OPEN"
+    assert _points_task(moved, {**SPENT, "delta": 5, "customer_id": "C-2"}) is False
+    row = _row(boards)
+    assert row["status"] == "OPEN" and row["payload"] == {**row["payload"], "customer_id": "C-1", "points": 10}
+    boards.tasks.update_one({"source_ref": REF}, {"$set": {"payload.owed": True}})
+    assert _points_task(moved, {"ok": True, "clawed": 0, "customer_id": "C-2"}) is True
+    row = _row(boards)
+    assert row["status"] == "COMPLETED" and row["completion_notes"] == TOOK

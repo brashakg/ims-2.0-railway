@@ -202,3 +202,31 @@ def test_overlapping_runners_raise_one_points_task_on_real_mongo(shop, monkeypat
     monkeypatch.setattr(dm, "get_user_repository", lambda: UserRepository(db.get_collection("users")))
     case(db, monkeypatch)
     assert db.tasks.count_documents({"source_ref": REF}) == 1
+
+
+# Verifier round of 4f8a5095 (30 Nov 2026), D81 on real Mongo, both edit doors:
+# the points task is decided on the bill as stored, for the customer it is about.
+
+from tests.test_order_edit_recovery import other_customer, points, tasks  # noqa: E402,F401
+
+
+@pytest.mark.parametrize("when", ["before the claw row", "after the claw row"])
+def test_a_bill_moved_to_another_customer_keeps_its_points_task_on_real_mongo(
+    client, shop, door, points, other_customer, monkeypatch, when
+):
+    from tests.test_order_edit_recovery import (
+        test_a_bill_moved_to_another_customer_keeps_the_first_customers_points_task as case,
+    )
+
+    _native(shop)
+    case(client, shop, door, points, other_customer, monkeypatch, when)
+
+
+@pytest.mark.parametrize("where", ["before the bill is read", "after the bill is read"])
+def test_a_slower_earlier_edit_never_closes_a_later_task_on_real_mongo(client, shop, door, points, monkeypatch, where):
+    from tests.test_order_edit_recovery import (
+        test_a_slower_earlier_edit_never_closes_the_task_a_later_edit_raised as case,
+    )
+
+    _native(shop)
+    case(client, shop, door, points, monkeypatch, where)

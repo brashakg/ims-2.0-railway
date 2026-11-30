@@ -2421,14 +2421,9 @@ def _regate_pass(order_doc, order_id, customer_id, accounts, txns, user_id) -> D
 
     # A step whose row landed but whose balance move did not (lost reply,
     # crash, a loser of the race below) is completed first, by its own id.
-    applied = set(account.get(_APPLIED_REVERSALS) or [])
-    for row in ledger:
-        if (row.get("edit_regate_step") and row.get("edit_regate_of_order_id") == order_id
-                and row.get("txn_id") not in applied):
-            pts = int(row.get("points") or 0)
-            status, _ = _apply_reversal_balance(accounts, customer_id, row["txn_id"], pts, -pts, 0, None)
-            if status not in _CLAW_MOVED:
-                return _claw_owed(customer_id, order_id, row["txn_id"], status, -pts)
+    owed = _finish_claws(accounts, customer_id, order_id, ledger, account)
+    if owed:
+        return owed
 
     earn_rows = [
         t for t in ledger
@@ -2523,6 +2518,42 @@ def _regate_pass(order_doc, order_id, customer_id, accounts, txns, user_id) -> D
     return {"ok": True, "clawed": delta, "txn_id": txn_id}
 
 
+def _finish_claws(accounts, customer_id, order_id, rows, account) -> Optional[Dict[str, Any]]:
+    """Move the balance of each recorded claw step of this bill on this
+    customer's ledger rows that has not moved yet, by its own id (once). None:
+    all moved; otherwise what is still owed."""
+    applied = set(account.get(_APPLIED_REVERSALS) or [])
+    for row in rows:
+        if (row.get("edit_regate_step") and row.get("edit_regate_of_order_id") == order_id
+                and row.get("txn_id") not in applied):
+            pts = int(row.get("points") or 0)
+            status, _ = _apply_reversal_balance(accounts, customer_id, row["txn_id"], pts, -pts, 0, None)
+            if status not in _CLAW_MOVED:
+                return _claw_owed(customer_id, order_id, row["txn_id"], status, -pts)
+    return None
+
+
+def _finish_moved_off_claws(accounts, txns, order_id: str, customer_id: str) -> Optional[Dict[str, Any]]:
+    """D81(2), verifier 11-30: a claw recorded against the customer an edit
+    later moved the bill off is still finished -- by its own id, on that
+    customer's account -- whoever the bill is for now. The re-gate reads only
+    the bill's current customer, so such a row was otherwise never moved.
+    Raises on a read error (the edit stays owed)."""
+    coll = getattr(txns, "collection", None)
+    if coll is None:  # ponytail: a repo with no collection (test shape) cannot list by bill
+        return None
+    rows = list(coll.find({"edit_regate_of_order_id": order_id,
+                           "edit_regate_step": {"$exists": True},
+                           "customer_id": {"$ne": customer_id}}))
+    for other in sorted({str(r.get("customer_id") or "") for r in rows} - {""}):
+        owed = _finish_claws(accounts, other, order_id,
+                             [r for r in rows if r.get("customer_id") == other],
+                             _read_account(accounts, other))
+        if owed:
+            return owed
+    return None
+
+
 def _claw_owed(customer_id, order_id, txn_id, status, points) -> Dict[str, Any]:
     """A claw row stands whose balance move has not landed (the write failed, or
     a redeem spent the points between the balance check and the move). Owed,
@@ -2533,7 +2564,8 @@ def _claw_owed(customer_id, order_id, txn_id, status, points) -> Dict[str, Any]:
         "edit-regate claw %s cust=%s order=%s: balance move %s -- the claw row "
         "stands; the edit stays open until the move lands", txn_id, customer_id, order_id, status,
     )
-    return {"ok": False, "reason": f"claw_move_{status}", "txn_id": txn_id, "delta": points}
+    return {"ok": False, "reason": f"claw_move_{status}", "txn_id": txn_id, "delta": points,
+            "customer_id": customer_id}
 
 
 # A points task closed by hand waives points: only an admin may close one
@@ -2578,15 +2610,24 @@ def regate_earn_after_edit(
     so a row whose move was lost is completed by the next call, never repeated;
     until it lands the answer is not ok, and the edit stays OPEN.
     """
+    order_id = str(order_doc.get("order_id") or "")
+    customer_id = str(order_doc.get("customer_id") or "")
+    # Every answer names the customer it is about: the points task closes only
+    # for that customer (edit_ops._points_task).
+    return {"customer_id": customer_id, **_regate(order_doc, order_id, customer_id, user_id)}
+
+
+def _regate(order_doc, order_id: str, customer_id: str, user_id) -> Dict[str, Any]:
     try:
-        order_id = str(order_doc.get("order_id") or "")
-        customer_id = order_doc.get("customer_id") or ""
-        if not order_id or not customer_id or customer_id.startswith(
-            ("walkin-", "walk-in")
-        ):
-            return {"ok": True, "clawed": 0, "skipped_reason": "no_customer"}
         accounts = get_loyalty_account_repository()
         txns = get_loyalty_transaction_repository()
+        walk_in = not customer_id or customer_id.startswith(("walkin-", "walk-in"))
+        if order_id and accounts is not None and txns is not None:
+            owed = _finish_moved_off_claws(accounts, txns, order_id, "" if walk_in else customer_id)
+            if owed:
+                return owed
+        if not order_id or walk_in:
+            return {"ok": True, "clawed": 0, "skipped_reason": "no_customer"}
         if accounts is None or txns is None:
             return {"ok": False, "reason": "loyalty_db_unavailable"}
         # A lost step race reads again and takes the next step, so overlapping

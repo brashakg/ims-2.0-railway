@@ -2109,3 +2109,177 @@ def test_a_row_naming_no_sale_never_frees_a_unit_unfenced(client, shop, door, mo
     assert door.press(oid, [svc]).status_code == 200
     assert _sold_to(shop, oid) == ["SU-FR-A"], "freed by stock id alone"
     assert _order(shop, oid)[FLAG] is True
+
+
+# ---------------------------------------------------------------------------
+# Verifier round of 4f8a5095 (2026-11-30), D81: the points task is decided on
+# the bill as it stands now, for the customer the task is about.
+# ---------------------------------------------------------------------------
+
+POINTS_REF = "order_points_unclawed:"
+
+
+@pytest.fixture
+def points(shop, tasks, monkeypatch):
+    """The real loyalty repositories on this shop's database: a bill that earned
+    `pts` for `customer`, whose account then holds `balance`."""
+    from api.routers import loyalty
+    from database.repositories.loyalty_repository import (
+        LoyaltyAccountRepository,
+        LoyaltyTransactionRepository,
+    )
+
+    accounts = LoyaltyAccountRepository(shop["db"].get_collection("loyalty_accounts"))
+    txns = LoyaltyTransactionRepository(shop["db"].get_collection("loyalty_transactions"))
+    monkeypatch.setattr(loyalty, "get_loyalty_account_repository", lambda: accounts)
+    monkeypatch.setattr(loyalty, "get_loyalty_transaction_repository", lambda: txns)
+
+    class Points:
+        repo = accounts
+
+        @staticmethod
+        def earned(oid, customer="cust-psi", spare=0):
+            """What the bill earned at the till (10 if it earned nothing there);
+            the account then holds that much less what was spent, plus `spare`
+            (0: every point already spent)."""
+            accounts.find_or_create(customer)
+            if not txns.collection.find_one({"order_id": oid, "type": "EARN"}):
+                txns.claim_earn_for_order(customer, oid, {
+                    "txn_id": f"earn-{oid}", "customer_id": customer, "type": "EARN", "points": 10,
+                    "order_id": oid, "tier_at_earn": "BRONZE", "created_at": utc_now_naive()})
+            pts = sum(int(t["points"]) for t in txns.collection.find({"order_id": oid, "type": "EARN"}))
+            accounts.collection.update_one({"customer_id": customer}, {"$set": {"balance_points": spare}})
+            return pts
+
+        @staticmethod
+        def account(customer="cust-psi"):
+            return accounts.find_by_id(customer)
+
+        @staticmethod
+        def claws(oid):
+            return list(txns.collection.find({"edit_regate_of_order_id": oid}, {"_id": 0}))
+
+        @staticmethod
+        def board(oid):
+            return list(tasks.find({"source_ref": POINTS_REF + oid}, {"_id": 0}))
+
+    return Points
+
+
+def _discounted(shop, oid, pct=10):
+    return [_as_sent(ln, discount_percent=pct) for ln in _order(shop, oid)["items"]]
+
+
+@pytest.mark.parametrize("when", ["before the claw row", "after the claw row"])
+def test_a_bill_moved_to_another_customer_keeps_the_first_customers_points_task(
+        client, shop, door, points, other_customer, monkeypatch, when):
+    """Must-fix 1 of the 4f8a5095 review. Edit 1 lowers what the bill earns after
+    its customer spent the points: a head-office task. Edit 2 only corrects the
+    bill's customer. Before, the re-gate ran for the NEW customer (no rows: ok),
+    so IMS closed the task as 'system' saying it took the points back: a claw
+    row recorded and never moved stayed unmoved for good, and an Admin-only
+    task (D81) was waived by IMS. Now the recorded claw is finished for the
+    customer it was recorded against, and a task about another customer stays
+    for head office."""
+    from database.repositories.loyalty_repository import LoyaltyTransactionRepository
+
+    oid = door.arm(_saved_bill(client, shop, [_line(FR)]))
+    pts = points.earned(oid)
+    if when == "after the claw row":  # the balance covers the claw when it is checked
+        points.repo.collection.update_one({"customer_id": "cust-psi"}, {"$set": {"balance_points": pts}})
+    real = LoyaltyTransactionRepository.create
+
+    def spent_between(self, data, *a, **k):  # a redeem lands between the claw row and its move
+        out = real(self, data, *a, **k)
+        if data.get("edit_regate_of_order_id") == oid:
+            points.repo.collection.update_one({"customer_id": "cust-psi"}, {"$set": {"balance_points": 0}})
+        return out
+
+    with monkeypatch.context() as m:
+        m.setattr(LoyaltyTransactionRepository, "create", spent_between)
+        assert door.press(oid, _discounted(shop, oid)).status_code == 200
+    [task] = points.board(oid)
+    assert task["status"] == "OPEN" and task["payload"]["customer_id"] == "cust-psi", task
+    assert task["payload"]["owed"] is (when == "after the claw row")
+
+    r = _edit(client, oid, _discounted(shop, oid), route=door.name, customer_id=other_customer,
+              **DOORS[door.name])
+    assert r.status_code == 200, r.text
+    _sweep(shop)
+    [task] = points.board(oid)
+    assert task["status"] == "OPEN", "IMS closed a task about the customer the bill moved off"
+    if when == "before the claw row":
+        assert points.claws(oid) == [] and set(_op_states(shop, oid)) == {"SETTLED"}
+        return
+    [claw] = points.claws(oid)
+    assert claw["customer_id"] == "cust-psi"
+    assert claw["txn_id"] not in (points.account().get("applied_reversals") or [])
+    assert "OPEN" in _op_states(shop, oid), "a recorded claw not yet moved is still owed"
+    # The first customer's balance covers it again: the claw moves, once, and
+    # IMS closes the task saying so.
+    points.repo.collection.update_one({"customer_id": "cust-psi"}, {"$set": {"balance_points": pts + 5}})
+    _sweep(shop)
+    _sweep(shop)
+    acct = points.account()
+    assert acct["balance_points"] == 5 and claw["txn_id"] in acct["applied_reversals"]
+    [task] = points.board(oid)
+    assert task["status"] == "COMPLETED" and "took back" in task["completion_notes"], task
+    assert set(_op_states(shop, oid)) == {"SETTLED"}
+
+
+@pytest.mark.parametrize("where", ["before the bill is read", "after the bill is read"])
+def test_a_slower_earlier_edit_never_closes_the_task_a_later_edit_raised(
+        client, shop, door, points, monkeypatch, where):
+    """Must-fixes 2 and 3 of the 4f8a5095 review. Press 1 (a name correction)
+    lands and stalls in its settle; press 2 raises the discount, so the bill no
+    longer earns the point the customer spent, and puts the task up. Press 1
+    then re-gated the bill as IT saved it (still earning): ok, and it closed
+    press 2's task saying a later edit meant nothing was owed. Both edits ended
+    SETTLED with the spent point on no task, for good. Now the settle reads the
+    bill as stored, and a press whose bill changed under it stays OPEN, so the
+    next runner decides on the bill as it stands."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from api.routers import loyalty
+    from api.routers.orders import edit_ops
+
+    oid = door.arm(_saved_bill(client, shop, [_line(FR)]))
+    pts = points.earned(oid)
+    started, answers = [], []
+
+    other = type(client)(client.app)  # its own event loop: press 1's is stalled
+
+    def press_two():
+        started.append(True)
+        with ThreadPoolExecutor(1) as pool:
+            answers.append(pool.submit(lambda: _edit(
+                other, oid, _discounted(shop, oid), route=door.name, **DOORS[door.name])).result())
+
+    if where == "before the bill is read":
+        real = edit_ops._commit_departed_lenses
+
+        async def stalled(op, failed):
+            if op["order_id"] == oid and not started:
+                press_two()
+            return await real(op, failed)
+
+        monkeypatch.setattr(edit_ops, "_commit_departed_lenses", stalled)
+    else:
+        real = loyalty.regate_earn_after_edit
+
+        def stalled(doc, user_id=None):
+            if doc.get("order_id") == oid and not started:
+                press_two()
+            return real(doc, user_id=user_id)
+
+        monkeypatch.setattr(loyalty, "regate_earn_after_edit", stalled)
+    r = _edit(client, oid, [_as_sent(ln) for ln in _order(shop, oid)["items"]], route=door.name,
+              customer_name="Asha K", **DOORS[door.name])
+    assert r.status_code == 200, r.text
+    assert answers and answers[0].status_code == 200, answers and answers[0].text
+    _sweep(shop)
+    active = [t for t in points.board(oid) if t["status"] == "OPEN"]
+    assert len(active) == 1, points.board(oid)
+    assert active[0]["payload"]["points"] == pts and active[0]["payload"]["owed"] is False
+    assert set(_op_states(shop, oid)) == {"SETTLED"}
+    assert points.account()["balance_points"] == 0 and points.claws(oid) == []
