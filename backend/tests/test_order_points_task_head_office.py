@@ -285,3 +285,58 @@ def test_another_customers_task_is_left_for_head_office(boards):
     assert _points_task(moved, {"ok": True, "clawed": 0, "customer_id": "C-2"}) is True
     row = _row(boards)
     assert row["status"] == "COMPLETED" and row["completion_notes"] == TOOK
+
+
+# Verifier V1 of c89f4888 (D81): an answer about a bill that has since been
+# edited again never closes, lowers or raises the task. Two layers, each tested
+# on its own: the bill is re-read right before each write (`orders`), and the
+# write itself matches no task a newer bill wrote (`bill_ops`).
+
+V1, V2 = {**ORDER, "edit_ops": ["op-1"]}, {**ORDER, "edit_ops": ["op-1", "op-2"]}
+
+
+def test_a_stale_answer_matches_no_task_a_newer_bill_wrote(boards):
+    """No bill re-read here: the write's own filter is what holds. The task a
+    newer bill wrote (20 owed) is neither closed as 'system' nor rewritten down
+    to 10 by an answer about the bill one edit older."""
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(V2), {**SPENT, "delta": 20}) is True
+    assert _points_task(dict(V1), {"ok": True, "clawed": 0}) is False
+    assert _points_task(dict(V1), dict(SPENT)) is False
+    row = _row(boards)
+    assert (row["status"], row["payload"]["points"], row["payload"]["bill_ops"]) == ("OPEN", 20, 2), row
+    # The answer about the bill as it stands still closes it, truthfully.
+    assert _points_task(dict(V2), {"ok": True, "clawed": 0}) is True
+    assert _row(boards)["status"] == "COMPLETED"
+
+
+class _Bills:
+    """The order repository as settle passes it: the bill as it stands now."""
+
+    def __init__(self, bill):
+        self.bill = bill
+
+    def find_by_id(self, order_id):
+        return dict(self.bill) if order_id == self.bill["order_id"] else None
+
+
+@pytest.mark.parametrize("answer", [{"ok": True, "clawed": 0}, {**SPENT, "delta": 5}, {**SPENT, "delta": 20}])
+def test_an_answer_about_a_bill_that_moved_writes_nothing(boards, answer):
+    """The task was written for the bill this runner read (so the filter alone
+    would let the write through), but another edit has landed since: nothing is
+    closed or rewritten, and the edit stays owed."""
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(V1), dict(SPENT), _Bills(V1)) is True
+    before = _row(boards)
+    assert _points_task(dict(V1), dict(answer), _Bills(V2)) is False
+    assert _row(boards) == before
+    assert _points_task(dict(V1), dict(answer), _Bills(V1)) is True  # not moved: it writes
+
+
+def test_a_stale_answer_raises_no_task(boards):
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(V1), dict(SPENT), _Bills(V2)) is False
+    assert boards.tasks.count_documents({"source_ref": REF}) == 0

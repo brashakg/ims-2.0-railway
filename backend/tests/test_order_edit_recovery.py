@@ -2227,33 +2227,23 @@ def test_a_bill_moved_to_another_customer_keeps_the_first_customers_points_task(
     assert set(_op_states(shop, oid)) == {"SETTLED"}
 
 
-@pytest.mark.parametrize("where", ["before the bill is read", "after the bill is read"])
-def test_a_slower_earlier_edit_never_closes_the_task_a_later_edit_raised(
-        client, shop, door, points, monkeypatch, where):
-    """Must-fixes 2 and 3 of the 4f8a5095 review. Press 1 (a name correction)
-    lands and stalls in its settle; press 2 raises the discount, so the bill no
-    longer earns the point the customer spent, and puts the task up. Press 1
-    then re-gated the bill as IT saved it (still earning): ok, and it closed
-    press 2's task saying a later edit meant nothing was owed. Both edits ended
-    SETTLED with the spent point on no task, for good. Now the settle reads the
-    bill as stored, and a press whose bill changed under it stays OPEN, so the
-    next runner decides on the bill as it stands."""
+def _race(client, shop, door, monkeypatch, oid, where, first, second, **first_body):
+    """Press 1 (`first`) lands and stalls in its settle, `where`; press 2
+    (`second`, its own client and event loop) runs to its answer inside that
+    stall. Returns both answers."""
     from concurrent.futures import ThreadPoolExecutor
 
     from api.routers import loyalty
     from api.routers.orders import edit_ops
 
-    oid = door.arm(_saved_bill(client, shop, [_line(FR)]))
-    pts = points.earned(oid)
     started, answers = [], []
-
     other = type(client)(client.app)  # its own event loop: press 1's is stalled
 
     def press_two():
         started.append(True)
         with ThreadPoolExecutor(1) as pool:
             answers.append(pool.submit(lambda: _edit(
-                other, oid, _discounted(shop, oid), route=door.name, **DOORS[door.name])).result())
+                other, oid, second(), route=door.name, **DOORS[door.name])).result())
 
     if where == "before the bill is read":
         real = edit_ops._commit_departed_lenses
@@ -2273,13 +2263,61 @@ def test_a_slower_earlier_edit_never_closes_the_task_a_later_edit_raised(
             return real(doc, user_id=user_id)
 
         monkeypatch.setattr(loyalty, "regate_earn_after_edit", stalled)
-    r = _edit(client, oid, [_as_sent(ln) for ln in _order(shop, oid)["items"]], route=door.name,
-              customer_name="Asha K", **DOORS[door.name])
+    r = _edit(client, oid, first, route=door.name, **first_body, **DOORS[door.name])
+    return r, answers[0] if answers else None
+
+
+def _whole_board(points, oid):
+    """Every row the bill's points task ever had, closed ones included."""
+    return [(t["status"], t.get("completed_by"), (t.get("payload") or {}).get("points"))
+            for t in points.board(oid)]
+
+
+@pytest.mark.parametrize("where", ["before the bill is read", "after the bill is read"])
+def test_a_slower_earlier_edit_never_closes_the_task_a_later_edit_raised(
+        client, shop, door, points, monkeypatch, where):
+    """Must-fixes 2 and 3 of the 4f8a5095 review, and the verifier's V1 of
+    c89f4888. Press 1 (a name correction) lands and stalls in its settle;
+    press 2 raises the discount, so the bill no longer earns the point the
+    customer spent, and puts the task up. Press 1 then re-gated its copy of the
+    bill (still earning): ok, and it closed press 2's task as 'system' saying a
+    later edit meant nothing was owed -- an Admin-only task (D81) closed by IMS
+    with a false note, the board empty until the sweep. Now a press whose bill
+    moved after it read it writes nothing to the task: it stays OPEN and the
+    next runner decides on the bill as it stands. The WHOLE board is read, closed
+    rows included, before and after the sweep."""
+    oid = door.arm(_saved_bill(client, shop, [_line(FR)]))
+    pts = points.earned(oid)
+    r, two = _race(client, shop, door, monkeypatch, oid, where,
+                   [_as_sent(ln) for ln in _order(shop, oid)["items"]],
+                   lambda: _discounted(shop, oid), customer_name="Asha K")
     assert r.status_code == 200, r.text
-    assert answers and answers[0].status_code == 200, answers and answers[0].text
+    assert two is not None and two.status_code == 200, two and two.text
+    assert _whole_board(points, oid) == [("OPEN", None, pts)], points.board(oid)
     _sweep(shop)
-    active = [t for t in points.board(oid) if t["status"] == "OPEN"]
-    assert len(active) == 1, points.board(oid)
-    assert active[0]["payload"]["points"] == pts and active[0]["payload"]["owed"] is False
+    assert _whole_board(points, oid) == [("OPEN", None, pts)], points.board(oid)
+    assert points.board(oid)[0]["payload"]["owed"] is False
+    assert set(_op_states(shop, oid)) == {"SETTLED"}
+    assert points.account()["balance_points"] == 0 and points.claws(oid) == []
+
+
+def test_a_stale_smaller_figure_never_rewrites_a_later_larger_one(client, shop, door, points, monkeypatch):
+    """The sibling of V1 (verifier, c89f4888). Press 1 discounts one frame of
+    two and stalls after reading the bill; press 2 discounts both, so the task
+    says the larger figure. Press 1's stale 'not ok' answer (the smaller
+    figure) rewrote the task down: head office was told fewer points were owed
+    than were. Now it writes nothing; the next runner, on the bill as it
+    stands, keeps the larger figure."""
+    oid = door.arm(_saved_bill(client, shop, [_line(FR, stock_id="SU-FR-A"), _line(FR, stock_id="SU-FR-B")]))
+    pts = points.earned(oid)
+    items = _order(shop, oid)["items"]
+    r, two = _race(client, shop, door, monkeypatch, oid, "after the bill is read",
+                   [_as_sent(items[0], discount_percent=10), _as_sent(items[1])],
+                   lambda: _discounted(shop, oid))
+    assert r.status_code == 200, r.text
+    assert two is not None and two.status_code == 200, two and two.text
+    assert _whole_board(points, oid) == [("OPEN", None, pts)], points.board(oid)
+    _sweep(shop)
+    assert _whole_board(points, oid) == [("OPEN", None, pts)], points.board(oid)
     assert set(_op_states(shop, oid)) == {"SETTLED"}
     assert points.account()["balance_points"] == 0 and points.claws(oid) == []

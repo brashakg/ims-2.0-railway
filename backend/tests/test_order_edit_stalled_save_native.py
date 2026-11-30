@@ -230,3 +230,10 @@ def test_a_slower_earlier_edit_never_closes_a_later_task_on_real_mongo(client, s
 
     _native(shop)
     case(client, shop, door, points, monkeypatch, where)
+
+
+def test_a_stale_smaller_figure_never_rewrites_a_later_one_on_real_mongo(client, shop, door, points, monkeypatch):
+    from tests.test_order_edit_recovery import test_a_stale_smaller_figure_never_rewrites_a_later_larger_one as case
+
+    _native(shop)
+    case(client, shop, door, points, monkeypatch)

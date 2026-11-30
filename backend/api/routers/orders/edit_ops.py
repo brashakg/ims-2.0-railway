@@ -466,7 +466,7 @@ async def settle(op: dict, after: dict, repo) -> bool:
         bill = repo.find_by_id(order_id) or after
         regated = regate_earn_after_edit(bill, user_id=op["user"].get("user_id")) or {}
     owed = not regated.get("ok") and regated.get("reason") not in _LOYALTY_FINAL
-    owed = bill is None or not _points_task(bill, regated) or owed or _bill_moved(repo, bill)
+    owed = bill is None or not _points_task(bill, regated, repo) or owed or _bill_moved(repo, bill)
     _end(op, None if failed or owed else "SETTLED")
     return not failed
 
@@ -482,7 +482,7 @@ def _bill_moved(repo, bill: dict) -> bool:
     return any(now.get(k) != bill.get(k) for k in ("edit_ops", "customer_id"))
 
 
-def _points_task(order: dict, regated: dict) -> bool:
+def _points_task(order: dict, regated: dict, orders=None) -> bool:
     """Points a bill no longer earns, already spent by the customer, are on the
     Tasks board while they stand (not only in a log), and IMS closes the task
     once nothing is owed. Closing it by hand waives points, so it is a
@@ -498,7 +498,15 @@ def _points_task(order: dict, regated: dict) -> bool:
     the task could not be written, rewritten, closed or read -- keeps the edit
     OPEN: that row is the obligation, and the next runner (the sweep, or either
     edit door's finish_landed, a revised invoice's identical replay included)
-    finishes it. Never raises, never stops a settle."""
+    finishes it. Never raises, never stops a settle.
+
+    Only an answer about the bill as it still stands writes the task (verifier
+    V1, c89f4888; D81): a press whose bill moved after it read it (another
+    edit landed) closes, lowers or raises nothing -- False, still owed, and
+    the next runner decides on the bill as it is now. Checked against the bill
+    (`orders`) right before each write, and in the write itself: the task
+    carries the bill's edit count it was written for (`bill_ops`, which only
+    grows), and a write for an older bill matches no task a newer one wrote."""
     from ...dependencies import get_task_repository
     from ...services.task_triggers import _ACTIVE, _person_holding, active_tasks, create_system_task
     from ..loyalty import POINTS_UNCLAWED_REF
@@ -518,13 +526,21 @@ def _points_task(order: dict, regated: dict) -> bool:
     def ours(task: dict) -> bool:
         return (task.get("payload") or {}).get("customer_id") == customer
 
+    version = len(order.get("edit_ops") or [])
+    older = {"payload.bill_ops": {"$not": {"$gt": version}}}  # none newer wrote it
+
+    def moved() -> bool:
+        return orders is not None and _bill_moved(orders, order)
+
     try:
         repo = get_task_repository()
         if regated.get("ok"):
             standing = active_tasks(repo, ref) if repo is not None else []
             if not standing or not all(ours(t) or (t.get("payload") or {}).get("owed") for t in standing):
                 return True
-            close(ref, {"user_id": "system"}, _closing_note(regated, standing))
+            if moved():
+                return False
+            close(ref, {"user_id": "system"}, _closing_note(regated, standing), match=older)
             return not active_tasks(repo, ref)
         if repo is None:
             return _ops() is None  # no database at all: nothing to keep open
@@ -545,42 +561,48 @@ def _points_task(order: dict, regated: dict) -> bool:
         def says_it(task: dict) -> bool:
             pay = task.get("payload") or {}
             return (ours(task) and task.get("title") == said["title"] and pay.get("points") == points
-                    and pay.get("owed") is owed)
+                    and pay.get("owed") is owed and (pay.get("bill_ops") or 0) >= version)
 
         standing = active_tasks(repo, ref)
-        if standing:
-            mine = [t for t in standing if ours(t)]
-            if not mine:
-                # Another customer's task holds the bill's one slot: this one is
-                # raised once head office closes that (the row stays OPEN).
+        if not standing:
+            if moved():
                 return False
-            if all(says_it(t) for t in mine):
-                return True
-            repo.collection.update_many(
-                {"source_ref": ref, "status": {"$in": sorted(_ACTIVE)}, "payload.customer_id": customer},
-                {"$set": {**said, "payload.points": points, "payload.owed": owed,
-                          "updated_at": utc_now_naive()}},
+            create_system_task(
+                repo,
+                **said,
+                priority="P2",
+                category="Accounts",
+                store_id=order.get("store_id"),
+                dedupe_ref=ref,
+                assigned_to=(_person_holding("ADMIN", None, any_store=True)
+                             or _person_holding("SUPERADMIN", None, any_store=True)),
+                extra={"payload": {"order_id": order_id, "customer_id": customer,
+                                   "points": points, "owed": owed, "bill_ops": version}},
+                task_id=_points_task_id(repo, ref),
             )
-            # An Admin may close it between the rewrite and this read: then
-            # nothing says it, as on the create path (verifier 11-30).
-            now = [t for t in active_tasks(repo, ref) if ours(t)]
-            return bool(now) and all(says_it(t) for t in now)
-        create_system_task(
-            repo,
-            **said,
-            priority="P2",
-            category="Accounts",
-            store_id=order.get("store_id"),
-            dedupe_ref=ref,
-            assigned_to=(_person_holding("ADMIN", None, any_store=True)
-                         or _person_holding("SUPERADMIN", None, any_store=True)),
-            extra={"payload": {"order_id": order_id, "customer_id": customer,
-                               "points": points, "owed": owed}},
-            task_id=_points_task_id(repo, ref),
+            # Read back, not the insert's reply: a write that landed and lost
+            # its reply is the task; one that never landed is still owed. A
+            # runner that raced this one to the insert may have written its own
+            # figure: then it is rewritten below, as any standing task is.
+            standing = active_tasks(repo, ref)
+        mine = [t for t in standing if ours(t)]
+        if not mine:
+            # Nothing landed, or another customer's task holds the bill's one
+            # slot (raised once head office closes that): the row stays OPEN.
+            return False
+        if all(says_it(t) for t in mine):
+            return True
+        if moved():
+            return False
+        repo.collection.update_many(
+            {**older, "source_ref": ref, "status": {"$in": sorted(_ACTIVE)}, "payload.customer_id": customer},
+            {"$set": {**said, "payload.points": points, "payload.owed": owed, "payload.bill_ops": version,
+                      "updated_at": utc_now_naive()}},
         )
-        # Read back, not the insert's reply: a write that landed and lost its
-        # reply is the task; one that never landed is still owed.
-        return bool(active_tasks(repo, ref))
+        # An Admin may close it between the rewrite and this read: then
+        # nothing says it, as on the create path (verifier 11-30).
+        now = [t for t in active_tasks(repo, ref) if ours(t)]
+        return bool(now) and all(says_it(t) for t in now)
     except Exception as exc:  # noqa: BLE001 -- owed: the row stays OPEN
         logger.warning("[LOYALTY] points task of order %s not settled: %s", order_id, exc)
         return False

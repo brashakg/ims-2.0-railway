@@ -8184,7 +8184,8 @@ def settle_owed_for_task(return_id: str, current_user: dict) -> None:
         settle_owed_paid(coll, doc, actor=current_user)
 
 
-def _close_task(dedupe_ref: str, current_user: dict, note: str) -> None:
+def _close_task(dedupe_ref: str, current_user: dict, note: str, match: Optional[dict] = None) -> None:
+    """Close the active tasks on `dedupe_ref` (only those also matching `match`). Never raises."""
     try:
         from ..dependencies import get_task_repository
         from ..services.task_triggers import _ACTIVE
@@ -8192,7 +8193,7 @@ def _close_task(dedupe_ref: str, current_user: dict, note: str) -> None:
         repo = get_task_repository()
         tasks = getattr(repo, "collection", None)
         if tasks is not None:
-            tasks.update_many({"source_ref": dedupe_ref, "status": {"$in": sorted(_ACTIVE)}},
+            tasks.update_many({**(match or {}), "source_ref": dedupe_ref, "status": {"$in": sorted(_ACTIVE)}},
                               {"$set": {"status": "COMPLETED", "completed_at": utc_now_iso(),
                                         "completed_by": current_user.get("user_id"), "completion_notes": note}})
     except Exception as exc:  # noqa: BLE001
