@@ -17,6 +17,14 @@ stock-in task, the cost once (never zero, never twice), through a later
 press and the sweep; and a booking the confirm's own stock step made is
 never re-dated as a Goods back press.
 
+REPRODUCED on main 5cc4a1b8 (native Mongo, this file and a probe on a lane2
+clone): the sibling where B's own run FAILS after its takeover, so B releases
+the row. A wakes; its stamp, matched on its own mark, misses; the row reads
+"never pressed" while A's booking and stock-in task stand; the sweep skips a
+released row; the P&L gave back 0.0 (not 600) for the line until a person
+pressed again. Fixed: A records its press on a row that is released and
+unstamped -- never on a row another press holds.
+
 NATIVE Mongo (the app's index set): CI's mongo service; locally
 IMS_NATIVE_MONGO_URL (a throwaway ims_claude_* database, dropped after).
 Deterministic in-process schedule: A's stall is B's whole press, run from
@@ -130,3 +138,82 @@ def test_a_confirms_own_booking_is_never_recorded_as_a_goods_back_press(native, 
     assert _cost_back(native) == 600.0  # once, dated at the note
     assert [t["status"] for t in _stock_in_tasks(native)] == ["OPEN"]
     assert RF  # the fixture's refund
+
+
+def test_a_live_stalled_press_whose_taker_failed_and_released_still_records_its_booking(native, monkeypatch):
+    """The reachable 'cost back zero' of D140: A books the line and raises
+    the stock-in task, then stalls (alive); B takes the row over and its own
+    run FAILS (the stock unreadable for a moment), so B releases the row.
+    A wakes: its stamp, matched on its own mark, missed -- the row read
+    'never pressed', the booking and the task stayed, the sweep never looks
+    at a released row, and the P&L gave back NO cost for that line until a
+    person happened to press again. Now A records its press on the released
+    row (never on a row someone else holds): the cost comes back once, and a
+    later press or the sweep adds nothing."""
+    row = _goods_back_only_historical(native)
+    real, real_stale, real_restock, seen = SR.raise_stock_in_task, R._step_stale, SR.restock_refund, {}
+
+    def b_fails(*_a, **_k):
+        raise SR.StockUnreadable("blip")
+
+    def stalls_after_its_task(*a, **k):
+        out = real(*a, **k)
+        if not seen:
+            seen["a_task"] = out.get("stock_in_task")
+            monkeypatch.setattr(R, "_step_stale", lambda *_a, **_k: True)
+            monkeypatch.setattr(SR, "restock_refund", b_fails)
+            seen["b"] = SR.goods_back(native, _row(native), user_id="u2")
+            monkeypatch.setattr(SR, "restock_refund", real_restock)
+            monkeypatch.setattr(R, "_step_stale", real_stale)
+            seen["after_b"] = dict(_row(native))
+        return out
+
+    monkeypatch.setattr(SR, "raise_stock_in_task", stalls_after_its_task)
+    a = SR.goods_back(native, row, user_id="u1")
+    assert seen["b"]["status"] == "not_restocked" and seen["after_b"].get("goods_back_at") is None, seen
+    assert a["status"] == "stock_in" and a["booked_lines"], a
+    assert _cost_back(native) == 600.0, (_cost_back(native), _row(native))  # main: 0.0, row released
+    stamp = _row(native).get("goods_restock")
+    assert stamp and stamp["restock_applied"] is True and _row(native)["goods_back_by"] == "u1", _row(native)
+    for _ in range(2):  # an identical press, the sweep: nothing more
+        assert SR.goods_back(native, _row(native), user_id="u3")["status"] == "duplicate"
+        assert SR.finish_stopped_goods_back(native) == 0
+        assert [t["status"] for t in _stock_in_tasks(native)] == ["OPEN"]
+        assert _booked(native) == (1.0, 1.0)
+        assert _cost_back(native) == 600.0  # once: never zero, never twice
+
+
+def test_a_late_press_never_stamps_a_row_another_press_now_holds(native, monkeypatch):
+    """The guard on the late stamp: B took the row over and released it, and
+    C has claimed it before A wakes. A's late stamp lands on neither mark: C's
+    press is C's own to stamp. C finds A's booking (nothing left to book) and
+    records the press; the cost comes back once."""
+    row = _goods_back_only_historical(native)
+    real, real_stale, real_restock, seen = SR.raise_stock_in_task, R._step_stale, SR.restock_refund, {}
+
+    def b_fails(*_a, **_k):
+        raise SR.StockUnreadable("blip")
+
+    def stalls_after_its_task(*a, **k):
+        out = real(*a, **k)
+        if not seen:
+            monkeypatch.setattr(R, "_step_stale", lambda *_a, **_k: True)
+            monkeypatch.setattr(SR, "restock_refund", b_fails)
+            seen["b"] = SR.goods_back(native, _row(native), user_id="u2")
+            monkeypatch.setattr(SR, "restock_refund", real_restock)
+            monkeypatch.setattr(R, "_step_stale", real_stale)
+            # C claims the released row and is still running when A wakes.
+            native.shopify_refund_review.update_one(
+                {"review_id": row["review_id"]}, {"$set": {"goods_back_at": "2026-01-01T00:00:00+00:00",
+                                                          "goods_back_by": "u3"}})
+        return out
+
+    monkeypatch.setattr(SR, "raise_stock_in_task", stalls_after_its_task)
+    assert SR.goods_back(native, row, user_id="u1")["status"] == "stock_in"
+    held = _row(native)
+    assert held.get("goods_restock") is None and held["goods_back_by"] == "u3", held  # C's, untouched
+    assert _cost_back(native) == 0.0  # C has not finished yet
+    assert SR.finish_stopped_goods_back(native) == 1  # C stopped: the sweep finishes it
+    assert _row(native)["goods_restock"]["restock_applied"] is True
+    assert [t["status"] for t in _stock_in_tasks(native)] == ["OPEN"]
+    assert _booked(native) == (1.0, 1.0) and _cost_back(native) == 600.0

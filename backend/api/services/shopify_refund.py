@@ -3771,7 +3771,16 @@ def goods_back(db, review: Dict[str, Any], *, user_id: Optional[str]) -> Dict[st
         # taker's row -- that let a third press run beside the taker. (A
         # unit it landed meanwhile still gives its cost back once: the P&L
         # also reads the unit's own restock audit row.)
-        coll.update_one({"review_id": review_id, "goods_back_at": my_at}, stamp)
+        res = coll.update_one({"review_id": review_id, "goods_back_at": my_at}, stamp)
+        if not getattr(res, "matched_count", 0) and out["restock_applied"] and out["booked_lines"]:
+            # F-1397-P (D140): a historical press taken over while alive whose
+            # taker then RELEASED the row (its own run failed). This press's
+            # booking and task are real, and nobody else records them: the
+            # row read "never pressed", the sweep skips a released row, and
+            # the P&L gave back no cost. Recorded here -- only on a row that
+            # is released and unstamped, never on one another press holds.
+            coll.update_one({"review_id": review_id, "goods_back_at": None, "goods_restock": None},
+                            {"$set": {"goods_restock": out, "goods_back_at": my_at, "goods_back_by": user_id}})
     except Exception:  # noqa: BLE001
         logger.warning("[SHOPIFY_REFUND] goods-back stamp failed for review=%s", review_id,
                        exc_info=True)
