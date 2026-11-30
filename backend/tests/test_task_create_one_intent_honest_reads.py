@@ -383,3 +383,66 @@ def test_a_task_write_that_fails_is_503_never_a_200(world, method, path, body):
     res = client.request(method, path.format(tid=tid), json=body)
     assert res.status_code == 503, (res.status_code, res.text)
     assert db.tasks.find_one({"task_id": tid}) == before
+
+
+def _record_alerts(monkeypatch):
+    sent = []
+
+    async def _notify(_coll, target, task, reason, **_k):
+        sent.append((task.get("task_id"), (target or {}).get("user_id"), reason))
+
+    monkeypatch.setattr(tasks, "notify_escalation", _notify)
+    return sent
+
+
+def test_an_escalation_up_the_ladder_whose_write_fails_is_503_and_alerts_nobody(world, monkeypatch):
+    """Codex #1431 R4 case B: POST /escalate with no named person, write lost.
+    Before: 200 ESCALATED level 1 + an 'Escalated to you' alert while the row
+    stayed OPEN at level 0 with the old assignee."""
+    client, db, state = world
+    sent = _record_alerts(monkeypatch)
+    tid = client.post("/tasks", json=_body("k-ladder")).json()["task_id"]
+    before = db.tasks.find_one({"task_id": tid})
+    state["tasks"].failing.add("update_one")
+    res = client.post(f"/tasks/{tid}/escalate")
+    assert res.status_code == 503, (res.status_code, res.text)
+    assert db.tasks.find_one({"task_id": tid}) == before
+    assert sent == []
+
+
+def test_auto_escalation_never_counts_or_alerts_a_task_whose_write_failed(world, monkeypatch):
+    """Codex #1431 R4 case B2: POST /auto-escalate-overdue with one failing
+    write. Before: 'Auto-escalated 1' and an alert, row still OPEN level 0."""
+    client, db, state = world
+    sent = _record_alerts(monkeypatch)
+    tid = client.post("/tasks", json=_body("k-auto", priority="P0")).json()["task_id"]
+    past = datetime.utcnow() - timedelta(days=3)
+    db.tasks.update_one({"task_id": tid}, {"$set": {"due_at": past, "created_at": past}})
+    before = db.tasks.find_one({"task_id": tid})
+    state["tasks"].failing.add("update_one")
+    res = client.post("/tasks/auto-escalate-overdue?store_id=S1")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["escalated"] == 0 and body["failed"] == 1, body
+    assert db.tasks.find_one({"task_id": tid}) == before
+    assert sent == []
+
+
+def test_a_write_that_may_have_landed_never_claims_nothing_was_changed(world):
+    """Codex #1431 R4 case C: the note landed but its reply was lost. The 503
+    must not say 'Nothing was changed' (a re-press then stores it twice): it
+    tells staff to check the task first (D147 wording)."""
+    client, db, state = world
+    tid = client.post("/tasks", json=_body("k-lost")).json()["task_id"]
+    inner = state["tasks"]._inner
+
+    def _lands_then_loses_reply(*a, **k):
+        inner.update_one(*a, **k)
+        raise AutoReconnect("reply lost (test)")
+
+    state["tasks"].update_one = _lands_then_loses_reply
+    res = client.patch(f"/tasks/{tid}", json={"notes": "Count is seven"})
+    assert res.status_code == 503
+    detail = res.json()["detail"]
+    assert "Nothing was changed" not in detail and "check" in detail.lower(), detail
+    assert [n["text"] for n in db.tasks.find_one({"task_id": tid})["notes_log"]] == ["Count is seven"]

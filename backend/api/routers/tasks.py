@@ -122,12 +122,15 @@ def _named_target(user_id: str, task: dict, *, any_shop: bool = False) -> dict:
 
 
 _TASKS_DOWN = "Task records are not available right now. Try again."
-_NOT_SAVED = "The change could not be saved. Nothing was changed; try again."
+# The repository cannot tell "never written" from "written, reply lost", so
+# the message never claims nothing changed (a re-press would then store a note
+# twice): staff look at the task first (D147 wording; no money/stock effect).
+_NOT_SAVED = "The change could not be confirmed. Open the task to check it before trying again."
 
 
 def _saved(ok) -> None:
-    """A task write that did not land is a 503, never a 200 the screen reads
-    as saved (a note, start, reassignment or escalation that was lost)."""
+    """A task write that was not confirmed is a 503, never a 200 the screen
+    reads as saved (a note, start, reassignment or escalation)."""
     if not ok:
         raise HTTPException(status_code=503, detail=_NOT_SAVED)
 _SOPS_DOWN = "Checklists and SOPs could not be loaded right now. Try again."
@@ -468,9 +471,9 @@ def _escalate_and_reassign(
     merged = merge_into_twin(repo.find_one, task, target, by=by, now=now)
     if merged:
         fields, entry = merged
-        repo.update(
+        _saved(repo.update(
             task.get("task_id"), {**fields, "history": (task.get("history") or []) + [entry]}
-        )
+        ))
         return None
 
     new_level = task.get("escalation_level", 0) + 1
@@ -495,7 +498,8 @@ def _escalate_and_reassign(
         update["escalated_to"] = target["user_id"]
         history_entry["to"] = target["user_id"]
     update["history"] = (task.get("history") or []) + [history_entry]
-    repo.update(task.get("task_id"), update)
+    # Not confirmed -> 503 BEFORE anyone is told "Escalated to you".
+    _saved(repo.update(task.get("task_id"), update))
     return target
 
 
@@ -1734,9 +1738,18 @@ async def auto_escalate_overdue_tasks(
 
     escalated_count = 0
     merged_count = 0
+    failed_count = 0
     for task, reason in breached:
-        # Resolve the next owner up the role ladder + reassign + notify.
-        await _escalate_reassign_notify(repo, task, reason=reason, by="system", now=now)
+        # Resolve the next owner up the role ladder + reassign + notify. A
+        # write that was not confirmed alerts nobody and is counted as failed,
+        # never as escalated; the rest of the pass carries on.
+        try:
+            await _escalate_reassign_notify(repo, task, reason=reason, by="system", now=now)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            failed_count += 1
+            continue
         # The person above already held its twin: it was closed into that one
         # (merge_into_twin) -- counted as such, never as an escalation (R1-50).
         after = repo.find_by_id(task.get("task_id")) or {}
@@ -1748,10 +1761,12 @@ async def auto_escalate_overdue_tasks(
     return {
         "escalated": escalated_count,
         "merged": merged_count,
+        "failed": failed_count,
         "scanned": scanned,
         "truncated": truncated,
         "message": f"Auto-escalated {escalated_count} overdue tasks"
-        + (f"; {merged_count} closed into the one already above them" if merged_count else ""),
+        + (f"; {merged_count} closed into the one already above them" if merged_count else "")
+        + (f"; {failed_count} could not be confirmed, run it again" if failed_count else ""),
     }
 
 
