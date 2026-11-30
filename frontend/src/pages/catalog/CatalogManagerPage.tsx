@@ -229,9 +229,13 @@ function CountsRow({ counts, onRetry }: { counts: CatalogCounts | null; onRetry:
         <div className={sub}>cannot go online</div>
       </Link>
       <div className={card}>
-        <div className={eyebrow}>Live online</div>
+        {/* CAT-08: linked to Shopify is not the same as a shopper can see it
+            -- a Shopify draft is linked (it syncs stock) but not published. */}
+        <div className={eyebrow}>On Shopify</div>
         <div className={figure}>{fmtN(counts?.live)}</div>
-        <div className={sub}>on bettervision.in</div>
+        <div className={sub} data-testid="catalog-counts-published">
+          {fmtN(counts?.published)} published for shoppers · rest are drafts
+        </div>
       </div>
       <div className={card}>
         <div className={eyebrow}>Waiting to push</div>
@@ -244,7 +248,7 @@ function CountsRow({ counts, onRetry }: { counts: CatalogCounts | null; onRetry:
             </button>
           </div>
         ) : (
-          <div className={sub}>queued, needs a human</div>
+          <div className={sub}>queued for the next sync</div>
         )}
       </div>
     </div>
@@ -1204,7 +1208,7 @@ export function CatalogManagerPage({
                           <button
                             type="button"
                             onClick={() => toggleExpanded(family.lead_id)}
-                            className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100"
+                            className="-my-3 -ml-3 flex h-11 w-11 shrink-0 items-center justify-center rounded text-gray-500 hover:bg-gray-100"
                             aria-expanded={isOpen}
                             aria-label={`${isOpen ? 'Hide' : 'Show'} the ${family.count} colours and sizes of ${name}`}
                             data-testid="family-toggle"
