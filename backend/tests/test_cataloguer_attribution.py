@@ -91,12 +91,12 @@ class FakeProductRepo:
         return True
 
     # --- list path ----------------------------------------------------------
-    def find_many(self, flt=None, sort=None, skip=0, limit=100):
+    def find_many(self, flt=None, sort=None, skip=0, limit=100, strict=False):
         self.last_find_many_filter = dict(flt or {})
         rows = [dict(d) for d in self.docs.values() if self._matches(d, flt)]
         return rows[skip : skip + limit]
 
-    def count(self, flt=None):
+    def count(self, flt=None, strict=False):
         return len([d for d in self.docs.values() if self._matches(d, flt)])
 
     @staticmethod
@@ -390,25 +390,25 @@ class FakeListRepo(FakeProductRepo):
                     if not created_by or d.get("created_by") == created_by])
 
     def find_by_brand(self, brand, category=None, *, is_active=True,
-                      created_by=None, skip=0, limit=100):
+                      created_by=None, skip=0, limit=100, strict=False):
         self.calls.append({"branch": "brand", "created_by": created_by})
         return [d for d in self.docs.values()
                 if d.get("brand") == brand
                 and (not created_by or d.get("created_by") == created_by)]
 
     def count_by_brand(self, brand, category=None, *, is_active=True,
-                       created_by=None):
+                       created_by=None, strict=False):
         return len(self.find_by_brand(brand, category, is_active=is_active,
                                       created_by=created_by))
 
     def find_by_category(self, category, active_only=True, *, is_active=True,
-                         created_by=None, skip=0, limit=100):
+                         created_by=None, skip=0, limit=100, strict=False):
         self.calls.append({"branch": "category", "created_by": created_by})
         return [d for d in self.docs.values()
                 if d.get("category") == category
                 and (not created_by or d.get("created_by") == created_by)]
 
-    def count_by_category(self, category, *, is_active=True, created_by=None):
+    def count_by_category(self, category, *, is_active=True, created_by=None, strict=False):
         return len(self.find_by_category(category, is_active=is_active,
                                          created_by=created_by))
 

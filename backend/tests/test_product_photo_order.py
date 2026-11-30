@@ -642,10 +642,10 @@ class _Repo:
     def __init__(self, docs):
         self.docs = docs
 
-    def find_many(self, flt=None, skip=0, limit=100):
+    def find_many(self, flt=None, skip=0, limit=100, strict=False):
         return [dict(d) for d in self.docs]
 
-    def count(self, flt=None):
+    def count(self, flt=None, strict=False):
         return len(self.docs)
 
     def find_by_id(self, pid):

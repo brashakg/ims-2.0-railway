@@ -304,6 +304,7 @@ class ProductRepository(BaseRepository):
         created_by: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
+        strict: bool = False,
     ) -> List[Dict]:
         # Legacy contract preserved: active_only=True -> is_active True filter,
         # active_only=False -> no filter. The keyword-only `is_active` tri-state
@@ -317,6 +318,7 @@ class ProductRepository(BaseRepository):
             sort=[("brand", 1), ("model", 1)],
             skip=skip,
             limit=limit,
+            strict=strict,
         )
 
     def count_by_category(
@@ -325,8 +327,9 @@ class ProductRepository(BaseRepository):
         *,
         is_active: Optional[bool] = True,
         created_by: Optional[str] = None,
+        strict: bool = False,
     ) -> int:
-        return self.count(self._category_filter(category, is_active, created_by))
+        return self.count(self._category_filter(category, is_active, created_by), strict=strict)
 
     def _brand_filter(
         self,
@@ -353,12 +356,14 @@ class ProductRepository(BaseRepository):
         created_by: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
+        strict: bool = False,
     ) -> List[Dict]:
         return self.find_many(
             self._brand_filter(brand, category, is_active, created_by),
             sort=[("model", 1)],
             skip=skip,
             limit=limit,
+            strict=strict,
         )
 
     def count_by_brand(
@@ -368,8 +373,9 @@ class ProductRepository(BaseRepository):
         *,
         is_active: Optional[bool] = True,
         created_by: Optional[str] = None,
+        strict: bool = False,
     ) -> int:
-        return self.count(self._brand_filter(brand, category, is_active, created_by))
+        return self.count(self._brand_filter(brand, category, is_active, created_by), strict=strict)
 
     def _search_extra_filter(
         self,

@@ -133,3 +133,23 @@ def test_failed_product_search_answers_503_and_caches_nothing(monkeypatch):
     client, _ = _product_client(monkeypatch, broken=False)
     ok = client.get("/products", params={"search": "audit", "limit": 11})
     assert ok.status_code == 200 and ok.json()["products"], ok.json()
+
+
+# --- products: the counter's category chips, brand filter and plain list ----
+# Before (Codex verifier, PR-1435): the brand / category / unfiltered branches
+# read fail-soft, answered 200 with no products and cached that empty page, so
+# the POS General Counter said "Nothing in stock matches that." with no Retry
+# during the outage AND after the database was back.
+@pytest.mark.parametrize(
+    "params",
+    [{"category": "FR"}, {"brand": "Audit"}, {}],
+    ids=["category", "brand", "unfiltered"],
+)
+def test_failed_product_list_reads_answer_503_and_cache_nothing(monkeypatch, params):
+    params = {**params, "limit": 13}
+    client, _ = _product_client(monkeypatch, broken=True)
+    res = client.get("/products", params=params)
+    assert res.status_code == 503, res.json()
+    client, _ = _product_client(monkeypatch, broken=False)
+    ok = client.get("/products", params=params)
+    assert ok.status_code == 200 and ok.json()["products"], ok.json()
