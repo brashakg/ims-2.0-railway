@@ -20,6 +20,9 @@ export function DashboardNotifications() {
   const [items, setItems] = useState<AppNotification[]>([]);
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
+  // A failed read is shown as such, never as "all caught up" (F-1411-D).
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -29,11 +32,12 @@ export function DashboardNotifications() {
         if (!alive) return;
         setItems(r.notifications || []);
         setUnread(r.unread_count || 0);
+        setFailed(false);
       })
-      .catch(() => { /* fail-soft: widget just stays empty */ })
+      .catch(() => { if (alive) setFailed(true); })
       .finally(() => alive && setLoaded(true));
     return () => { alive = false; };
-  }, []);
+  }, [attempt]);
 
   // Don't take up dashboard space until we know there's something (or it loaded empty).
   if (!loaded) return null;
@@ -43,7 +47,7 @@ export function DashboardNotifications() {
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
           <Bell className="w-4 h-4" /> Notifications
-          {unread > 0 && (
+          {!failed && unread > 0 && (
             <span className="text-xs font-medium bg-bv-red-100 text-bv-red-700 rounded-full px-2 py-0.5">{unread}</span>
           )}
         </h2>
@@ -52,7 +56,14 @@ export function DashboardNotifications() {
         </Link>
       </div>
 
-      {items.length === 0 ? (
+      {failed ? (
+        <div role="alert" className="text-sm text-red-700 py-2">
+          Notifications could not be loaded just now.{' '}
+          <button type="button" className="underline" onClick={() => setAttempt((a) => a + 1)}>
+            Try again
+          </button>
+        </div>
+      ) : items.length === 0 ? (
         <p className="text-sm text-gray-400 py-2">You're all caught up.</p>
       ) : (
         <ul className="divide-y divide-gray-100">
