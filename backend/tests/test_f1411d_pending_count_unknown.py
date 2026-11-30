@@ -78,3 +78,58 @@ def test_a_lenient_list_is_unchanged():
 
 def test_a_really_empty_inbox_counts_zero():
     assert ApprovalEngine(db=_Flaky()).pending_count(["ADMIN"], ["S1"]) == 0
+
+
+# ---------------------------------------------------------------------------
+# The topbar bell (/notifications), which carries the approval_request
+# notifications ApprovalEngine._notify_approvers writes: a failed read is a
+# 503, never 200 {unread_count: 0} or an empty list (Codex review of #1444).
+# ---------------------------------------------------------------------------
+
+
+def _bell(monkeypatch, coll):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from api.routers import notifications
+    from api.routers.auth import get_current_user
+
+    app = FastAPI()
+    app.include_router(notifications.router, prefix="/notifications")
+
+    async def _user():
+        return {"user_id": "U-ADMIN", "roles": ["ADMIN"]}
+
+    app.dependency_overrides[get_current_user] = _user
+    monkeypatch.setattr(notifications, "_coll", lambda: coll)
+    return TestClient(app)
+
+
+def _bell_db():
+    coll = mongomock.MongoClient().db.get_collection("notifications")
+    coll.insert_many([
+        {"notification_id": f"N{i}", "user_id": "U-ADMIN", "status": "PENDING",
+         "type": "approval_request", "created_at": datetime(2026, 11, 30, 9, i)}
+        for i in range(3)])
+    return coll
+
+
+class _DeadColl:
+    def find(self, *_a, **_k):
+        raise RuntimeError("server selection timeout")
+
+    count_documents = find
+
+
+@pytest.mark.parametrize("coll", [_DeadColl(), None], ids=["read_fails", "db_down"])
+def test_bell_read_failure_is_unknown_not_zero(monkeypatch, coll):
+    client = _bell(monkeypatch, coll)
+    assert client.get("/notifications/unread-count").status_code == 503
+    assert client.get("/notifications", params={"limit": 20}).status_code == 503
+
+
+def test_bell_healthy_read_gives_the_true_count(monkeypatch):
+    client = _bell(monkeypatch, _bell_db())
+    assert client.get("/notifications/unread-count").json() == {"unread_count": 3}
+    body = client.get("/notifications", params={"limit": 20}).json()
+    assert body["unread_count"] == 3 and len(body["notifications"]) == 3

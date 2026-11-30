@@ -34,6 +34,12 @@ def _not_snoozed(now: datetime) -> dict:
     }
 
 
+# F-1411-D: the bell carries the approval requests (approval_request rows), so
+# a read that failed is UNKNOWN: a 503 the bell shows as "could not load",
+# never 200 with a count of 0 or an empty list (the false-zero class).
+_UNREADABLE = "Notifications could not be read just now"
+
+
 def _coll():
     db = get_db()
     if db is None or not getattr(db, "is_connected", True):
@@ -62,8 +68,10 @@ async def list_notifications(
     """
     col = _coll()
     uid = current_user.get("user_id")
-    if col is None or not uid:
+    if not uid:
         return {"notifications": [], "unread_count": 0, "total": 0}
+    if col is None:
+        raise HTTPException(status_code=503, detail=_UNREADABLE)
 
     now = utc_now_naive()
     base = {"user_id": uid}
@@ -80,7 +88,7 @@ async def list_notifications(
         )
         total = col.count_documents(base)
     except Exception:
-        return {"notifications": [], "unread_count": 0, "total": 0}
+        raise HTTPException(status_code=503, detail=_UNREADABLE)
 
     return {"notifications": items, "unread_count": unread, "total": total}
 
@@ -90,8 +98,10 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
     """Lightweight badge poll."""
     col = _coll()
     uid = current_user.get("user_id")
-    if col is None or not uid:
+    if not uid:
         return {"unread_count": 0}
+    if col is None:
+        raise HTTPException(status_code=503, detail=_UNREADABLE)
     try:
         n = col.count_documents(
             {
@@ -101,7 +111,7 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
             }
         )
     except Exception:
-        n = 0
+        raise HTTPException(status_code=503, detail=_UNREADABLE)
     return {"unread_count": n}
 
 

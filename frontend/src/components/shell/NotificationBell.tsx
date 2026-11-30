@@ -31,7 +31,11 @@ export function NotificationBell() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[]>([]);
-  const [unread, setUnread] = useState(0);
+  // F-1411-D: null = the count could not be read. The bell carries the
+  // approval requests, so an unread count is never shown as 0 (or kept at
+  // its last number) when the read failed.
+  const [unread, setUnread] = useState<number | null>(0);
+  const [listFailed, setListFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -40,7 +44,7 @@ export function NotificationBell() {
       const res = await notificationsApi.unreadCount();
       setUnread(res?.unread_count ?? 0);
     } catch {
-      /* offline / unauthed — leave count as-is */
+      setUnread(null);
     }
   }, []);
 
@@ -66,8 +70,11 @@ export function NotificationBell() {
       const res = await notificationsApi.list({ limit: 20 });
       setItems(res?.notifications || []);
       setUnread(res?.unread_count ?? 0);
+      setListFailed(false);
     } catch {
       setItems([]);
+      setListFailed(true);
+      setUnread(null);
     } finally {
       setLoading(false);
     }
@@ -105,7 +112,29 @@ export function NotificationBell() {
         style={{ position: 'relative' }}
       >
         <Icon.bell />
-        {unread > 0 && (
+        {unread === null && (
+          <span
+            aria-label="Unread count could not be loaded"
+            title="Unread count could not be loaded"
+            style={{
+              position: 'absolute',
+              top: 2,
+              right: 2,
+              minWidth: 15,
+              height: 15,
+              borderRadius: 9,
+              background: 'var(--ink-4, #9CA3AF)',
+              color: '#fff',
+              fontSize: 9.5,
+              fontWeight: 700,
+              lineHeight: '15px',
+              textAlign: 'center',
+            }}
+          >
+            ?
+          </span>
+        )}
+        {unread !== null && unread > 0 && (
           <span
             aria-label={`${unread} unread`}
             style={{
@@ -157,7 +186,7 @@ export function NotificationBell() {
             }}
           >
             <strong style={{ font: '600 13px var(--font-sans)', color: 'var(--ink)' }}>
-              Notifications{unread > 0 ? ` (${unread})` : ''}
+              Notifications{unread !== null && unread > 0 ? ` (${unread})` : ''}
             </strong>
           </div>
 
@@ -165,6 +194,15 @@ export function NotificationBell() {
             {loading ? (
               <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-4)', fontSize: 12 }}>
                 Loading…
+              </div>
+            ) : listFailed ? (
+              <div role="alert" style={{ padding: 20, textAlign: 'center', color: '#B91C1C', fontSize: 12 }}>
+                Notifications could not be loaded just now.
+                <div style={{ marginTop: 8 }}>
+                  <button type="button" className="btn-secondary text-sm" onClick={loadList}>
+                    Try again
+                  </button>
+                </div>
               </div>
             ) : items.length === 0 ? (
               <div style={{ padding: 24, textAlign: 'center', color: 'var(--ink-4)', fontSize: 12 }}>
