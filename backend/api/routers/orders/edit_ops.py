@@ -468,18 +468,22 @@ async def settle(op: dict, after: dict, repo) -> bool:
 def _points_task(order: dict, regated: dict) -> bool:
     """Points a bill no longer earns, already spent by the customer, are on the
     Tasks board while they stand (not only in a log), and IMS closes the task
-    once the edit's claw has landed. Closing it by hand waives points, so it is a
+    once nothing is owed. Closing it by hand waives points, so it is a
     head-office item (D81): an ADMIN holds it (a SUPERADMIN if there is none) and
     only ADMIN/SUPERADMIN may close it (tasks._ensure_may_close).
 
+    The open task says what is owed NOW (verifier 11-30): a later edit that
+    changes the figure rewrites it, and IMS closes it saying what happened --
+    "took back" only when a claw landed, never when a later edit simply made
+    the bill earn its points again.
+
     Returns whether the board now says what it must (Codex r8 R8-A). False --
-    the task could not be written, closed or read -- keeps the edit OPEN: that
-    row is the obligation, and the next runner (the sweep, or either edit door's
-    finish_landed, a revised invoice's identical replay included) raises it. A
-    task already open on this bill is the handoff: nothing is raised beside it.
-    Never raises, never stops a settle."""
+    the task could not be written, rewritten, closed or read -- keeps the edit
+    OPEN: that row is the obligation, and the next runner (the sweep, or either
+    edit door's finish_landed, a revised invoice's identical replay included)
+    finishes it. Never raises, never stops a settle."""
     from ...dependencies import get_task_repository
-    from ...services.task_triggers import _person_holding, active_tasks, create_system_task
+    from ...services.task_triggers import _ACTIVE, _person_holding, active_tasks, create_system_task
     from ..loyalty import POINTS_UNCLAWED_REF
     from ..returns import _close_task as close
 
@@ -490,18 +494,17 @@ def _points_task(order: dict, regated: dict) -> bool:
     try:
         repo = get_task_repository()
         if regated.get("ok"):
-            close(ref, {"user_id": "system"}, "IMS took back the points this bill no longer earns.")
+            standing = active_tasks(repo, ref) if repo is not None else []
+            if standing:
+                close(ref, {"user_id": "system"}, _closing_note(regated, standing))
             return repo is None or not active_tasks(repo, ref)
         if repo is None:
             return _ops() is None  # no database at all: nothing to keep open
-        if active_tasks(repo, ref):
-            return True
         number, points = order.get("order_number") or order_id, regated.get("delta")
         owed = reason == "claw_move_underflow"
-        create_system_task(
-            repo,
-            title=f"Order {number}: {points} loyalty points not yet taken back",
-            description=(
+        said = {
+            "title": f"Order {number}: {points} loyalty points not yet taken back",
+            "description": (
                 f"An edit of order {number} lowered the points it earns by {points}, but customer "
                 f"{order.get('customer_id')} had already spent them. "
                 + ("IMS has recorded taking them back and takes them as soon as the customer's "
@@ -509,6 +512,26 @@ def _points_task(order: dict, regated: dict) -> bool:
                    "IMS has not taken them back. Head office decides what to do; only an admin "
                    "can close this task, and IMS closes it if a later edit takes them back.")
             ),
+        }
+
+        def says_it(task: dict) -> bool:
+            pay = task.get("payload") or {}
+            return (task.get("title") == said["title"] and pay.get("points") == points
+                    and pay.get("owed") is owed)
+
+        standing = active_tasks(repo, ref)
+        if standing:
+            if all(says_it(t) for t in standing):
+                return True
+            repo.collection.update_many(
+                {"source_ref": ref, "status": {"$in": sorted(_ACTIVE)}},
+                {"$set": {**said, "payload.points": points, "payload.owed": owed,
+                          "updated_at": utc_now_naive()}},
+            )
+            return all(says_it(t) for t in active_tasks(repo, ref))
+        create_system_task(
+            repo,
+            **said,
             priority="P2",
             category="Accounts",
             store_id=order.get("store_id"),
@@ -525,6 +548,17 @@ def _points_task(order: dict, regated: dict) -> bool:
     except Exception as exc:  # noqa: BLE001 -- owed: the row stays OPEN
         logger.warning("[LOYALTY] points task of order %s not settled: %s", order_id, exc)
         return False
+
+
+def _closing_note(regated: dict, standing: List[dict]) -> str:
+    """What IMS says when it closes the points task: "took back" only when a
+    claw landed now, or the task's own recorded claw (owed) has since moved."""
+    if regated.get("clawed") or any((t.get("payload") or {}).get("owed") for t in standing):
+        return "IMS took back the points this bill no longer earns."
+    if regated.get("skipped_reason") == "already_reversed":
+        return ("The bill was cancelled or returned: its points are handled by that reversal; "
+                "IMS took nothing back for this edit.")
+    return "A later edit means this bill no longer owes these points; IMS took nothing back."
 
 
 def _points_task_id(repo, ref: str) -> Optional[str]:

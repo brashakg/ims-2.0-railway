@@ -172,3 +172,71 @@ def test_a_later_edit_raises_it_again_after_an_admin_closed_it(boards):
     assert _points_task(dict(ORDER), dict(SPENT)) is True
     rows = sorted(t["status"] for t in boards.tasks.find({"source_ref": REF}))
     assert rows == ["COMPLETED", "OPEN"]
+
+
+# Verifier 11-30 (D81 stale figure): the open task says what head office must
+# decide NOW. A later edit that changes the points owed rewrites its figure;
+# a later edit after which nothing is owed closes it saying what happened,
+# never "IMS took back" when nothing was taken.
+
+TOOK = "IMS took back the points this bill no longer earns."
+
+
+def _row(db):
+    rows = list(db.tasks.find({"source_ref": REF}))
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_a_later_edit_rewrites_the_figure_on_the_open_task(boards):
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(ORDER), dict(SPENT)) is True
+    assert _points_task(dict(ORDER), {**SPENT, "delta": 20}) is True
+    row = _row(boards)
+    assert row["status"] == "OPEN"
+    assert "20 loyalty points" in row["title"] and "by 20" in row["description"]
+    assert row["payload"]["points"] == 20 and row["payload"]["owed"] is False
+    # The claw recorded but not yet moved: the task now says IMS takes them.
+    assert _points_task(dict(ORDER), {"ok": False, "reason": "claw_move_underflow", "delta": 20}) is True
+    row = _row(boards)
+    assert row["payload"]["owed"] is True and "IMS has recorded taking them back" in row["description"]
+
+
+def test_a_figure_that_could_not_be_rewritten_keeps_the_edit_owed(boards, monkeypatch):
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(ORDER), dict(SPENT)) is True
+    kind = type(boards.tasks)
+    real = kind.update_many
+
+    def refused(self, *a, **k):
+        if self.name == "tasks":
+            raise ConnectionError("tasks unreachable")
+        return real(self, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(kind, "update_many", refused)
+        assert _points_task(dict(ORDER), {**SPENT, "delta": 20}) is False
+    assert _row(boards)["payload"]["points"] == 10
+    assert _points_task(dict(ORDER), {**SPENT, "delta": 20}) is True
+    assert _row(boards)["payload"]["points"] == 20
+
+
+@pytest.mark.parametrize("raised,settled,taken", [
+    (SPENT, {"ok": True, "clawed": 10}, True),          # the balance now covered it
+    (SPENT, {"ok": True, "clawed": 0}, False),          # a later edit: the bill earns them again
+    ({"ok": False, "reason": "claw_move_underflow", "delta": 10},
+     {"ok": True, "clawed": 0}, True),                  # the recorded claw's move landed
+    (SPENT, {"ok": True, "clawed": 0, "skipped_reason": "already_reversed"}, False),
+])
+def test_the_closing_note_says_what_happened(boards, raised, settled, taken):
+    from api.routers.orders.edit_ops import _points_task
+
+    assert _points_task(dict(ORDER), dict(raised)) is True
+    assert _points_task(dict(ORDER), dict(settled)) is True
+    row = _row(boards)
+    assert row["status"] == "COMPLETED" and row["completed_by"] == "system"
+    assert (row["completion_notes"] == TOOK) is taken, row["completion_notes"]
+    if not taken:
+        assert "took nothing back" in row["completion_notes"]
