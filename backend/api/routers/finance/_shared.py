@@ -913,7 +913,8 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
     lines; never a lines-less note (the whole-order note made from
     amount-only refunds included), a goodwill or shipping refund, or a
     Shopify line not restocked unless Goods back brought it back -- that one
-    dated when the goods landed, max(note, Goods back) (D64). A live Shopify
+    dated when the goods landed, max(note, Goods back) (D64); a press taken
+    over while it ran is dated by its own goods_booked entry (F-1397-P). A live Shopify
     refund's cost comes back only for the units its order-line mark says it
     booked, so a piece the counter also took back gives its cost once,
     whichever door ran first (D65, D66).
@@ -953,8 +954,10 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
         if refund_ids:
             for row in db.get_collection("shopify_refund_review").find(
                 {"shopify_refund_id": {"$in": refund_ids},
-                 "$or": [{"goods_restock.restock_applied": True}, {"goods_landed.0": {"$exists": True}}]},
-                {"_id": 0, "shopify_refund_id": 1, "goods_back_at": 1, "goods_restock": 1, "goods_landed": 1},
+                 "$or": [{"goods_restock.restock_applied": True}, {"goods_landed.0": {"$exists": True}},
+                         {"goods_booked.0": {"$exists": True}}]},
+                {"_id": 0, "shopify_refund_id": 1, "goods_back_at": 1, "goods_restock": 1, "goods_landed": 1,
+                 "goods_booked": 1},
             ):
                 at = parse_event_utc_naive(row.get("goods_back_at"))
                 rs = row.get("goods_restock") or {}
@@ -963,10 +966,14 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                 landed += [(e.get("stock_id"), parse_event_utc_naive(e.get("at")))
                            for e in row.get("goods_landed") or [] if isinstance(e, dict)]
                 goods.setdefault(row["shopify_refund_id"], []).extend(landed)
-                if rs.get("restock_applied"):
+                # A historical press taken over while it ran (F-1397-P): its
+                # own record, kept beside the row's stamp.
+                late = [(parse_event_utc_naive(e.get("at")), e.get("booked_lines"))
+                        for e in row.get("goods_booked") or [] if isinstance(e, dict)]
+                for p_at, booked in ([(at, rs.get("booked_lines"))] if rs.get("restock_applied") else []) + late:
                     pressed.setdefault(row["shopify_refund_id"], []).extend(
-                        (b, at) for b in rs.get("booked_lines") or [] if isinstance(b, dict))
-                times = [t for t in [at] + [t for _s, t in landed] if t is not None]
+                        (b, p_at) for b in booked or [] if isinstance(b, dict))
+                times = [t for t in [at] + [t for _s, t in landed] + [t for t, _b in late] if t is not None]
                 if times:
                     goods_at[row["shopify_refund_id"]] = min(times)
         # When each piece a return's restock put back landed, whichever door

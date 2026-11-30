@@ -3772,15 +3772,20 @@ def goods_back(db, review: Dict[str, Any], *, user_id: Optional[str]) -> Dict[st
         # unit it landed meanwhile still gives its cost back once: the P&L
         # also reads the unit's own restock audit row.)
         res = coll.update_one({"review_id": review_id, "goods_back_at": my_at}, stamp)
-        if not getattr(res, "matched_count", 0) and out["restock_applied"] and out["booked_lines"]:
-            # F-1397-P (D140): a historical press taken over while alive whose
-            # taker then RELEASED the row (its own run failed). This press's
-            # booking and task are real, and nobody else records them: the
-            # row read "never pressed", the sweep skips a released row, and
-            # the P&L gave back no cost. Recorded here -- only on a row that
-            # is released and unstamped, never on one another press holds.
-            coll.update_one({"review_id": review_id, "goods_back_at": None, "goods_restock": None},
-                            {"$set": {"goods_restock": out, "goods_back_at": my_at, "goods_back_by": user_id}})
+        if not getattr(res, "matched_count", 0) and out["restock_applied"] and order.get("historical"):
+            # F-1397-P (D140): a historical press taken over while alive. Its
+            # booking and task are real (or it found them made: booked_lines
+            # []), and no unit or audit row dates them -- so this press is
+            # recorded whichever way its taker went. A released, unstamped row
+            # takes it as its stamp; a row another press holds (its taker
+            # still running, which may yet release) keeps it in goods_booked,
+            # never in that press's stamp. The P&L reads both, capped at the
+            # line's mark: the cost comes back once, never zero.
+            late = coll.update_one({"review_id": review_id, "goods_back_at": None, "goods_restock": None},
+                                   {"$set": {"goods_restock": out, "goods_back_at": my_at, "goods_back_by": user_id}})
+            if not getattr(late, "matched_count", 0):
+                coll.update_one({"review_id": review_id}, {"$push": {"goods_booked": {
+                    "at": my_at, "by": user_id, "booked_lines": out["booked_lines"]}}})
     except Exception:  # noqa: BLE001
         logger.warning("[SHOPIFY_REFUND] goods-back stamp failed for review=%s", review_id,
                        exc_info=True)
