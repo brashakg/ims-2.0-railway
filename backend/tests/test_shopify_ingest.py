@@ -1506,7 +1506,7 @@ def test_two_sweeps_at_once_raise_one_mismatch_task_and_both_stamp(wired, monkey
                                {"$unset": {"shopify_totals_check.task_raised": ""}})
     shopify_ingest._raise_total_mismatch_task(wired["db"], dict(doc))  # sweep 2, same read
     assert [t["task_id"] for t in task_repo.created] == [
-        f"TSK-TMM-{doc['order_id']}-95000-99900"]
+        f"TSK-TMM-{doc['order_id']}-E0-95000-99900"]
     after = wired["orders"].find_one({"order_id": doc["order_id"]})
     assert after["shopify_totals_check"]["task_raised"] is True
 
@@ -1585,7 +1585,7 @@ def test_more_edits_keep_one_task_and_an_edit_back_clears_the_gate(wired, monkey
     tasks = _mismatch_tasks(task_repo, order)
     oid = order["order_id"]
     assert [t["task_id"] for t in tasks] == [
-        f"TSK-TMM-{oid}-60000-109800", f"TSK-TMM-{oid}-65000-109800"]
+        f"TSK-TMM-{oid}-E1-60000-109800", f"TSK-TMM-{oid}-E2-65000-109800"]
     assert order["shopify_totals_check"]["task_raised"] is True
     # The same Rs 650 body delivered again is the same episode: no third.
     _edit(wired, payload, "650.00", minute=3)
@@ -1595,6 +1595,31 @@ def test_more_edits_keep_one_task_and_an_edit_back_clears_the_gate(wired, monkey
     assert order["shopify_totals_check"]["status"] == "MATCH"
     assert cod_collectable(order) == 1098.0
     assert len(_mismatch_tasks(task_repo, order)) == 2
+
+
+def test_a_pair_seen_before_is_a_new_episode_after_another_state(wired, monkeypatch):
+    """1397-P1 of PR #1444's review: a mismatch pair that comes BACK after a
+    different pair (or a MATCH) in between, its first task closed, is a new
+    episode with its own task; a fixed id per pair alone met the closed old
+    task and stamped task_raised with no open task (the alert lost). The
+    fake repo reports no active task, as after an admin closed each one."""
+    payload, order, task_repo = _cod_booked(wired, monkeypatch, 7122)
+    oid = order["order_id"]
+    _edit(wired, payload, "600.00", minute=1)  # episode 1 (closed)
+    _edit(wired, payload, "650.00", minute=2)  # episode 2 (closed)
+    order = _edit(wired, payload, "600.00", minute=3)  # Rs 600 again
+    assert [t["task_id"] for t in _mismatch_tasks(task_repo, order)] == [
+        f"TSK-TMM-{oid}-E1-60000-109800", f"TSK-TMM-{oid}-E2-65000-109800",
+        f"TSK-TMM-{oid}-E3-60000-109800"]
+    assert order["shopify_totals_check"]["task_raised"] is True
+
+    _edit(wired, payload, "1098.00", minute=4)  # MATCH keeps the count
+    order = _edit(wired, payload, "600.00", minute=5)  # and Rs 600 once more
+    assert order["shopify_totals_check"]["episode"] == 4
+    assert len(_mismatch_tasks(task_repo, order)) == 4
+    # The same body again is the same run: no fifth.
+    _edit(wired, payload, "600.00", minute=6)
+    assert len(_mismatch_tasks(task_repo, order)) == 4
 
 
 @pytest.mark.parametrize("status,over", [

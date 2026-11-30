@@ -442,13 +442,15 @@ def _raise_total_mismatch_task(db, order: Dict[str, Any]) -> None:
 
         repo = get_task_repository()
         ref = f"online_total_mismatch:{order_id}"
-        # ONE id per mismatch EPISODE (this order, this pair of totals), the
-        # insert-once rule (D128(1)): two sweeps at once raise it once, the
-        # database refusing the copy. A later, DIFFERENT pair is a new episode
-        # with its own id, so it is never swallowed by a closed old task.
+        # ONE id per mismatch EPISODE (this order, the episode number the
+        # re-check gives an unbroken run of one pair of totals, that pair),
+        # the insert-once rule (D128(1)): two sweeps at once raise it once,
+        # the database refusing the copy. A later mismatch is a new episode
+        # with its own id, even a pair seen before, so it is never swallowed
+        # by a closed old task (online_order_mapper._edit_recheck).
         task_id = (
-            f"TSK-TMM-{order_id}-{_paise(check.get('shopify_total'))}"
-            f"-{_paise(check.get('ims_total'))}"
+            f"TSK-TMM-{order_id}-E{int(check.get('episode') or 0)}"
+            f"-{_paise(check.get('shopify_total'))}-{_paise(check.get('ims_total'))}"
         )
         created = create_system_task(
             repo,

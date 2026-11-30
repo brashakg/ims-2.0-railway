@@ -759,10 +759,14 @@ def _edit_recheck(
     (delivery_gate.cod_collectable). A refund on an unpaid COD order moves no
     money, the buyer simply owes less, so it stays a MISMATCH and the courier
     never collects the old, higher IMS balance. Once the goods are out
-    (returns) there is no re-check. One task per mismatch episode (the same
-    pair of totals): task_raised carries over only while the pair is
-    unchanged; a different pair is a new episode and raises its own task
-    (a lost alert is worse than a duplicate)."""
+    (returns) there is no re-check. One task per mismatch EPISODE: an
+    unbroken run of the same pair of totals. task_raised carries over only
+    while that run lasts; any other MISMATCH (a different pair, or a pair seen
+    before but after a MATCH or another pair in between) is a new episode,
+    numbered on from the last (`episode`, kept on MATCH checks too), and
+    raises its own task (a lost alert is worse than a duplicate). Two sweeps
+    reading the same stored check number it the same, so the episode's fixed
+    task id still makes them raise it once."""
     from .online_order_status import BOOKED_STATUSES, GOODS_OUT
     from .shopify_ingest import _totals_check
 
@@ -773,12 +777,17 @@ def _edit_recheck(
     if check["status"] == "UNCHECKED":
         return None
     old = existing.get("shopify_totals_check")
-    if (
-        isinstance(old, dict)
-        and old.get("task_raised")
+    old = old if isinstance(old, dict) else {}
+    same_run = (
+        old.get("status") == "MISMATCH"
         and old.get("shopify_total") == check.get("shopify_total")
         and old.get("ims_total") == check.get("ims_total")
-    ):
+    )
+    episode = int(old.get("episode") or 0)
+    if check["status"] == "MISMATCH" and not same_run:
+        episode += 1
+    check["episode"] = episode
+    if same_run and old.get("task_raised"):
         check["task_raised"] = True
     return check
 
