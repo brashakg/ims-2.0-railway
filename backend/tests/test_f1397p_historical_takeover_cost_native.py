@@ -316,3 +316,48 @@ def test_a_stalled_press_that_wakes_while_its_taker_still_runs_keeps_its_cost_ba
         assert [t["status"] for t in _stock_in_tasks(native)] == ["OPEN"]
         assert _booked(native) == (1.0, 1.0) and native.stock_units.count_documents({}) == 0
         assert _cost_back(native) == 600.0  # once: never zero, never twice
+
+
+def test_a_late_press_that_booked_nothing_never_closes_a_row_whose_takers_booking_has_no_task(native, monkeypatch):
+    """Reviewer schedule (must-fix on this PR): A claims, stalls; B takes the
+    row over. A wakes and settles before B books (nothing to settle); B books
+    the line and its stock-in task is NOT saved (insert and read-back both
+    fail), so B releases the row and its booking stays (D129(1)); A's cap is
+    then 0 -- A booked nothing, 'applied' with booked_lines []. A's late
+    stamp took the released row as its own: the row read done ('duplicate'),
+    the sweep skipped it, and B's frame never got its stock-in task. Now a
+    released row is taken as a late press's stamp only when no booking of the
+    refund lacks its task: the row stays pressable and the next press raises
+    B's task under B's fixed id (one task, the cost once)."""
+    row = _goods_back_only_historical(native)
+    real_settle, real_task, real_stale, seen = SR.settle_bookings, SR.raise_stock_in_task, R._step_stale, {}
+
+    def not_saved(*_a, **_k):
+        return {"applied": False, "reason": "stock_in_task_not_saved"}
+
+    def a_settles_then_b_runs(*a, **k):
+        out = real_settle(*a, **k)
+        if not seen:
+            seen["a_settled"] = True
+            monkeypatch.setattr(R, "_step_stale", lambda *_a, **_k: True)
+            monkeypatch.setattr(SR, "raise_stock_in_task", not_saved)
+            seen["b"] = SR.goods_back(native, _row(native), user_id="u2")
+            monkeypatch.setattr(SR, "raise_stock_in_task", real_task)
+            monkeypatch.setattr(R, "_step_stale", real_stale)
+            seen["after_b"] = dict(_row(native))
+        return out
+
+    monkeypatch.setattr(SR, "settle_bookings", a_settles_then_b_runs)
+    a = SR.goods_back(native, row, user_id="u1")
+    assert seen["b"]["status"] == "not_restocked" and seen["after_b"].get("goods_back_at") is None, seen
+    assert a["restock_applied"] is True and not a["booked_lines"], a
+    assert _booked(native) == (1.0, 1.0) and not _stock_in_tasks(native)  # B's booking, no task
+    assert _row(native).get("goods_restock") is None, _row(native)  # still pressable
+    out = SR.goods_back(native, _row(native), user_id="u3")  # the next press raises B's task
+    assert out["status"] == "stock_in" and _row(native)["goods_restock"]["restock_applied"] is True, out
+    for _ in range(2):  # an identical press, the sweep: nothing more
+        assert SR.goods_back(native, _row(native), user_id="u4")["status"] == "duplicate"
+        assert SR.finish_stopped_goods_back(native) == 0
+        assert [t["status"] for t in _stock_in_tasks(native)] == ["OPEN"]
+        assert _booked(native) == (1.0, 1.0) and native.stock_units.count_documents({}) == 0
+        assert _cost_back(native) == 600.0  # once: never zero, never twice

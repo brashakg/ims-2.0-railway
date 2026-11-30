@@ -3593,6 +3593,18 @@ def _booked_for(order: Dict[str, Any], refund_id: str) -> bool:
                for it in order.get("items") or [] if isinstance(it, dict))
 
 
+def _bookings_all_tasked(order: Dict[str, Any], refund_id: str) -> bool:
+    """True when every booking of `refund_id` on the order's lines (read
+    again) has its stock-in task (stock_in_ref of its run): nothing is left
+    for a later press to settle. Unreadable: False (the row stays pressable)."""
+    try:
+        runs = {got[0] for _it, _t, got in _refund_tokens(_with_fresh_lines(order), refund_id)}
+        return all(task_on(_task_repo(), stock_in_ref(refund_id, run)) is not None for run in runs)
+    except Exception:  # noqa: BLE001
+        logger.warning("[SHOPIFY_REFUND] bookings of refund=%s unreadable", refund_id, exc_info=True)
+        return False
+
+
 def _close_blocked_task(tasks: Any, refund_id: Optional[str], return_id: Optional[str] = None) -> None:
     """Close the blocked-restock task (returns._raise_restock_blocked_task) of
     this return (or this refund's): the re-run it asked for has booked the
@@ -3781,8 +3793,12 @@ def goods_back(db, review: Dict[str, Any], *, user_id: Optional[str]) -> Dict[st
             # still running, which may yet release) keeps it in goods_booked,
             # never in that press's stamp. The P&L reads both, capped at the
             # line's mark: the cost comes back once, never zero.
+            # Only while every booking of the refund has its stock-in task: a
+            # booking another press left with no task keeps the row released,
+            # so the next press raises that task (settle_bookings, D129(1)).
             late = coll.update_one({"review_id": review_id, "goods_back_at": None, "goods_restock": None},
-                                   {"$set": {"goods_restock": out, "goods_back_at": my_at, "goods_back_by": user_id}})
+                                   {"$set": {"goods_restock": out, "goods_back_at": my_at, "goods_back_by": user_id}}
+                                   ) if _bookings_all_tasked(order, refund_id) else None
             if not getattr(late, "matched_count", 0):
                 coll.update_one({"review_id": review_id}, {"$push": {"goods_booked": {
                     "at": my_at, "by": user_id, "booked_lines": out["booked_lines"]}}})
