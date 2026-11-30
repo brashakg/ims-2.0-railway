@@ -305,7 +305,7 @@ def test_a_stale_answer_matches_no_task_a_newer_bill_wrote(boards):
     assert _points_task(dict(V1), {"ok": True, "clawed": 0}) is False
     assert _points_task(dict(V1), dict(SPENT)) is False
     row = _row(boards)
-    assert (row["status"], row["payload"]["points"], row["payload"]["bill_ops"]) == ("OPEN", 20, 2), row
+    assert (row["status"], row["payload"]["points"], row["payload"].get("bill_ops")) == ("OPEN", 20, 2), row
     # The answer about the bill as it stands still closes it, truthfully.
     assert _points_task(dict(V2), {"ok": True, "clawed": 0}) is True
     assert _row(boards)["status"] == "COMPLETED"
@@ -340,3 +340,26 @@ def test_a_stale_answer_raises_no_task(boards):
 
     assert _points_task(dict(V1), dict(SPENT), _Bills(V2)) is False
     assert boards.tasks.count_documents({"source_ref": REF}) == 0
+
+
+def test_a_stale_runner_that_wins_the_insert_is_rewritten_by_the_newer_one(boards, monkeypatch):
+    """Two runners read 'no task yet'; the one about the OLDER bill (10 owed)
+    lands its insert inside the newer one's window (20 owed). Before, the newer
+    runner read back 'a task is there' and settled on the smaller figure. Now
+    its read-back must say ITS figure, so it rewrites the stale one."""
+    from api.routers.orders.edit_ops import _points_task
+
+    kind = type(boards.tasks)
+    real, other = kind.insert_one, []
+
+    def insert(self, doc, *a, **k):
+        if self.name == "tasks" and not other:
+            other.append(None)
+            other[0] = _points_task(dict(V1), dict(SPENT))  # the stale runner lands first
+        return real(self, doc, *a, **k)
+
+    monkeypatch.setattr(kind, "insert_one", insert)
+    assert _points_task(dict(V2), {**SPENT, "delta": 20}) is True
+    assert other == [True]
+    row = _row(boards)
+    assert (row["status"], row["payload"]["points"], row["payload"].get("bill_ops")) == ("OPEN", 20, 2), row
