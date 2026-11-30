@@ -153,3 +153,39 @@ def test_failed_product_list_reads_answer_503_and_cache_nothing(monkeypatch, par
     client, _ = _product_client(monkeypatch, broken=False)
     ok = client.get("/products", params=params)
     assert ok.status_code == 200 and ok.json()["products"], ok.json()
+
+
+# --- database not connected at all (verifier, PR-1435 round 3) --------------
+# Before: in production with Mongo disconnected, get_*_repository() returns
+# None and these routes answered 200 with empty lists while login still worked
+# from the token -- the palette said "No customer / order / product matches"
+# and the till said "No customers found". Not connected is a failed read: 503.
+@pytest.fixture
+def no_db(monkeypatch):
+    from api.routers import products as prod_mod
+
+    monkeypatch.setattr(cust_mod, "get_customer_repository", lambda: None)
+    monkeypatch.setattr(order_lists, "get_order_repository", lambda: None)
+    monkeypatch.setattr(prod_mod, "get_product_repository", lambda: None)
+
+
+@pytest.mark.parametrize("user", [MANAGER, ADMIN], ids=["store-manager", "admin"])
+def test_disconnected_customer_and_order_reads_answer_503(no_db, user):
+    for call in _customer_calls(user) + _order_calls(user):
+        with pytest.raises(HTTPException) as e:
+            asyncio.run(call())
+        assert e.value.status_code == 503
+
+
+@pytest.mark.parametrize("params", [{"search": "audiq"}, {}], ids=["search", "plain"])
+def test_disconnected_product_reads_answer_503(no_db, params):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.routers import products as prod_mod
+    from api.routers.auth import get_current_user
+
+    app = FastAPI()
+    app.include_router(prod_mod.router, prefix="/products")
+    app.dependency_overrides[get_current_user] = lambda: MANAGER
+    res = TestClient(app).get("/products", params={**params, "limit": 17})
+    assert res.status_code == 503, res.json()

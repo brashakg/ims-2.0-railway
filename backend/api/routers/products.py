@@ -1231,7 +1231,10 @@ async def list_products(
         cache.set(cache_key, result, ttl=cache.TTL_MEDIUM)
         return _stamped(result)
 
-    return {"products": [], "total": 0, "total_count": 0}
+    # R16: no database connection is a failed read (503), never "no products".
+    raise HTTPException(
+        status_code=503, detail="Products could not be read right now. Try again."
+    )
 
 
 def _read_product_page(repo, *, search, brand, category, filtered_active, default_active,

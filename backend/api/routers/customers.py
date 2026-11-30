@@ -846,8 +846,8 @@ async def list_customers(
         result["customers"] = result["data"]
         return result
 
-    # No database available - return empty
-    return {"customers": [], "total": 0}
+    # R16: no database connection is a failed read (503), never "no customers".
+    raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE)
 
 
 @router.post("", status_code=201)
@@ -1084,8 +1084,8 @@ async def search_customers(
             raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
         return {"customers": _annotate_customer_matches(rows, q)}
 
-    # No database available - return empty
-    return {"customers": []}
+    # R16: no database connection is a failed read (503), never "no customers".
+    raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE)
 
 
 @router.get("/search/phone")
@@ -1101,7 +1101,8 @@ async def search_customer_by_phone(
     repo = get_customer_repository()
 
     if repo is None:
-        return {"customers": [], "customer": None}
+        # R16: no database connection is a failed read, never "no match".
+        raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE)
 
     digits = "".join(ch for ch in (phone or "") if ch.isdigit())
     if not digits:
