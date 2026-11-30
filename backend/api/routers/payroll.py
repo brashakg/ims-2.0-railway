@@ -2119,7 +2119,7 @@ async def discard_payroll_draft(
             who = row.get("employee_name") or row.get("employee_id")
             try:
                 op = _open_discard(db, row, current_user, audit_repo)
-                one = _settle_discard(db, op, audit_repo, delete=True)
+                one = op and _settle_discard(db, op, audit_repo, delete=True)
             except HTTPException:
                 raise
             except Exception as exc:  # noqa: BLE001 - said in plain words below
@@ -2154,13 +2154,14 @@ def _row_key(row: dict) -> dict:
     return {k: row.get(k) for k in ("employee_id", "year", "month")}
 
 
-def _open_discard(db, row: dict, current_user: dict, audit_repo) -> dict:
+def _open_discard(db, row: dict, current_user: dict, audit_repo) -> Optional[dict]:
     """Write the durable discard operation for this exact draft BEFORE it is
     deleted: who asked, and the draft as it is now. One per employee-month
     (``_id``). An identical retry reuses the earlier, unfinished one. Any
     other unfinished one is settled first (finished if its draft is gone,
-    cancelled if that draft was rewritten), then replaced. 409 while another
-    request replaces it."""
+    cancelled if that draft was rewritten), then replaced. None when this
+    exact draft is already gone (another request removed it after this one
+    read it). 409 while another request replaces it."""
     ops = db.get_collection(DISCARDS)
     key = _row_key(row)
     op_id = "{employee_id}|{year}|{month}".format(**key)
@@ -2192,14 +2193,23 @@ def _open_discard(db, row: dict, current_user: dict, audit_repo) -> dict:
     same = old and old.get("version") == op["version"] and (
         old.get("snapshot") or {}
     ).get("payroll_id") == row.get("payroll_id")
-    if same and old.get("state") in ("PENDING", "DONE"):
-        # The same draft, asked again: still being discarded, or already
-        # discarded and logged by a request that finished after this one read
-        # it. Never replaced, so it is logged once, naming who asked first.
+    if same and old.get("state") == "PENDING":
+        # The same draft, asked again while it is still being discarded: this
+        # request finishes that record, logged once, naming who asked first.
         return old
     if old and old.get("state") == "PENDING":
         _settle_discard(db, old, audit_repo)
         old = ops.find_one({"_id": op_id})
+    # A finished record is replaced only for a draft that still exists exactly
+    # as this request read it. Gone means another request removed (and logged)
+    # it after this one read it: nothing to remove, nothing to log, not
+    # counted. Read before the replacement, which is a compare-and-set, so a
+    # competing discard of the same draft still loses with a 409.
+    if old and old.get("state") != "PENDING" and db.get_collection("payroll").find_one(
+        {**key, "payroll_id": row.get("payroll_id"), "status": "DRAFT",
+         "updated_at": row.get("updated_at")}
+    ) is None:
+        return None
     if old and old.get("state") != "PENDING" and ops.find_one_and_update(
         {"_id": op_id, "audit_id": old.get("audit_id"), "state": old.get("state")},
         {"$set": {k: v for k, v in op.items() if k != "_id"}},

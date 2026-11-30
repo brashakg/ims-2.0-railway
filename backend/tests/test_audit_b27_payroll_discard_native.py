@@ -427,7 +427,7 @@ def test_a_discard_that_read_the_draft_before_a_finished_twin_does_not_log_it_ag
     b = _discard(rig, user=OTHER_ADMIN)
 
     assert first["a"].status_code == 200, first["a"].text
-    assert b.status_code == 200, b.text
+    assert b.status_code == 200 and b.json()["discarded"] == 0, b.text  # A removed it
     assert _row(rig) is None
     _the_one_audit_says(rig, draft, user=ADMIN)
     [op] = _ops(rig)
@@ -629,3 +629,69 @@ def test_a_discard_whose_lock_read_fails_removes_nothing_in_a_locked_month(
     # The same request with the read healthy is the plain 423.
     assert _discard(rig).status_code == 423
     assert _row(rig) == before
+
+
+# ---------------------------------------------------------------------------
+# Round 4 (independent review of 06298474): a discard working from an old copy
+# of a draft that another request already removed and logged
+# ---------------------------------------------------------------------------
+
+THIRD_ADMIN = {**ADMIN, "user_id": "admin-b27-third", "username": "third"}
+
+
+@pytest.mark.parametrize("b_discards_the_new_draft", [True, False])
+def test_a_stale_discard_of_a_draft_already_removed_logs_nothing_and_claims_nothing(
+        audited, monkeypatch, b_discards_the_new_draft):
+    """C reads v1, then stalls. Meanwhile A discards v1 to the end (DONE, one
+    audit row), payroll is run again (a NEW draft p2, another payroll_id) and
+    -- ``b_discards_the_new_draft`` -- B discards p2 (A's record replaced by
+    B's, DONE). C then resumes.
+    Before (with B): C replaced B's finished record with its own v1 snapshot,
+    removed nothing and wrote a SECOND audit row for v1 naming C, answering
+    'discarded: 1'. Before (without B): C reused A's record and answered
+    'discarded: 1' while p2 was still a draft. Now C removes nothing, logs
+    nothing and says so (discarded: 0)."""
+    rig = audited
+    v1 = _row(rig)
+    original = rig.coll_cls.find
+    seen = {}
+
+    def find(self, *a, **k):
+        if self.name != "payroll" or seen:
+            return original(self, *a, **k)
+        rows = list(original(self, *a, **k))  # C has read v1 ...
+        seen["c_read"] = True
+        t, box = _in_thread(lambda: _discard(rig))  # ... A removes it to the end
+        t.join(30)
+        seen["a"] = box["reply"]
+        assert rig.run().status_code == 200  # a NEW draft for the employee
+        seen["p2"] = _row(rig)
+        if b_discards_the_new_draft:
+            t, box = _in_thread(lambda: _discard(rig, user=OTHER_ADMIN))
+            t.join(30)
+            seen["b"] = box["reply"]
+        return rows
+
+    monkeypatch.setattr(rig.coll_cls, "find", find)
+    c = _discard(rig, user=THIRD_ADMIN)
+
+    p2 = seen["p2"]
+    assert seen["a"].status_code == 200 and seen["a"].json()["discarded"] == 1
+    assert p2["payroll_id"] != v1["payroll_id"]
+    assert c.status_code == 200, c.text
+    logs = _audits(rig)
+    assert [l["user_id"] for l in logs if l["entity_id"] == v1["payroll_id"]] == [ADMIN["user_id"]]
+    assert not [l for l in logs if l["user_id"] == THIRD_ADMIN["user_id"]]
+    if b_discards_the_new_draft:
+        assert seen["b"].status_code == 200 and seen["b"].json()["discarded"] == 1
+        assert _row(rig) is None
+        assert [l["user_id"] for l in logs if l["entity_id"] == p2["payroll_id"]] == [
+            OTHER_ADMIN["user_id"]]
+        [op] = _ops(rig)
+        assert op["state"] == "DONE" and op["by"]["user_id"] == OTHER_ADMIN["user_id"]
+    else:
+        assert _row(rig) == p2  # the new draft is untouched, and not claimed
+        assert len(logs) == 1
+        [op] = _ops(rig)
+        assert op["state"] == "DONE" and op["by"]["user_id"] == ADMIN["user_id"]
+    assert c.json()["discarded"] == 0, c.text  # C removed nothing

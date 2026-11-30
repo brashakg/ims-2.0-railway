@@ -105,6 +105,18 @@ describe('D15 Payroll Run: discard a payroll draft', () => {
     expect(payrollApi.listRunRows).toHaveBeenCalledTimes(2);
   });
 
+  it('a draft someone else removed first is not announced as discarded by this admin', async () => {
+    payrollApi.discardDraft.mockResolvedValue({ status: 'success', discarded: 0, employees: [] });
+    fireEvent.click(discardIn(await registerRow('ZZ EMP-D')) as HTMLElement);
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith(
+        'This draft of ZZ EMP-D was already discarded by someone else. The list is refreshed.',
+      ),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(payrollApi.listRunRows).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the server\'s reason when it refuses (a locked month)', async () => {
     payrollApi.discardDraft.mockRejectedValue(
       new Error('Accounting period 10/2026 is locked; cannot post to a closed month.'),

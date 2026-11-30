@@ -227,8 +227,13 @@ export function PayrollRunPage() {
     if (!window.confirm(ask)) return;
     setBusy(true);
     try {
-      await payrollApi.discardDraft({ month, year, employee_id: r.employee_id });
-      toast.success(`Payroll draft of ${who} discarded`);
+      const res = await payrollApi.discardDraft({ month, year, employee_id: r.employee_id });
+      if (res?.discarded === 0) {
+        // Someone else removed this draft first; the list shows what is there now.
+        toast.info(`This draft of ${who} was already discarded by someone else. The list is refreshed.`);
+      } else {
+        toast.success(`Payroll draft of ${who} discarded`);
+      }
       await loadRows();
     } catch (e) {
       toast.error(
