@@ -47,6 +47,13 @@ import jwt
 from fastapi import APIRouter, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
+from ..services.rx_patient import rx_patient_identity
+from ..services.rx_print_values import (
+    rx_binocular_pd,
+    rx_date_ymd,
+    rx_issue_date_value,
+)
+
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
@@ -380,58 +387,49 @@ def _store_otp(db, phone_norm: str, customer_id: str, otp: str) -> None:
     )
 
 
+_OTP_NOT_SENT = "The code could not be sent. Try again or ask the shop"
+
+
 async def _send_otp_transactional(
     phone_norm: str, customer_id: str, customer_name: str, store_id: str, otp: str
-) -> None:
-    """Send the OTP as a TRANSACTIONAL message.
+) -> bool:
+    """Send the OTP as a TRANSACTIONAL message; True only when it was sent.
 
     An OTP is transactional, NOT promotional, so it MUST bypass the
     MEGAPHONE promotional DND window (9PM-9AM). We therefore call the raw
-    provider send paths in agents.providers DIRECTLY -- those have no DND
-    gate (DND lives in the MEGAPHONE scheduler, not the transport) -- and we
-    also log the send to notification_logs with category='TRANSACTIONAL' for
-    the audit trail. Fail-soft: any send error is logged, never raised (the
-    endpoint still returns generic success so we don't leak existence).
+    provider send path in agents.providers DIRECTLY (no DND gate there).
+
+    D91 / D141: THE one code-message sender (send_code_now) stores the row
+    first with the code masked, as SENDING (never PENDING, so the MEGAPHONE
+    drain can never send it a second time), then hands the real message to
+    the provider and records its status (SENT / SIMULATED / FAILED). Not
+    stored -> nothing is sent and the caller answers "The code could not be
+    sent". The code is never stored or logged (PORTAL_OTP_DEBUG is the only
+    test path that shows it).
     """
     message = (
         f"Your Better Vision verification code is {otp}. "
         f"It expires in {_OTP_TTL_SECONDS // 60} minutes. Do not share it with anyone."
     )
-
-    # Audit log row (always written, even in DISPATCH_MODE=off) so there's a
-    # record an OTP was generated. category='TRANSACTIONAL' marks it as
-    # DND-exempt for any future reviewer. We NEVER persist the plaintext OTP.
     try:
-        from ..services.notification_service import send_notification
+        from ..services.notification_service import send_code_now
 
-        await send_notification(
+        row = await send_code_now(
+            code=otp,
+            message=message,
             store_id=store_id or "",
             customer_id=customer_id,
             customer_phone=phone_norm,
             customer_name=customer_name or "",
             template_id="RX_PORTAL_OTP",
             channel="SMS",
-            variables={"otp": "******"},
             category="TRANSACTIONAL",
             triggered_by="portal_rx_otp",
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[PORTAL] OTP notification-log failed: %s", exc)
-
-    # Actual transport. send_sms / send_whatsapp are themselves fail-soft and
-    # honor DISPATCH_MODE (off -> SIMULATED). They do NOT apply any DND gate.
-    try:
-        from agents.providers import send_sms
-
-        result = await send_sms(phone_norm, message)
-        if getattr(result, "status", "") == "SIMULATED":
-            # In off/test mode the SMS isn't really sent. Log the OTP so a
-            # developer/operator can complete the flow during testing.
-            logger.info(
-                "[PORTAL] OTP for %s (SIMULATED dispatch): %s", phone_norm[-4:], otp
-            )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("[PORTAL] OTP SMS send failed: %s", exc)
+        logger.warning("[PORTAL] OTP send failed: %s", exc)
+        return False
+    return bool(row.get("delivered"))
 
 
 def _generate_otp() -> str:
@@ -443,12 +441,14 @@ def _generate_otp() -> str:
 async def request_rx_otp(payload: RxOtpRequest, request: Request):
     """PUBLIC. Generate + send an OTP for Rx access.
 
-    ALWAYS returns a generic success regardless of whether the phone maps to
-    a real customer -- this is deliberate: revealing "no such customer" leaks
-    who is/isn't in the database. Rate-limited per phone.
+    Returns the same generic success whether or not the phone maps to a
+    real customer -- revealing "no such customer" leaks who is/isn't in the
+    database. Rate-limited per phone. D91: when the code could not be stored
+    or sent it answers 503 "The code could not be sent. Try again or ask the
+    shop", never "has been sent".
     """
     phone_norm = _normalize_phone(payload.phone)
-    # Generic envelope used for every outcome (existing, not-existing, db-down)
+    # Generic envelope for a sent code and for an unknown number alike
     generic = {
         "ok": True,
         "message": "If this number is registered with us, a verification code has been sent.",
@@ -467,7 +467,8 @@ async def request_rx_otp(payload: RxOtpRequest, request: Request):
         logger.warning("[PORTAL] db unavailable for OTP request: %s", exc)
         db = None
     if db is None:
-        return generic
+        # D91: nothing can be stored, for any number alike (no enumeration).
+        raise HTTPException(status_code=503, detail=_OTP_NOT_SENT)
 
     # Look up the customer. find_by_mobile matches both `mobile` and `phone`
     # fields; we also try the normalized 91-prefixed and bare 10-digit forms.
@@ -477,15 +478,25 @@ async def request_rx_otp(payload: RxOtpRequest, request: Request):
         cust_repo = get_customer_repository()
     except Exception:  # noqa: BLE001
         cust_repo = None
+    if cust_repo is None:
+        # D91: no lookup possible, for any number alike (no enumeration).
+        raise HTTPException(status_code=503, detail=_OTP_NOT_SENT)
 
+    # strict: a customers read that FAILS raises (the repository's default
+    # reads a failure as "no such customer", which answered "a code has been
+    # sent" during an outage, Codex 1419 R2-A). A genuine miss stays generic.
     customer = None
-    if cust_repo is not None:
+    try:
         for candidate in {phone_norm, phone_norm[-10:], payload.phone.strip()}:
             if not candidate:
                 continue
-            customer = cust_repo.find_by_mobile(candidate)
+            customer = cust_repo.find_by_mobile(candidate, strict=True)
             if customer:
                 break
+    except Exception as exc:  # noqa: BLE001
+        # D91: the lookup is down, for any number alike (no enumeration).
+        logger.warning("[PORTAL] customer lookup failed for OTP request: %s", exc)
+        raise HTTPException(status_code=503, detail=_OTP_NOT_SENT)
 
     if not customer:
         # No such customer -- still return generic success (no enumeration).
@@ -501,15 +512,17 @@ async def request_rx_otp(payload: RxOtpRequest, request: Request):
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("[PORTAL] OTP persist failed: %s", exc)
-        return generic
+        raise HTTPException(status_code=503, detail=_OTP_NOT_SENT)
 
-    await _send_otp_transactional(
+    if not await _send_otp_transactional(
         phone_norm,
         customer.get("customer_id") or "",
         customer.get("name") or "",
         customer.get("store_id") or customer.get("home_store_id") or "",
         otp,
-    )
+    ):
+        # D91: the code was not stored or not sent -- never "has been sent".
+        raise HTTPException(status_code=503, detail=_OTP_NOT_SENT)
 
     # In explicit debug mode, echo the OTP so automated/local testing can
     # complete the flow without a live SMS gateway. Guarded behind an env
@@ -730,7 +743,9 @@ def _first_recorded(*values: Any) -> Any:
     return None
 
 
-def _safe_prescription_view(rx: Dict[str, Any]) -> Dict[str, Any]:
+def _safe_prescription_view(
+    rx: Dict[str, Any], customer: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """Project a prescription to the read-only fields a customer should see.
     Keeps clinical values (SPH/CYL/AXIS/ADD) -- those ARE the customer's own
     data -- but drops internal optometrist IDs / audit columns.
@@ -740,17 +755,29 @@ def _safe_prescription_view(rx: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "prescription_id": rx.get("prescription_id") or rx.get("id"),
         "prescription_number": rx.get("prescription_number"),
-        "prescription_date": rx.get("prescription_date"),
+        # L2-CLIN-F03: the shared reader rule (services/rx_print_values) -- a
+        # clinical exam's Rx records its date as `test_date` and its binocular
+        # PD as `ipd`, so reading one spelling each showed the patient
+        # "Issued -" and no PD for an exam that recorded both.
+        # Round 1: projected as the IST CALENDAR DAY ('YYYY-MM-DD'), never the
+        # raw stored instant -- the page formatted '2026-11-13T20:30:00+00:00'
+        # in the VIEWER's timezone, so one exam read 14 Nov in India and
+        # 13 Nov in New York. None when no issue date was recorded.
+        "prescription_date": rx_date_ymd(rx_issue_date_value(rx)) or None,
+        # D71: one account holds the whole family's prescriptions; every card
+        # names the member examined (shared rule, services.rx_patient -- never
+        # the holder's name for a dependent; None when nobody can be named).
+        "patient_name": rx_patient_identity(rx, customer).get("name"),
         "expiry_date": rx.get("expiry_date"),
         "type": rx.get("type") or rx.get("prescription_type"),
         "right_eye": _safe_eye_view(rx.get("right_eye") or rx.get("od")),
         "left_eye": _safe_eye_view(rx.get("left_eye") or rx.get("os")),
-        "pd": rx.get("pd") or rx.get("pupillary_distance"),
+        "pd": rx_binocular_pd(rx),
         # PATIENT SAFETY: `or` is a truthiness test, and a recorded ADD of 0 is
         # falsy -- so a patient whose prescription says "no reading addition"
         # had that finding silently dropped and read a blank on their own Rx
-        # page. A 0 is a RECORDED value here (unlike `pd`, where 0mm is
-        # anatomically impossible, so the `or` above is safe). Fall through to
+        # page. A 0 is a RECORDED value here (`pd` above goes through the shared
+        # present-value rule too). Fall through to
         # the alias only when the canonical key holds nothing at all.
         "add_power": _first_recorded(rx.get("add_power"), rx.get("add")),
         "notes": rx.get("remarks") or rx.get("notes"),
@@ -788,22 +815,30 @@ async def get_my_prescriptions(request: Request):
         logger.warning("[PORTAL] prescription repo unavailable: %s", exc)
         rx_repo = None
 
+    # A missing store is NOT "you have no prescriptions": answer 503 so the
+    # patient sees "try again", never a false empty list.
     if rx_repo is None:
-        return {"customer_id": customer_id, "prescriptions": [], "count": 0}
+        raise HTTPException(
+            status_code=503, detail="Prescriptions are temporarily unavailable"
+        )
 
-    rows = rx_repo.find_by_customer(customer_id) or []
-    prescriptions = [_safe_prescription_view(r) for r in rows]
+    # PR-1430 review 2: the repositories' own reads swallow a native read
+    # error into [] / None (a false empty list, unnamed cards). Strict reads:
+    # any failure is 503 "try again". The account gives the greeting and each
+    # card's member name (D71).
+    from ..services.rx_patient import read_by_id_strict, read_rx_for_customer_strict
 
-    # Customer display name (first name) for the greeting -- fail-soft.
-    first_name = None
+    _down = "Prescriptions are temporarily unavailable"
+    rows = read_rx_for_customer_strict(rx_repo, customer_id, _down)
     try:
         cust_repo = get_customer_repository()
-        if cust_repo is not None:
-            cust = cust_repo.find_by_id(customer_id)
-            if cust:
-                first_name = (cust.get("name") or "").strip().split(" ")[0] or None
     except Exception:  # noqa: BLE001
-        pass
+        cust_repo = None
+    cust = read_by_id_strict(cust_repo, customer_id, _down)
+    first_name = (
+        ((cust or {}).get("name") or "").strip().split(" ")[0] or None
+    )
+    prescriptions = [_safe_prescription_view(r, cust) for r in rows]
 
     return {
         "customer_id": customer_id,
