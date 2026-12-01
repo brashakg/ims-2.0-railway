@@ -486,7 +486,8 @@ class OrderRepository(BaseRepository):
         filter = {"status": {"$in": list(statuses)}}
         if store_id:
             filter["store_id"] = store_id
-        return self.find_many(filter, sort=[("created_at", 1)])
+        # strict: an unreadable queue RAISES, never reads as an empty shelf.
+        return self.find_many(filter, sort=[("created_at", 1)], strict=True)
     
     def find_unpaid(self, store_id: str = None) -> List[Dict]:
         """Find unpaid orders"""
@@ -935,4 +936,5 @@ class OrderRepository(BaseRepository):
             flt.append({"status": {"$in": list(statuses)}})
         q = self._search_query(query, ["order_number", "customer_name", "customer_phone"],
                                {"$and": flt} if flt else None)
-        return self.find_many(q, sort=[("created_at", -1)], limit=100)
+        # strict: a failed read RAISES -- never a false "no order matches".
+        return self.find_many(q, sort=[("created_at", -1)], limit=100, strict=True)

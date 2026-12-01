@@ -7,7 +7,7 @@ rounding or validation was changed.
 """
 
 from datetime import date
-from fastapi import Depends, Query
+from fastapi import Depends, HTTPException, Query
 from typing import Optional
 from ..auth import get_current_user
 from ...dependencies import (
@@ -165,22 +165,25 @@ async def get_pending_deliveries(
         from ...services.data_horizon import drop_rows_before_horizon, horizon_start
 
         needle = (q or "").strip()
-        if needle:
-            # A fuzzy fragment ("ra", "ORD") is still BROWSING and stays
-            # clamped. Resolving the query to one customer -- rather than
-            # trusting the shape of the string -- is what stops a one-character
-            # search from becoming the way out of the window.
-            customer_scoped = _query_names_one_customer(needle, active_store)
-            # Horizon and status go INTO the query, before its 100-row page.
-            orders = repo.search_orders(
-                needle,
-                active_store,
-                since=horizon_start(current_user, customer_scoped=customer_scoped),
-                statuses=DELIVERABLE_STATUSES,
-            ) or []
-        else:
-            orders = repo.find_ready_for_delivery(DELIVERABLE_STATUSES, active_store)
-            customer_scoped = False
+        try:  # both reads are strict: an unreadable queue is never an empty one
+            if needle:
+                # A fuzzy fragment ("ra", "ORD") is still BROWSING and stays
+                # clamped. Resolving the query to one customer -- rather than
+                # trusting the shape of the string -- is what stops a one-character
+                # search from becoming the way out of the window.
+                customer_scoped = _query_names_one_customer(needle, active_store)
+                # Horizon and status go INTO the query, before its 100-row page.
+                orders = repo.search_orders(
+                    needle,
+                    active_store,
+                    since=horizon_start(current_user, customer_scoped=customer_scoped),
+                    statuses=DELIVERABLE_STATUSES,
+                ) or []
+            else:
+                orders = repo.find_ready_for_delivery(DELIVERABLE_STATUSES, active_store)
+                customer_scoped = False
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail="Could not read the delivery queue - try again.") from exc
 
         orders = drop_rows_before_horizon(
             orders, current_user, customer_scoped=customer_scoped
@@ -305,11 +308,14 @@ async def search_orders(
         # query (newest first, before the 100-row page); the row filter after it
         # is the same rule again, kept as the guard.
         customer_scoped = _query_names_one_customer(q, active_store)
-        orders = repo.search_orders(
-            q,
-            active_store,
-            since=horizon_start(current_user, customer_scoped=customer_scoped),
-        )
+        try:
+            orders = repo.search_orders(
+                q,
+                active_store,
+                since=horizon_start(current_user, customer_scoped=customer_scoped),
+            )
+        except Exception as exc:  # noqa: BLE001 -- a failed read is not "no match"
+            raise HTTPException(status_code=503, detail="Could not search orders - try again.") from exc
         orders = drop_rows_before_horizon(
             orders, current_user, customer_scoped=customer_scoped
         )

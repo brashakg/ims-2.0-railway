@@ -98,3 +98,58 @@ def test_the_delivery_counter_search_finds_todays_ready_order(client, native):
     ids = _search(client, ["SALES_STAFF"], "RAHUL", path="/api/v1/orders/pending/delivery")
     assert "rah-new" in ids
     assert "priya" in _search(client, ["SALES_STAFF"], "SHARMA", path="/api/v1/orders/pending/delivery")
+
+
+# --- A failed read is never a false "no match" / "not found" (PR #1448 review) ---
+# pymongo itself raises (AutoReconnect) for the "orders" collection only: the
+# customer read behind the named-lookup exemption still works.
+
+
+@pytest.fixture()
+def orders_down(native, monkeypatch):
+    from pymongo.collection import Collection
+    from pymongo.errors import AutoReconnect
+
+    real_find, real_find_one = Collection.find, Collection.find_one
+
+    def _guard(real):
+        def call(self, *a, **kw):
+            if self.name == "orders":
+                raise AutoReconnect("simulated: orders unreachable")
+            return real(self, *a, **kw)
+        return call
+
+    monkeypatch.setattr(Collection, "find", _guard(real_find))
+    monkeypatch.setattr(Collection, "find_one", _guard(real_find_one))
+    return native
+
+
+@pytest.mark.parametrize("path", ["/api/v1/orders/search", "/api/v1/orders/pending/delivery"])
+def test_a_failed_search_answers_503_not_an_empty_list(client, orders_down, path):
+    r = client.get(path, headers=_headers(["SALES_STAFF"]), params={"q": "RAHUL NEWEST"})
+    assert r.status_code == 503, (r.status_code, r.text)
+
+
+def test_a_failed_queue_read_answers_503_not_an_empty_queue(client, orders_down):
+    r = client.get("/api/v1/orders/pending/delivery", headers=_headers(["SALES_STAFF"]))
+    assert r.status_code == 503, (r.status_code, r.text)
+
+
+def test_a_failed_single_read_answers_503_not_404(client, native, monkeypatch):
+    ok = client.get("/api/v1/orders/rah-new", headers=_headers(["SUPERADMIN"]))
+    assert ok.status_code == 200, ok.text
+    gone = client.get("/api/v1/orders/no-such-order", headers=_headers(["SUPERADMIN"]))
+    assert gone.status_code == 404, gone.text  # a truly absent order is still 404
+    from pymongo.collection import Collection
+    from pymongo.errors import AutoReconnect
+
+    real = Collection.find_one
+
+    def find_one(self, *a, **kw):
+        if self.name == "orders":
+            raise AutoReconnect("simulated: orders unreachable")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Collection, "find_one", find_one)
+    r = client.get("/api/v1/orders/rah-new", headers=_headers(["SUPERADMIN"]))
+    assert r.status_code == 503, (r.status_code, r.text)
