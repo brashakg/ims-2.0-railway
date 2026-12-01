@@ -25,6 +25,7 @@ from datetime import datetime
 import os
 import uuid
 import logging
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -106,13 +107,10 @@ TEMPLATES = {
 }
 
 
-def populate_template(template_id: str, variables: dict) -> str:
-    """Fill template variables. Returns the formatted message.
-
-    An owner-edited template (Settings -> Notification Templates) overrides the
-    hard-coded default when an ENABLED, non-empty saved doc matches this
-    template_id; otherwise the hard-coded TEMPLATES default is used (fail-soft,
-    so a missing/disabled/empty override never blanks a message)."""
+def _template_content(template_id: str) -> str:
+    """The wording the server sends for this template: an ENABLED, non-empty
+    owner-saved override (Settings -> Notification Templates) else the
+    hard-coded TEMPLATES default (fail-soft to the default)."""
     default = TEMPLATES.get(template_id, "")
     try:
         from api.services.notification_templates import resolve_template
@@ -124,25 +122,121 @@ def populate_template(template_id: str, variables: dict) -> str:
         )
     except Exception:  # noqa: BLE001 - resolver is fail-soft; keep the default
         content = default
+    return content
+
+
+def unfilled_placeholders(content: str, variables: dict) -> list:
+    """The {placeholders} in `content` that `variables` does not fill. A
+    malformed brace pattern counts as unfilled: it cannot be rendered into a
+    clean message either."""
+    import string
+
+    missing = []
+    try:
+        for _lit, field, _spec, _conv in string.Formatter().parse(content or ""):
+            if field is None:
+                continue
+            name = field.split(".")[0].split("[")[0]
+            if not name or name not in variables:
+                missing.append(field or "{}")
+    except ValueError:
+        missing.append("malformed braces")
+    return missing
+
+
+def populate_template(template_id: str, variables: dict) -> str:
+    """Fill template variables. Returns the formatted message.
+
+    An owner-edited template (Settings -> Notification Templates) overrides the
+    hard-coded default when an ENABLED, non-empty saved doc matches this
+    template_id; otherwise the hard-coded TEMPLATES default is used (fail-soft,
+    so a missing/disabled/empty override never blanks a message).
+
+    A placeholder the variables do not fill is left in the text here;
+    send_notification REFUSES to queue such a message (D56)."""
+    content = _template_content(template_id)
     if not content:
         return f"[Template {template_id} not found]"
     try:
         return content.format(**variables)
-    except KeyError as e:
+    except (KeyError, IndexError, ValueError) as e:
         logger.warning("Missing template variable %s for %s", e, template_id)
         return content
 
 
-def _default_consent_basis(category: str) -> str:
-    """Why this message is permitted under DLT/TRAI -- recorded for audit.
+# D56 -- THE one consent classification (queue writer AND MEGAPHONE drain).
+# Templates whose content is promotional whatever category a caller stamps on
+# them: a SERVICE / omitted category must never turn a birthday wish into a
+# message that ignores STOP (Codex 1419 round 1).
+PROMOTIONAL_TEMPLATES = frozenset({"BIRTHDAY_WISH", "WALKOUT_RECOVERY", "REFERRAL_INVITE"})
+# Recall reminders. D56: "a reminder tied to a specific order, Rx or
+# appointment is transactional; anything else ... is promotional". So these are
+# transactional ONLY as a REMINDER carrying one order / Rx / appointment (type
+# AND id); a SERVICE / OTP / omitted stamp never exempts them. Today every door
+# that sends them is promotional: the hand-sent Rx reminder is MARKETING, the
+# CL reorder door uses cl_subscription, a reminder RULE row is reminder_rule.
+RECALL_TEMPLATES = frozenset(
+    {"PRESCRIPTION_EXPIRY", "ANNUAL_CHECKUP_REMINDER", "CL_REORDER_REMINDER"}
+)
+# A REMINDER is transactional only when it is about ONE specific order,
+# prescription or appointment (D56); anything else is promotional.
+_SPECIFIC_REMINDER_ENTITIES = frozenset({"order", "prescription", "appointment"})
 
-    Transactional/service messages ride the 'transactional' basis (allowed even
-    to marketing-opt-outs); everything else is 'marketing_consent' (the caller
-    is responsible for having checked the opt-out before queueing)."""
+
+def consent_basis_for(
+    category: str,
+    template_id: str = None,
+    related_entity_type: str = None,
+    related_entity_id: str = None,
+) -> str:
+    """Why this message is permitted under DLT/TRAI -- recorded on the row and
+    re-derived by the drain right before the provider call (D56):
+
+      * a PROMOTIONAL_TEMPLATES template, or a row produced by a reminder RULE
+        (a segment, never one specific order/Rx/appointment): marketing_consent;
+      * REMINDER tied to one order / prescription / appointment (entity type
+        AND id): transactional -- including a RECALL_TEMPLATES template;
+      * a RECALL_TEMPLATES template any other way: marketing_consent;
+      * OTP / SERVICE / TRANSACTIONAL: transactional (allowed even to
+        marketing opt-outs: order ready, repair ready, review/NPS, OTPs);
+      * anything else (MARKETING, PROMOTIONAL, untied REMINDER, none):
+        marketing_consent.
+    """
     cat = (category or "").upper()
-    if cat in ("SERVICE", "TRANSACTIONAL", "REMINDER", "OTP"):
+    if (template_id or "") in PROMOTIONAL_TEMPLATES:
+        return "marketing_consent"
+    if (related_entity_type or "") == "reminder_rule":
+        return "marketing_consent"
+    if (
+        cat == "REMINDER"
+        and (related_entity_type or "") in _SPECIFIC_REMINDER_ENTITIES
+        and related_entity_id
+    ):
+        return "transactional"
+    if (template_id or "") in RECALL_TEMPLATES:
+        return "marketing_consent"
+    if cat in ("OTP", "SERVICE", "TRANSACTIONAL"):
         return "transactional"
     return "marketing_consent"
+
+
+def _default_consent_basis(category: str) -> str:
+    """Category-only view of consent_basis_for (kept for older callers)."""
+    return consent_basis_for(category)
+
+
+# D141 -- THE one masking of a one-time code (portal Rx code, family-wallet
+# redemption code). Every stored copy of such a message -- the
+# notification_logs row, its failure text, the dict a door gets back -- holds
+# CODE_MASK; only the provider call (send_code_now) ever sees the code.
+CODE_MASK = "******"
+
+
+def mask_code(text, code):
+    """`text` with every occurrence of `code` replaced by CODE_MASK."""
+    if not code or not isinstance(text, str):
+        return text
+    return text.replace(str(code), CODE_MASK)
 
 
 def queue_notification_row(
@@ -160,8 +254,12 @@ def queue_notification_row(
     related_entity_id: str = None,
     consent_basis: str = None,
     extra: dict = None,
+    secret: str = None,
 ) -> dict:
     """Build + persist ONE notification_logs queue row (status PENDING).
+
+    `secret` (D141): a one-time code inside `message`. The stored row, and the
+    dict returned, carry CODE_MASK in its place -- never the code.
 
     THE one writer of the queue-row shape - send_notification (the async door
     every flow queues through) and queue_sms_fallback (the WhatsApp-FAILED ->
@@ -172,6 +270,7 @@ def queue_notification_row(
     built row so callers keep their honest PENDING contract.
     """
     mode = _dispatch_mode()
+    message = mask_code(message, secret)
     notification = {
         "notification_id": f"NTF-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}",
         "store_id": store_id,
@@ -192,22 +291,40 @@ def queue_notification_row(
         "failure_reason": None,
         # --- DLT / TRAI per-message audit fields (additive) ---
         "pe_id": DLT_PE_ID,
-        "consent_basis": consent_basis or _default_consent_basis(category),
+        # The stricter of what the caller asked for and THE rule (D56): a
+        # caller can never downgrade a promotional message to transactional.
+        "consent_basis": (
+            "marketing_consent"
+            if consent_basis_for(
+                category, template_id, related_entity_type, related_entity_id
+            )
+            == "marketing_consent"
+            else (consent_basis or "transactional")
+        ),
         "provider_msg_id": None,  # set by the drain/provider once dispatched
         "delivery_status": "QUEUED",  # advances QUEUED->SENT->DELIVERED via DLR webhook
         "dispatch_mode": mode,  # the mode in effect when queued
     }
     if extra:
-        notification.update(extra)
+        notification.update({k: mask_code(v, secret) for k, v in extra.items()})
 
     db = _get_db()
     # NOTE: _get_db() returns a RAW pymongo Database on the happy path (Mongo up),
     # and pymongo Database.__bool__ raises NotImplementedError -- so `if db:` would
     # crash every outbound-comms call (BUG-032). Compare with None explicitly.
+    #
+    # `persisted` is the durable verdict (Codex 1419 round 1: a swallowed insert
+    # failure used to read as "queued"): True only when the row is on disk.
+    # `duplicate` is True when the unique dedupe_ref index refused the row
+    # because the same message is ALREADY queued (another door, an earlier try).
+    persisted = False
+    duplicate = False
     if db is not None:
+        coll = None
         try:
             coll = db.get_collection("notification_logs")
             coll.insert_one(notification)
+            persisted = True
             logger.info(
                 "Notification queued (status=PENDING, mode=%s): %s -> %s (%s)",
                 mode,
@@ -215,13 +332,72 @@ def queue_notification_row(
                 customer_phone,
                 channel,
             )
-        except Exception as e:
-            logger.warning("Failed to log notification: %s", e)
+        except Exception as e:  # noqa: BLE001
+            from pymongo.errors import DuplicateKeyError
+
+            if isinstance(e, DuplicateKeyError):
+                duplicate = True
+            else:
+                logger.warning("Failed to log notification: %s", e)
+                # Lost acknowledgement: the write may have landed and only the
+                # reply was lost. Read it back by its own id before saying no.
+                try:
+                    if coll is not None and coll.find_one(
+                        {"notification_id": notification["notification_id"]},
+                        {"_id": 1},
+                    ):
+                        persisted = True
+                except Exception:  # noqa: BLE001
+                    pass
 
     result = dict(notification)
     result.pop("_id", None)  # insert_one mutates the dict with an ObjectId
     result["dispatched"] = False
+    result["persisted"] = persisted
+    if duplicate:
+        result["duplicate"] = True
     return result
+
+
+# What staff read when a message has no wording set up (D98).
+_MESSAGE_LABELS = {
+    "repair_ready": "the repair ready message",
+    "CL_REORDER_REMINDER": "the contact lens reorder reminder",
+    "POOL_REDEEM_OTP": "the family wallet redemption code",
+}
+
+
+def not_sent_reason(res) -> Optional[str]:
+    """THE one reading of the queue writer's verdict for staff (D91, D98):
+    None when the message is stored; otherwise why it was not sent."""
+    res = res if isinstance(res, dict) else {}
+    if res.get("status") == "REFUSED":
+        if res.get("refused_reason") == "no_wording":
+            tid = res.get("template_id") or "this message"
+            return f"No approved wording is set up for {_MESSAGE_LABELS.get(tid, tid)}"
+        return (
+            "the template needs "
+            + ", ".join(res.get("missing_variables") or ["a value"])
+            + " and it was not supplied"
+        )
+    if not res.get("persisted"):
+        return "it could not be saved to the queue"
+    if res.get("delivered") is False:
+        return "the message provider did not accept it"
+    return None
+
+
+def raise_unless_stored(res) -> dict:
+    """HTTP doors: a refused message is a 422, an unsaved one a 503, never
+    "sent" / "queued" (Codex 1419 round 1, D91, D98)."""
+    why = not_sent_reason(res)
+    if why is None:
+        return res
+    from fastapi import HTTPException
+
+    if res.get("status") == "REFUSED":
+        raise HTTPException(status_code=422, detail=f"Message not sent: {why}.")
+    raise HTTPException(status_code=503, detail=f"Message not sent: {why}. Try again.")
 
 
 async def send_notification(
@@ -239,9 +415,15 @@ async def send_notification(
     consent_basis: str = None,
     customer_email: str = None,
     subject: str = None,
+    extra: dict = None,
+    secret: str = None,
 ) -> dict:
     """
     Queue a customer notification (does NOT itself send -- see module docstring).
+
+    Exception, D141: a message carrying a one-time code (`secret`, also passed
+    in `variables`) is sent NOW by send_code_now, because the stored row is
+    masked and the drain could only ever send the mask.
 
     Writes a notification_logs row with the HONEST status PENDING and the
     current dispatch_mode, plus per-message DLT audit fields. The returned dict
@@ -251,6 +433,9 @@ async def send_notification(
     """
     if variables is None:
         variables = {}
+    # D141: an {otp} variable IS a one-time code, whether or not the caller
+    # remembered to say so -- it is never stored in plain text.
+    secret = secret or (str(variables["otp"]) if variables.get("otp") else None)
 
     # Always include customer_name in variables
     variables.setdefault("customer_name", customer_name)
@@ -275,20 +460,77 @@ async def send_notification(
                 except Exception as _short_exc:  # noqa: BLE001
                     logger.debug("shorturl wrap skipped: %s", _short_exc)
 
-    # Build message from template
+    # D98: no wording set up for this message (no built-in text and no
+    # switched-on saved template) -> REFUSED. It is never stored as the text
+    # "[Template X not found]" and no door may answer "sent" for it.
+    content = _template_content(template_id)
+    if not content:
+        logger.warning("Notification %s NOT queued: no approved wording", template_id)
+        return {
+            "notification_id": None,
+            "template_id": template_id,
+            "customer_id": customer_id,
+            "status": "REFUSED",
+            "refused_reason": "no_wording",
+            "missing_variables": [],
+            "dispatched": False,
+            "persisted": False,
+        }
+
+    # Build message from template. D56: a message with an unfilled
+    # placeholder is NEVER queued (the customer would read "{order_number}").
+    missing = unfilled_placeholders(content, variables)
+    # The sending shop's own name / phone are filled from its store record when
+    # the caller did not pass them (campaign and reminder segments carry only
+    # the customer's name). A store that cannot be read leaves them missing.
+    if {"store_name", "store_phone"} & set(missing) and store_id:
+        try:
+            _db = _get_db()
+            store = (
+                _db.get_collection("stores").find_one(
+                    {"store_id": store_id}, {"_id": 0, "name": 1, "store_name": 1, "phone": 1}
+                )
+                if _db is not None
+                else None
+            ) or {}
+        except Exception:  # noqa: BLE001
+            store = {}
+        name = store.get("store_name") or store.get("name")
+        if name and "store_name" in missing:
+            variables["store_name"] = name
+        if store.get("phone") and "store_phone" in missing:
+            variables["store_phone"] = store["phone"]
+        missing = unfilled_placeholders(content, variables)
+    if missing:
+        logger.warning(
+            "Notification %s NOT queued: unfilled placeholder(s) %s",
+            template_id,
+            missing,
+        )
+        return {
+            "notification_id": None,
+            "template_id": template_id,
+            "customer_id": customer_id,
+            "status": "REFUSED",
+            "refused_reason": "unfilled_placeholder",
+            "missing_variables": missing,
+            "dispatched": False,
+            "persisted": False,
+        }
     message = populate_template(template_id, variables)
 
     # EMAIL-channel rows additionally carry the address + subject so the drain
     # can dispatch them via the email transport; absent for the phone channels
     # (row shape unchanged for every pre-existing caller).
-    extra = {}
+    # `extra` fields land on the row in the SAME insert (campaign_id,
+    # dedupe_ref...): no second write that could fail after the queue row.
+    extra = dict(extra or {})
     if customer_email:
         extra["customer_email"] = customer_email
     if subject:
         extra["subject"] = subject
 
-    # Persist the PENDING row via THE one queue-row writer.
-    return queue_notification_row(
+    row = dict(
         store_id=store_id,
         customer_id=customer_id,
         customer_phone=customer_phone,
@@ -303,6 +545,86 @@ async def send_notification(
         consent_basis=consent_basis,
         extra=extra or None,
     )
+    if secret:
+        return await send_code_now(code=secret, **row)
+    # Persist the PENDING row via THE one queue-row writer.
+    return queue_notification_row(**row)
+
+
+async def send_code_now(*, code: str, message: str, channel: str = "SMS", **row) -> dict:
+    """D141 / D91: send a message that carries a one-time code.
+
+    1. Store the row first, through THE queue-row writer, with the code masked
+       and status SENDING (never PENDING, so the MEGAPHONE drain never picks
+       it up: it could only send the mask). Not stored -> nothing is sent.
+    2. Hand the real message to the provider for the row's channel (the same
+       providers the drain uses; DISPATCH_MODE gates them as always).
+    3. Record the provider's verdict on the row (failure text masked too).
+
+    Returns the masked row dict plus `delivered` (True only on SENT /
+    SIMULATED). Never raises; never logs the code. A status write that fails
+    leaves the row SENDING, which nothing re-sends.
+    """
+    extra = dict(row.pop("extra", None) or {})
+    extra["status"] = "SENDING"
+    res = queue_notification_row(channel=channel, message=message, secret=code, extra=extra, **row)
+    if not res.get("persisted"):
+        res["delivered"] = False
+        return res
+
+    status, provider_id, error = "FAILED", None, None
+    ch = (channel or "").lower()
+    try:
+        from agents import providers
+
+        if ch == "sms":
+            result = await providers.send_sms(
+                row.get("customer_phone") or "", message,
+                dlt_template_id=extra.get("dlt_template_id"),
+            )
+        elif ch == "email":
+            result = await providers.send_email(
+                extra.get("customer_email") or "",
+                extra.get("subject") or "Your verification code",
+                message,
+                to_name=row.get("customer_name"),
+            )
+        else:
+            result = await providers.send_whatsapp(
+                row.get("customer_phone") or "",
+                message,
+                template_id=row.get("template_id"),
+                store_id=row.get("store_id"),
+            )
+        status = str(getattr(result, "status", "") or "FAILED").upper()
+        provider_id = getattr(result, "provider_id", None)
+        error = getattr(result, "error", None)
+    except Exception as exc:  # noqa: BLE001 - provider clients fail soft; belt and braces
+        error = f"unexpected: {exc}"
+    error = mask_code(str(error), code) if error else None
+
+    now_iso = utc_now_iso()
+    updates = {"status": status, "dispatched_at": now_iso}
+    if provider_id:
+        updates["provider_id"] = updates["provider_msg_id"] = provider_id
+    if error:
+        updates["failure_reason"] = error
+    if status == "SENT":
+        updates["sent_at"] = now_iso
+        updates["delivery_status"] = "SENT"
+    elif status == "FAILED":
+        updates["delivery_status"] = "FAILED"
+    try:
+        db = _get_db()
+        if db is not None:
+            db.get_collection("notification_logs").update_one(
+                {"notification_id": res["notification_id"]}, {"$set": updates}
+            )
+    except Exception as exc:  # noqa: BLE001 - row stays SENDING, never drained
+        logger.warning("code message %s status update failed: %s", res["notification_id"], exc)
+    res.update(updates)
+    res["delivered"] = status in ("SENT", "SIMULATED")
+    return res
 
 
 def queue_sms_fallback(provider_message_id: str, db=None) -> str:
