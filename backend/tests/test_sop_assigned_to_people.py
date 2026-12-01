@@ -36,6 +36,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from api.routers import tasks as tasks_mod  # noqa: E402
 from api.routers.auth import get_current_user  # noqa: E402
+from api.utils.event_time import utc_now_naive  # noqa: E402
 
 PRESSER = "u-manager"
 
@@ -243,7 +244,7 @@ def test_a_person_added_after_this_morning_still_gets_today_s_task():
 def test_yesterday_s_tasks_do_not_suppress_today_s():
     """The window is TODAY. A daily SOP that stopped reappearing after day one
     would be the worst possible outcome of the dedupe guard."""
-    yesterday = datetime.now() - timedelta(days=1)
+    yesterday = utc_now_naive() - timedelta(days=1)
     repo = _Repo(
         [
             {
