@@ -280,7 +280,10 @@ export function OrdersPage() {
 
   // Filter orders locally by search
   const filteredOrders = orders.filter(order => {
+    // order.id: the Ctrl+K palette (and its Recent list) links here with
+    // ?order_id=<uuid>, which lands in this search box (F-1427-K).
     const matchesSearch = !searchQuery ||
+      order.id === searchQuery ||
       order.orderNumber?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       order.customerName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       order.customerPhone?.includes(searchQuery);
