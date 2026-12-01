@@ -51,6 +51,8 @@ vi.mock('../../../context/AuthContext', () => ({
 }));
 
 import OrdersPage from '../OrdersPage';
+// The real rejection the api client produces (buildApiError), not a raw axios error.
+import { ApiError } from '../../../services/api/client';
 
 const ORDER_ID = linkedRow.id;
 
@@ -91,7 +93,7 @@ describe('Orders page opened from the Ctrl+K palette link', () => {
 
   it('an id the server does not know (404) says the order was not found', async () => {
     getOrders.mockResolvedValue({ orders: [otherRow] });
-    getOrder.mockRejectedValue({ response: { status: 404 } });
+    getOrder.mockRejectedValue(new ApiError('Order not found', { status: 404 }));
     openLink();
     expect(await screen.findByText(/Order not found/)).toBeInTheDocument();
     expect(screen.queryByText('No orders found matching your search')).toBeNull();
@@ -99,7 +101,7 @@ describe('Orders page opened from the Ctrl+K palette link', () => {
 
   it('a failed single-order read says it could not load the order', async () => {
     getOrders.mockResolvedValue({ orders: [otherRow] });
-    getOrder.mockRejectedValue({ response: { status: 503 } });
+    getOrder.mockRejectedValue(new ApiError('Server error', { status: 500 }));
     openLink();
     expect(await screen.findByText('Could not load this order')).toBeInTheDocument();
     expect(screen.queryByText('No orders found matching your search')).toBeNull();

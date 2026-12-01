@@ -301,9 +301,10 @@ export function OrdersPage() {
             : { id: linkId, error: 'Could not load this order' },
         );
       },
-      (err: { response?: { status?: number } }) => {
+      (err: unknown) => {
         if (cancelled) return;
-        const status = err?.response?.status;
+        // The api client rejects with an ApiError carrying the HTTP status.
+        const status = (err as { status?: number } | null)?.status;
         setLinked({
           id: linkId,
           error:
