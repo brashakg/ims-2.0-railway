@@ -25,7 +25,7 @@ import { filterVisibleGroups, hasAnyRole } from './navConfig';
 import { Icon } from './Icon';
 import { RETURN_READERS } from '../../pages/purchase/purchaseRoles';
 import { INVENTORY_MANAGE_ROLES, POWER_GRID_ROLES } from '../../pages/inventory/inventoryRoles';
-import type { UserRole } from '../../types';
+import type { Order, UserRole } from '../../types';
 import { PALETTE_RECENT_PREFIX } from '../../services/api/signOutEvent';
 
 // ----------------------------------------------------------------------------
@@ -177,15 +177,10 @@ interface CustomerHit {
   phone?: string;
 }
 
-interface OrderHit {
-  order_id: string;
-  order_number?: string;
-  customer_name?: string;
-  customer_phone?: string;
-  status?: string;
-  total_amount?: number;
-  created_at?: string;
-}
+// GET /orders rows are shaped by order_to_frontend, which RENAMES the stored
+// snake keys (order_number -> orderNumber, ...): read the canonical Order type,
+// never a hand-written snake copy (F-1427-K, order_dto_rename_trap).
+type OrderHit = Partial<Order> & { id: string };
 
 interface ProductHit {
   product_id: string;
@@ -221,6 +216,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const [customersLoading, setCustomersLoading] = useState(false);
   const [orders, setOrders] = useState<OrderHit[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  // A failed read is NOT "no match": staff would conclude a real order is missing.
+  const [ordersFailed, setOrdersFailed] = useState(false);
   const [products, setProducts] = useState<ProductHit[]>([]);
   const [productsLoading, setProductsLoading] = useState(false);
 
@@ -291,10 +288,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     if (q.length < 2) {
       setOrders([]);
       setOrdersLoading(false);
+      setOrdersFailed(false);
       return;
     }
     let cancelled = false;
     setOrdersLoading(true);
+    setOrdersFailed(false);
 
     // The /orders endpoint doesn't expose a server-side `search` filter on this
     // build, so we ask for a recent slice and filter client-side. The list is
@@ -306,24 +305,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         if (cancelled) return;
         const list = res?.orders || (Array.isArray(res) ? res : []);
         const ql = q.toLowerCase();
-        const matched: OrderHit[] = (Array.isArray(list) ? list : [])
-          .map((o: any) => ({
-            order_id: o.order_id || o.id || o._id,
-            order_number: o.order_number || o.invoice_number,
-            customer_name: o.customer_name || o.customer?.name,
-            customer_phone: o.customer_phone || o.customer?.phone,
-            status: o.status,
-            total_amount: o.total_amount ?? o.grand_total,
-            created_at: o.created_at,
-          }))
-          .filter((o: OrderHit) => !!o.order_id)
-          .filter((o: OrderHit) => {
-            const hay = [
-              o.order_id,
-              o.order_number,
-              o.customer_name,
-              o.customer_phone,
-            ]
+        const matched: OrderHit[] = (Array.isArray(list) ? (list as Partial<Order>[]) : [])
+          .filter((o): o is OrderHit => !!o.id)
+          .filter((o) => {
+            const hay = [o.id, o.orderNumber, o.customerName, o.customerPhone]
               .filter(Boolean)
               .map((s) => String(s).toLowerCase())
               .join(' ');
@@ -333,7 +318,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         setOrders(matched);
       })
       .catch(() => {
-        if (!cancelled) setOrders([]);
+        if (!cancelled) {
+          setOrders([]);
+          setOrdersFailed(true);
+        }
       })
       .finally(() => {
         if (!cancelled) setOrdersLoading(false);
@@ -440,12 +428,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     // No standalone order detail route in this build; deep-link the
     // Orders page with the order_id in the query so the user lands
     // pre-filtered. OrdersPage reads searchParams.
-    const route = `/orders?order_id=${encodeURIComponent(o.order_id)}`;
+    const route = `/orders?order_id=${encodeURIComponent(o.id)}`;
     pushRecent(recentKey, {
       type: 'order',
-      id: o.order_id,
-      label: o.order_number || o.order_id,
-      sub: o.customer_name || o.customer_phone,
+      id: o.id,
+      label: o.orderNumber || o.id,
+      sub: o.customerName || o.customerPhone,
       route,
     });
     closeAndGo(route);
@@ -568,23 +556,25 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           <Command.Group heading="Orders" className="cmdk-group">
             {ordersLoading && orders.length === 0 ? (
               <div className="cmdk-loading">Searching orders...</div>
+            ) : ordersFailed ? (
+              <div className="cmdk-empty-inline">Could not search orders - try again</div>
             ) : orders.length === 0 ? (
               <div className="cmdk-empty-inline">No order matches</div>
             ) : (
               orders.map((o) => (
                 <Command.Item
-                  key={`order-${o.order_id}`}
-                  value={`order ${o.order_id} ${o.order_number ?? ''} ${o.customer_name ?? ''} ${o.customer_phone ?? ''}`}
+                  key={`order-${o.id}`}
+                  value={`order ${o.id} ${o.orderNumber ?? ''} ${o.customerName ?? ''} ${o.customerPhone ?? ''}`}
                   onSelect={() => selectOrder(o)}
                   className="cmdk-item"
                 >
                   <RowIcon kind="order" />
                   <div className="cmdk-row-text">
                     <div className="cmdk-row-label">
-                      {o.order_number || o.order_id}
+                      {o.orderNumber || o.id}
                     </div>
                     <div className="cmdk-row-sub">
-                      {[o.customer_name, o.customer_phone, o.status]
+                      {[o.customerName, o.customerPhone, o.orderStatus]
                         .filter(Boolean)
                         .join(' - ')}
                     </div>
