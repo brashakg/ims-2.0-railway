@@ -9,12 +9,14 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Icon } from './Icon';
 import { notificationsApi, type AppNotification } from '../../services/api/notifications';
+import { formatDateIST, toDate } from '../../utils/datetime';
 
+// Audit R06: the bell reads a zone-less server instant as UTC, the same rule
+// as the full Notifications screen (toDate), not as the browser's local time.
 function relativeTime(iso?: string): string {
-  if (!iso) return '';
-  const t = new Date(iso).getTime();
-  if (Number.isNaN(t)) return '';
-  const diff = Date.now() - t;
+  const at = toDate(iso);
+  if (!at) return '';
+  const diff = Date.now() - at.getTime();
   const m = Math.floor(diff / 60000);
   if (m < 1) return 'now';
   if (m < 60) return `${m}m ago`;
@@ -22,7 +24,7 @@ function relativeTime(iso?: string): string {
   if (h < 24) return `${h}h ago`;
   const d = Math.floor(h / 24);
   if (d < 7) return `${d}d ago`;
-  return new Date(iso).toLocaleDateString();
+  return formatDateIST(at);
 }
 
 const UNREAD = new Set(['PENDING', 'SENT', 'DELIVERED']);
@@ -31,20 +33,21 @@ export function NotificationBell() {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<AppNotification[]>([]);
-  // F-1411-D: null = the count could not be read. The bell carries the
-  // approval requests, so an unread count is never shown as 0 (or kept at
-  // its last number) when the read failed.
-  const [unread, setUnread] = useState<number | null>(0);
-  const [listFailed, setListFailed] = useState(false);
+  const [unread, setUnread] = useState(0);
   const [loading, setLoading] = useState(false);
+  // Audit R40: a failed read is "unavailable", never "No notifications".
+  const [failed, setFailed] = useState(false);
+  // Audit R40: a failed count read is "unavailable", never a clear bell.
+  const [countFailed, setCountFailed] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
   const refreshCount = useCallback(async () => {
     try {
       const res = await notificationsApi.unreadCount();
       setUnread(res?.unread_count ?? 0);
+      setCountFailed(false);
     } catch {
-      setUnread(null);
+      setCountFailed(true);
     }
   }, []);
 
@@ -70,11 +73,11 @@ export function NotificationBell() {
       const res = await notificationsApi.list({ limit: 20 });
       setItems(res?.notifications || []);
       setUnread(res?.unread_count ?? 0);
-      setListFailed(false);
+      setCountFailed(false);
+      setFailed(false);
     } catch {
-      setItems([]);
-      setListFailed(true);
-      setUnread(null);
+      // Keep what was last loaded (shown as possibly out of date) and the count.
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -112,31 +115,10 @@ export function NotificationBell() {
         style={{ position: 'relative' }}
       >
         <Icon.bell />
-        {unread === null && (
+        {(countFailed || unread > 0) && (
           <span
-            aria-label="Unread count could not be loaded"
-            title="Unread count could not be loaded"
-            style={{
-              position: 'absolute',
-              top: 2,
-              right: 2,
-              minWidth: 15,
-              height: 15,
-              borderRadius: 9,
-              background: 'var(--ink-4, #9CA3AF)',
-              color: '#fff',
-              fontSize: 9.5,
-              fontWeight: 700,
-              lineHeight: '15px',
-              textAlign: 'center',
-            }}
-          >
-            ?
-          </span>
-        )}
-        {unread !== null && unread > 0 && (
-          <span
-            aria-label={`${unread} unread`}
+            aria-label={countFailed ? 'Unread count unavailable' : `${unread} unread`}
+            title={countFailed ? 'Unread count unavailable' : undefined}
             style={{
               position: 'absolute',
               top: 2,
@@ -153,7 +135,7 @@ export function NotificationBell() {
               textAlign: 'center',
             }}
           >
-            {unread > 9 ? '9+' : unread}
+            {countFailed ? '!' : unread > 9 ? '9+' : unread}
           </span>
         )}
       </button>
@@ -186,25 +168,26 @@ export function NotificationBell() {
             }}
           >
             <strong style={{ font: '600 13px var(--font-sans)', color: 'var(--ink)' }}>
-              Notifications{unread !== null && unread > 0 ? ` (${unread})` : ''}
+              Notifications{unread > 0 ? ` (${unread})` : ''}
             </strong>
           </div>
 
           <div style={{ maxHeight: 360, overflowY: 'auto' }}>
+            {failed && !loading && (
+              <div role="alert" style={{ padding: '10px 12px', fontSize: 12, color: 'var(--ink-2)', background: '#FFFBEB', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span>
+                  {items.length > 0
+                    ? "Couldn't refresh - showing what was last loaded."
+                    : "Couldn't load notifications."}
+                </span>
+                <button type="button" className="btn sm" onClick={loadList}>Retry</button>
+              </div>
+            )}
             {loading ? (
               <div style={{ padding: 20, textAlign: 'center', color: 'var(--ink-4)', fontSize: 12 }}>
                 Loading…
               </div>
-            ) : listFailed ? (
-              <div role="alert" style={{ padding: 20, textAlign: 'center', color: '#B91C1C', fontSize: 12 }}>
-                Notifications could not be loaded just now.
-                <div style={{ marginTop: 8 }}>
-                  <button type="button" className="btn-secondary text-sm" onClick={loadList}>
-                    Try again
-                  </button>
-                </div>
-              </div>
-            ) : items.length === 0 ? (
+            ) : items.length === 0 && !failed ? (
               <div style={{ padding: 24, textAlign: 'center', color: 'var(--ink-4)', fontSize: 12 }}>
                 No notifications
               </div>

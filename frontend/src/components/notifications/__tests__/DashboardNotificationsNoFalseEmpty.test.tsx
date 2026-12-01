@@ -4,7 +4,7 @@
 // The card reads the same /notifications list as the bell. A failed read used
 // to leave it empty, so it said "You're all caught up." while approval
 // requests waited. A failed read now says so and offers a retry; a later good
-// read shows the true list and count.
+// read shows the true list and count. Wording is audit R40's (one implementation).
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
@@ -30,14 +30,14 @@ describe('DashboardNotifications: a failed read is never "all caught up"', () =>
     api.list.mockRejectedValueOnce(down);
     mount();
     await flush();
-    expect(screen.getByRole('alert').textContent).toMatch(/could not be loaded/i);
+    expect(screen.getByRole('alert').textContent).toMatch(/Couldn't load notifications/);
     expect(screen.queryByText(/all caught up/i)).toBeNull();
     expect(screen.queryByText('0')).toBeNull();
 
     api.list.mockResolvedValueOnce({
       notifications: [note('N1'), note('N2'), note('N3')], unread_count: 3,
     });
-    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await flush();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getAllByText('Approval required')).toHaveLength(3);

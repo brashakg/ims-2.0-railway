@@ -16,6 +16,7 @@ from api.utils.event_time import utc_now_naive, parse_event_utc_naive
 from .auth import get_current_user
 from ..dependencies import get_db
 
+
 router = APIRouter()
 
 _UNREAD_STATUSES = ["PENDING", "SENT", "DELIVERED"]
@@ -32,12 +33,6 @@ def _not_snoozed(now: datetime) -> dict:
             {"snoozed_until": {"$lte": now}},
         ]
     }
-
-
-# F-1411-D: the bell carries the approval requests (approval_request rows), so
-# a read that failed is UNKNOWN: a 503 the bell shows as "could not load",
-# never 200 with a count of 0 or an empty list (the false-zero class).
-_UNREADABLE = "Notifications could not be read just now"
 
 
 def _coll():
@@ -71,7 +66,8 @@ async def list_notifications(
     if not uid:
         return {"notifications": [], "unread_count": 0, "total": 0}
     if col is None:
-        raise HTTPException(status_code=503, detail=_UNREADABLE)
+        # Audit R40: an unreadable list is not an empty one.
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
 
     now = utc_now_naive()
     base = {"user_id": uid}
@@ -88,7 +84,7 @@ async def list_notifications(
         )
         total = col.count_documents(base)
     except Exception:
-        raise HTTPException(status_code=503, detail=_UNREADABLE)
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
 
     return {"notifications": items, "unread_count": unread, "total": total}
 
@@ -101,7 +97,7 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
     if not uid:
         return {"unread_count": 0}
     if col is None:
-        raise HTTPException(status_code=503, detail=_UNREADABLE)
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
     try:
         n = col.count_documents(
             {
@@ -111,7 +107,8 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
             }
         )
     except Exception:
-        raise HTTPException(status_code=503, detail=_UNREADABLE)
+        # Audit R40: a failed count is unknown, never a reassuring 0.
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
     return {"unread_count": n}
 
 
@@ -194,7 +191,7 @@ async def snooze_notification(
     )
     return {
         "notification_id": notification_id,
-        "snoozed_until": until_dt.isoformat(),
+        "snoozed_until": until_dt.isoformat() + "Z",
         "snooze_count": count + 1,
         "snoozes_remaining": MAX_SNOOZE - (count + 1),
     }

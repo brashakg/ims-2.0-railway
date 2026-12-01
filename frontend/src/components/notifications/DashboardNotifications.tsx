@@ -4,7 +4,7 @@
 // Small "what needs you" panel shown on the Hub right after login. Lists the
 // most recent unread notifications and links to the full Notifications screen.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Bell, ChevronRight } from 'lucide-react';
 import { notificationsApi, type AppNotification } from '../../services/api/notifications';
@@ -20,9 +20,10 @@ export function DashboardNotifications() {
   const [items, setItems] = useState<AppNotification[]>([]);
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
-  // A failed read is shown as such, never as "all caught up" (F-1411-D).
+  // Audit R40: "You're all caught up" only after a read that succeeded.
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
 
   useEffect(() => {
     let alive = true;
@@ -47,7 +48,7 @@ export function DashboardNotifications() {
       <div className="flex items-center justify-between mb-3">
         <h2 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
           <Bell className="w-4 h-4" /> Notifications
-          {!failed && unread > 0 && (
+          {unread > 0 && (
             <span className="text-xs font-medium bg-bv-red-100 text-bv-red-700 rounded-full px-2 py-0.5">{unread}</span>
           )}
         </h2>
@@ -56,14 +57,13 @@ export function DashboardNotifications() {
         </Link>
       </div>
 
-      {failed ? (
-        <div role="alert" className="text-sm text-red-700 py-2">
-          Notifications could not be loaded just now.{' '}
-          <button type="button" className="underline" onClick={() => setAttempt((a) => a + 1)}>
-            Try again
-          </button>
+      {failed && (
+        <div role="alert" className="flex items-center justify-between gap-2 text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1.5 mb-2">
+          <span>{items.length > 0 ? "Couldn't refresh notifications - showing what was last loaded." : "Couldn't load notifications."}</span>
+          <button type="button" onClick={retry} className="text-xs font-semibold text-bv-red-600 hover:underline">Retry</button>
         </div>
-      ) : items.length === 0 ? (
+      )}
+      {failed && items.length === 0 ? null : items.length === 0 ? (
         <p className="text-sm text-gray-400 py-2">You're all caught up.</p>
       ) : (
         <ul className="divide-y divide-gray-100">

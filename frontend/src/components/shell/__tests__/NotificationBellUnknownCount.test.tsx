@@ -34,7 +34,7 @@ describe('NotificationBell: a count it could not read is unknown, never 0', () =
     api.unreadCount.mockRejectedValue(down);
     mount();
     await flush();
-    expect(screen.getByLabelText('Unread count could not be loaded')).toBeTruthy();
+    expect(screen.getByLabelText('Unread count unavailable')).toBeTruthy();
     expect(screen.queryByLabelText(/unread$/)).toBeNull();
   });
 
@@ -47,11 +47,12 @@ describe('NotificationBell: a count it could not read is unknown, never 0', () =
     fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
     await flush();
     expect(screen.queryByText('No notifications')).toBeNull();
-    expect(screen.getByText(/could not be loaded/i)).toBeTruthy();
-    expect(screen.queryByLabelText('3 unread')).toBeNull(); // never the stale number
+    expect(screen.getByText(/Couldn't load notifications/)).toBeTruthy();
+    // R40 (kept): the count came from its own successful read, so it stays.
+    expect(screen.getByLabelText('3 unread')).toBeTruthy();
 
     api.list.mockResolvedValueOnce({ notifications: [note], unread_count: 1, total: 1 });
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await flush();
     expect(screen.getByText('Approval needed')).toBeTruthy();
     expect(screen.getByLabelText('1 unread')).toBeTruthy();
@@ -63,7 +64,7 @@ describe('NotificationBell: a count it could not read is unknown, never 0', () =
       api.unreadCount.mockRejectedValueOnce(down).mockResolvedValue({ unread_count: 2 });
       mount();
       await flush();
-      expect(screen.getByLabelText('Unread count could not be loaded')).toBeTruthy();
+      expect(screen.getByLabelText('Unread count unavailable')).toBeTruthy();
       await act(async () => { vi.advanceTimersByTime(60000); });
       await flush();
       expect(screen.getByLabelText('2 unread')).toBeTruthy();
@@ -83,12 +84,13 @@ describe('NotificationsPage: a list it could not read is unknown, never "0 unrea
     await flush();
     expect(screen.queryByText(/^0 unread/)).toBeNull();
     expect(screen.queryByText('No notifications yet')).toBeNull();
-    expect(screen.getByText(/Unread count could not be loaded/)).toBeTruthy();
+    expect(screen.getByText(/Unread count unavailable/)).toBeTruthy();
 
     api.list.mockResolvedValueOnce({ notifications: [note], unread_count: 1, total: 1 });
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await flush();
     expect(screen.getByText('Approval needed')).toBeTruthy();
     expect(screen.getByText(/^1 unread/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
