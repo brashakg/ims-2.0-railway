@@ -546,6 +546,11 @@ def store_api(monkeypatch):
             coll.update_one({"store_id": sid}, {"$set": dict(data)})
             return True
 
+        read_or_raise = find_by_id  # the router's strict door (#1434 r2)
+
+        def update_if(self, sid, expected, data):
+            return self.update(sid, data)
+
     monkeypatch.setattr(stores, "get_store_repository", lambda: _Repo())
     monkeypatch.setattr(stores, "_get_db", lambda: db)
     app = FastAPI()

@@ -140,7 +140,7 @@ def _seed_spent_old_lot_then_fresh_lot(env, customer_id="cust-fifo"):
         {**_earn("A", 100, t0, expires=datetime(2026, 1, 31)), "customer_id": customer_id},
         {**_redeem("R", 100, t0 + timedelta(days=2)), "customer_id": customer_id},
         {
-            **_earn("B", 50, t0 + timedelta(days=3), expires=datetime(2026, 12, 1)),
+            **_earn("B", 50, t0 + timedelta(days=3), expires=datetime(2099, 12, 1)),
             "customer_id": customer_id,
         },
     ):

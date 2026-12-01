@@ -190,24 +190,24 @@ class TestRedoListAndPrintReadable:
         resp = client.get("/clinical/prescriptions/rx-1/redos")
         assert resp.status_code != 403
 
-    def test_redo_history_fail_soft_when_no_db(self, monkeypatch):
+    def test_redo_history_without_db_is_503_never_a_false_empty_list(self, monkeypatch):
+        # PR-1430 r2 (R2-A): {"redos": [], "total": 0} hid redos that exist.
         client = _client_no_db(monkeypatch, ["SALES_STAFF"])
         resp = client.get("/clinical/prescriptions/rx-1/redos")
-        assert resp.status_code == 200
-        assert resp.json() == {"redos": [], "total": 0}
+        assert resp.status_code == 503
 
     def test_print_not_forbidden_for_sales_staff(self):
         client = _client_as(["SALES_STAFF"])
         resp = client.get("/clinical/prescriptions/rx-1/print")
         assert resp.status_code != 403
 
-    def test_print_fails_soft_when_no_db(self, monkeypatch):
+    def test_print_without_db_is_503_never_a_blank_card(self, monkeypatch):
         client = _client_no_db(monkeypatch, ["SALES_STAFF"])
         resp = client.get("/clinical/prescriptions/rx-1/print")
-        # No DB -> still a valid printable card (HTML), never a 500.
-        assert resp.status_code == 200
-        assert "text/html" in resp.headers.get("content-type", "")
-        assert "PRESCRIPTION" in resp.text
+        # PR-1430 round 1: no DB used to print an EMPTY Rx card with a 200 --
+        # a blank prescription presented as the patient's. Now: try again.
+        assert resp.status_code == 503
+        assert "PRESCRIPTION" not in resp.text
 
 
 # ============================================================================
@@ -229,6 +229,11 @@ class _FakeRxRepo:
             return False
         self._doc.update(data)
         return True
+
+    def update_if(self, _id, expected, data):
+        if any(self._doc.get(k) != v for k, v in expected.items()):
+            return False
+        return self.update(_id, data)
 
 
 class TestRedoRecording:

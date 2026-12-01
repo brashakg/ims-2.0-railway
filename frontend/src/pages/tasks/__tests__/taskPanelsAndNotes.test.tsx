@@ -129,7 +129,7 @@ describe('R26 partial outages are errors, not empty states', () => {
       items: [{ step_number: 1, instruction: 'Unlock the safe', completed: false }],
     });
     wrap(<TasksChecklistPage />);
-    expect(await screen.findByText(/Could not load today's ticks/)).toBeInTheDocument();
+    expect(await screen.findByText(/This checklist could not be loaded/)).toBeInTheDocument();
     expect(screen.queryByText('Select a checklist above.')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('Unlock the safe')).toBeInTheDocument();

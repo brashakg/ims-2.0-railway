@@ -240,10 +240,13 @@ def test_checklist_completion_read_outage_is_503_not_nothing_ticked(world):
     db.sop_templates.insert_one({"template_id": "TPL-1", "title": "Open the shop", "is_active": True,
                                  "frequency": "DAILY", "store_id": "S1", "assigned_roles": ["STORE_MANAGER"],
                                  "steps": [{"step_number": 1, "instruction": "Unlock"}]})
-    ticked = client.post("/tasks/sop-checklist/item", json={"template_id": "TPL-1", "step_number": 1,
-                                                             "completed": True, "store_id": "S1"})
-    assert ticked.status_code == 200, ticked.text
     url = "/tasks/sop-checklist?template_id=TPL-1&store_id=S1"
+    # D47 (main #1436): a tick carries the revision the page was opened on.
+    revision = client.get(url).json()["revision"]
+    ticked = client.post("/tasks/sop-checklist/item", json={"template_id": "TPL-1", "step_number": 1,
+                                                             "completed": True, "store_id": "S1",
+                                                             "revision": revision})
+    assert ticked.status_code == 200, ticked.text
     assert client.get(url).json()["progress"]["done"] == 1
     state["completions"].failing.add("find_one")
     outage = client.get(url)
