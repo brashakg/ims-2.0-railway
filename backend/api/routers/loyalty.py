@@ -1197,6 +1197,7 @@ def _expire_lot(
     run_id: str,
     keep_points: int = 0,
     seen: Optional[Dict[str, Any]] = None,
+    ceiling_points: Optional[int] = None,
 ) -> int:
     """Expire ONE lot as a resumable operation; return the points THIS run
     finished expiring (0 = nothing left to shed, or another run finished it).
@@ -1219,7 +1220,7 @@ def _expire_lot(
     if debited is None and expirable > 0:
         accounts.debit_for_expiry(
             customer_id, lot_id, expirable, keep_points=keep_points, actor=actor,
-            seen=seen,
+            seen=seen, ceiling_points=ceiling_points,
         )
         debited = accounts.expiry_debited_points(customer_id, lot_id)
         if debited is None:
@@ -1264,6 +1265,31 @@ def _pending_reversal_credits(ledger: List[Dict[str, Any]], seen: Dict[str, Any]
         and "reversed_earn_points" in r
         and r.get("txn_id") not in applied
     ]
+
+
+def _unrowed_redeem_rows(ledger: List[Dict[str, Any]], seen: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Bill-redeem debits on the account (money_ledger marker under
+    ``redeem:<order>``, as read in ``seen``) whose REDEEM row is not in
+    ``ledger``: the points left the balance, so FIFO must charge them to the
+    oldest lots like any redemption (F-1438-B). The amount is what
+    ``_bill_redeemed`` adds for the missing row -- the one rule, never a copy.
+    Each comes back as a REDEEM row at the debit's own instant. RAISES when a
+    debit carries no readable time: placed wrongly it could price a lot wrong,
+    so that customer's lots wait."""
+    out: List[Dict[str, Any]] = []
+    for claim in seen.get("money_ledger") or []:
+        key = str(claim.get("idempotency_key") or "")
+        if not key.startswith("redeem:"):
+            continue
+        order_id = key[len("redeem:"):]
+        points = _bill_redeemed(ledger, order_id, claim)[0] - _bill_redeemed(ledger, order_id)[0]
+        if points <= 0:
+            continue
+        if not claim.get("created_at"):
+            raise ValueError(f"redeem debit {claim.get('txn_id')!r} carries no time")
+        out.append({"txn_id": claim.get("txn_id"), "type": "REDEEM", "points": points,
+                    "order_id": order_id, "created_at": claim.get("created_at")})
+    return out
 
 
 @router.post("/expire")
@@ -1326,14 +1352,29 @@ async def expire_sweep(
             # debit_for_expiry), so a stale ledger can never price it.
             seen = accounts.expiry_account_version(customer_id)
             ledger = txns.ledger_for_expiry(customer_id)
+            # The FIFO maths stays inside this guard: one customer whose ledger
+            # cannot be priced (an unreadable timestamp) waits, listed in the
+            # 503, and every later customer is still processed (F-1438-B).
+            ledger = ledger + _unrowed_redeem_rows(ledger, seen)
+            expirable_by_lot = expirable_points_by_lot(ledger, now)
+            keep_points = points_held_by_unexpired_lots(
+                ledger, now, not_in_balance=_pending_reversal_credits(ledger, seen),
+            )
+            # What the ledger says the balance holds: the valid share plus the
+            # due lots whose expiry debit has not landed. A balance above it
+            # (a credit whose row never landed) makes the lots wait.
+            debited = {
+                str(m.get("idempotency_key"))
+                for m in seen.get("money_ledger") or [] if m.get("idempotency_key")
+            }
+            due_left = sum(
+                pts for lot, pts in expirable_by_lot.items()
+                if accounts._expiry_key(lot) not in debited
+            )
         except Exception:  # noqa: BLE001
             logger.exception("[LOYALTY] expiry: ledger unreadable for %s", customer_id)
             incomplete.extend(r.get("txn_id") for r in rows)
             continue
-        expirable_by_lot = expirable_points_by_lot(ledger, now)
-        keep_points = points_held_by_unexpired_lots(
-            ledger, now, not_in_balance=_pending_reversal_credits(ledger, seen),
-        )
 
         for row in rows:
             lot_id = row.get("txn_id")
@@ -1344,11 +1385,14 @@ async def expire_sweep(
                     txns, accounts, customer_id, lot_id,
                     int(expirable_by_lot.get(lot_id, 0)), actor, run_id,
                     keep_points=keep_points, seen=seen,
+                    ceiling_points=keep_points + due_left,
                 )
             except Exception:  # noqa: BLE001
                 logger.exception("[LOYALTY] expiry not finished for lot %s", lot_id)
                 incomplete.append(lot_id)
                 continue
+            if accounts._expiry_key(lot_id) not in debited:
+                due_left -= int(expirable_by_lot.get(lot_id, 0))
             if points:
                 expired_txns += 1
                 total_points += points
