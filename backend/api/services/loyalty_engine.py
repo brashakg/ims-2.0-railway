@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from api.services.product_master import resolve_category
-from api.utils.event_time import utc_now_naive
+from api.utils.event_time import parse_event_utc_naive, utc_now_naive
 
 # ============================================================================
 # Tier helpers
@@ -327,9 +327,16 @@ def expiry_for_earn(
 
 
 def _txn_sort_key(t: Dict[str, Any]):
-    """Chronological key for a ledger row (oldest first). Falls back to a
-    far-past sentinel so a row with no timestamp sorts first deterministically."""
-    return (t.get("created_at") or datetime.min, str(t.get("txn_id") or ""))
+    """Chronological key for a ledger row (oldest first). A text created_at
+    (family-wallet POOL rows were stamped as IST text) and a BSON datetime
+    (naive UTC) read as the same UTC instant. A row with no timestamp sorts
+    first deterministically; a timestamp that cannot be read RAISES, so that
+    customer's lots wait instead of being priced from a guessed order."""
+    raw = t.get("created_at")
+    when = datetime.min if raw in (None, "") else parse_event_utc_naive(raw)
+    if when is None:
+        raise ValueError(f"ledger row {t.get('txn_id')!r} has an unreadable created_at")
+    return (when, str(t.get("txn_id") or ""))
 
 
 def expirable_points_by_lot(
