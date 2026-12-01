@@ -28,6 +28,7 @@ import { RxPowerInput, type RxPowerKind } from '../../components/clinical/RxPowe
 import { formatPowerOrDash } from '../../utils/rxPowerValue';
 import { validateEyeDetailed } from '../../constants/rxLimits';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 // Kept in sync with backend prescriptions.CL_MODALITIES.
 const MODALITIES = ['DAILY', 'FORTNIGHTLY', 'MONTHLY', 'QUARTERLY', 'YEARLY', 'COLOR'] as const;
@@ -87,6 +88,9 @@ export function ContactLensFittingPage() {
   // --- fittings list for the selected customer ---
   const [fittings, setFittings] = useState<any[]>([]);
   const [loadingFittings, setLoadingFittings] = useState(false);
+  // F-1430-E (D115 pattern): an unreadable list is "Could not load", never
+  // "No contact-lens fittings yet".
+  const [fittingsLoadFailed, setFittingsLoadFailed] = useState(false);
 
   // --- new-fitting form ---
   const [showForm, setShowForm] = useState(false);
@@ -119,12 +123,14 @@ export function ContactLensFittingPage() {
 
   const loadFittings = useCallback(async (customerId: string) => {
     setLoadingFittings(true);
+    setFittingsLoadFailed(false);
     try {
       const data = await prescriptionApi.getPrescriptions(customerId);
       const list: any[] = data?.prescriptions ?? (Array.isArray(data) ? data : []);
       setFittings(list.filter((rx) => (rx.rx_kind || rx.rxKind || 'SPECTACLE') === 'CONTACT_LENS'));
     } catch {
       setFittings([]);
+      setFittingsLoadFailed(true);
     } finally {
       setLoadingFittings(false);
     }
@@ -344,6 +350,11 @@ export function ContactLensFittingPage() {
 
           {loadingFittings ? (
             <div className="py-8 text-center text-gray-500"><Loader2 className="w-5 h-5 animate-spin inline" /> Loading fittings…</div>
+          ) : fittingsLoadFailed ? (
+            <SettingsLoadError
+              message="Could not load contact-lens fittings"
+              onRetry={() => loadFittings(selected.id)}
+            />
           ) : fittings.length === 0 ? (
             <div className="py-8 text-center text-gray-500">No contact-lens fittings yet for this customer.</div>
           ) : (

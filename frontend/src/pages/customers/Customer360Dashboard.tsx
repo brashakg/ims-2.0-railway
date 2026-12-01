@@ -30,6 +30,7 @@ import {
   Layers,
 } from 'lucide-react';
 import type { Customer } from '../../types';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 import { customerApi, prescriptionApi } from '../../services/api';
 import { fetchCustomerOrders } from '../../hooks/useCustomerDues';
 import {
@@ -117,6 +118,9 @@ export function Customer360Dashboard() {
 
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [prescriptions, setPrescriptions] = useState<PrescriptionData[]>([]);
+  // F-1430-E (D115 pattern): an unreadable Rx history is "Could not load",
+  // never "No prescriptions recorded."
+  const [rxLoadFailed, setRxLoadFailed] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
   const [interactions, setInteractions] = useState<InteractionRecord[]>([]);
   const [stats, setStats] = useState<CustomerStats | null>(null);
@@ -278,6 +282,7 @@ export function Customer360Dashboard() {
       }
 
       // Fetch real prescription data for this customer
+      setRxLoadFailed(false);
       try {
         const rxData = await prescriptionApi.getPrescriptions(customerId!);
         const rxList: any[] = Array.isArray(rxData?.prescriptions)
@@ -315,8 +320,9 @@ export function Customer360Dashboard() {
 
         setPrescriptions(mapped);
       } catch {
-        // Prescription fetch failed; show empty state rather than crashing
+        // Prescription fetch failed: clear the rows and say so (F-1430-E).
         setPrescriptions([]);
+        setRxLoadFailed(true);
       }
 
       // No interaction log API exists yet; start with empty state
@@ -458,7 +464,7 @@ export function Customer360Dashboard() {
             onIntervene={() => setVipInterveneOpen(true)}
           />
         )}
-        {activeTab === 'prescriptions' && <PrescriptionsTab prescriptions={prescriptions} customerId={customerId!} customerName={customer?.name} />}
+        {activeTab === 'prescriptions' && <PrescriptionsTab prescriptions={prescriptions} loadFailed={rxLoadFailed} onRetry={loadCustomerData} customerId={customerId!} customerName={customer?.name} />}
         {activeTab === 'orders' && <OrdersTab orders={orders} />}
         {activeTab === 'interactions' && <InteractionsTab interactions={interactions} />}
         {activeTab === 'loyalty' && (
@@ -729,13 +735,19 @@ function MetricRow({ label, value, icon }: MetricRowProps) {
 
 interface PrescriptionsTabProps {
   prescriptions: PrescriptionData[];
+  loadFailed?: boolean;
+  onRetry?: () => void;
   customerId: string;
   customerName?: string;
 }
 
-function PrescriptionsTab({ prescriptions, customerId, customerName }: PrescriptionsTabProps) {
+function PrescriptionsTab({ prescriptions, loadFailed, onRetry, customerId, customerName }: PrescriptionsTabProps) {
   const [versionsRxId, setVersionsRxId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+
+  if (loadFailed) {
+    return <SettingsLoadError message="Could not load prescriptions" onRetry={onRetry} />;
+  }
 
   if (prescriptions.length === 0) {
     return (
