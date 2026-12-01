@@ -61,14 +61,18 @@ export function PayrollRunPage() {
   const [advances, setAdvances] = useState<Record<string, number>>({});
 
   const [rows, setRows] = useState<PayrollRow[]>([]);
+  // The register read failed: never shown as "No payroll rows yet" (b27 hunt).
+  const [rowsFailed, setRowsFailed] = useState(false);
   const [totals, setTotals] = useState<PayrollTotals>({});
   const [busy, setBusy] = useState(false);
   const [payslip, setPayslip] = useState<PayrollRow | null>(null);
   const [summary, setSummary] = useState<StatutorySummary | null>(null);
+  // D96: a failed statutory-summary read is said in place of the summary,
+  // never a hidden section that reads as "nothing to declare".
+  const [summaryFailed, setSummaryFailed] = useState(false);
   // A failed load says so: an empty list here reads as "no salary setups" /
   // "payroll not run yet", which is a different fact.
   const [configsFailed, setConfigsFailed] = useState(false);
-  const [rowsFailed, setRowsFailed] = useState(false);
 
   const scope = useCallback(
     () => (entityId ? { entity_id: entityId } : {}),
@@ -89,6 +93,22 @@ export function PayrollRunPage() {
     }
   }, [entityId]);
 
+  const loadSummary = useCallback(async () => {
+    try {
+      const s = await payrollApi.getSummary({ month, year, ...scope() });
+      setSummary(s.summary);
+      setSummaryFailed(false);
+    } catch (e) {
+      setSummary(null);
+      setSummaryFailed(!isForbiddenError(e));
+      if (isForbiddenError(e)) {
+        setNoAccess((prev) =>
+          prev || forbiddenDetail(e, 'Payroll totals are restricted to administrators.'),
+        );
+      }
+    }
+  }, [month, year, scope]);
+
   const loadRows = useCallback(async () => {
     try {
       const r = await payrollApi.listRunRows({ month, year, ...scope() });
@@ -104,18 +124,8 @@ export function PayrollRunPage() {
         setNoAccess(forbiddenDetail(e, 'The payroll register is restricted to administrators.'));
       }
     }
-    try {
-      const s = await payrollApi.getSummary({ month, year, ...scope() });
-      setSummary(s.summary);
-    } catch (e) {
-      setSummary(null);
-      if (isForbiddenError(e)) {
-        setNoAccess((prev) =>
-          prev || forbiddenDetail(e, 'Payroll totals are restricted to administrators.'),
-        );
-      }
-    }
-  }, [month, year, scope]);
+    await loadSummary();
+  }, [month, year, scope, loadSummary]);
 
   useEffect(() => {
     entitiesApi.list().then((r) => setEntities(r.entities || [])).catch(() => setEntities([]));
@@ -137,6 +147,8 @@ export function PayrollRunPage() {
   const exportHint = nothingToExport ? 'Approve the payroll run first - a draft is not exported' : undefined;
 
   const doRun = async (dryRun: boolean) => {
+    // D96: without the salary setup the run cannot be checked; never run blind.
+    if (configsFailed) return;
     // A recovery takes money back; a negative one would RAISE net pay. The
     // server refuses it too -- this just says so before the round trip.
     const negative = Object.entries(advances).find(([, amount]) => !(amount >= 0));
@@ -196,6 +208,38 @@ export function PayrollRunPage() {
         isForbiddenError(e)
           ? forbiddenDetail(e, 'Only an administrator may lock a payroll run as paid.')
           : e instanceof Error ? e.message : 'Lock failed',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // A draft whose salary setup was switched off cannot be rerun, and a month
+  // with a draft cannot be locked: discarding it is the way out. The server
+  // removes a DRAFT only, never in a locked month, and logs who discarded it.
+  const doDiscard = async (r: PayrollRow) => {
+    const who = r.employee_name || r.employee_id;
+    const ask =
+      `Discard the payroll draft of ${who} for ${MONTHS[month - 1]} ${year} (net ${inr(r.net_salary)})?
+
+` +
+      'Only this draft is removed. You can run payroll again afterwards.';
+    if (!window.confirm(ask)) return;
+    setBusy(true);
+    try {
+      const res = await payrollApi.discardDraft({ month, year, employee_id: r.employee_id });
+      if (res?.discarded === 0) {
+        // Someone else removed this draft first; the list shows what is there now.
+        toast.info(`This draft of ${who} was already discarded by someone else. The list is refreshed.`);
+      } else {
+        toast.success(`Payroll draft of ${who} discarded`);
+      }
+      await loadRows();
+    } catch (e) {
+      toast.error(
+        isForbiddenError(e)
+          ? forbiddenDetail(e, 'Only an administrator may discard a payroll draft.')
+          : e instanceof Error ? e.message : 'Discard failed',
       );
     } finally {
       setBusy(false);
@@ -274,11 +318,12 @@ export function PayrollRunPage() {
       {/* Inputs */}
       <div className="card overflow-x-auto">
         <div className="px-4 py-2 text-sm font-medium text-gray-700 border-b border-gray-100">
-          1. Inputs — {configs.length} employee{configs.length === 1 ? '' : 's'}
+          1. Inputs{configsFailed ? '' : ` — ${configs.length} employee${configs.length === 1 ? '' : 's'}`}
         </div>
         {configsFailed ? (
           <div role="alert" className="p-6 text-center text-red-700 text-sm">
-            The salary setups could not be loaded. Reload the page to try again.
+            Salary setup could not be loaded, so Run and Preview are unavailable.{' '}
+            <button type="button" className="underline" onClick={() => loadConfigs()}>Retry</button>
           </div>
         ) : configs.length === 0 ? (
           <div className="p-6 text-center text-gray-500 text-sm">
@@ -328,7 +373,7 @@ export function PayrollRunPage() {
             and download the PF and Tally files. This is a permission limit, not a fault.
           </div>
         )}
-        {canRun && configs.length > 0 && (
+        {canRun && !configsFailed && configs.length > 0 && (
           <div className="flex justify-end gap-2 p-3 border-t border-gray-100">
             <button className="btn-secondary" onClick={() => doRun(true)} disabled={busy}>Preview</button>
             <button className="btn-primary" onClick={() => doRun(false)} disabled={busy || anyLocked}>
@@ -339,7 +384,12 @@ export function PayrollRunPage() {
       </div>
 
       {/* Statutory summary */}
-      {summary && summary.count ? (
+      {summaryFailed ? (
+        <div role="alert" className="card p-4 text-sm text-red-700">
+          Statutory summary could not be loaded.{' '}
+          <button type="button" className="underline" onClick={() => loadSummary()}>Retry</button>
+        </div>
+      ) : summary && summary.count ? (
         <div className="card p-4">
           <div className="text-sm font-medium text-gray-700 mb-2">Statutory summary — {MONTHS[month - 1]} {year}</div>
           <div className="flex flex-wrap gap-6">
@@ -376,7 +426,8 @@ export function PayrollRunPage() {
           <PayrollAccessNotice message={noAccess} what="the payroll register" />
         ) : rowsFailed ? (
           <div role="alert" className="p-6 text-center text-red-700 text-sm">
-            The payroll register could not be loaded. Reload the page to try again.
+            The payroll register could not be loaded.{' '}
+            <button type="button" className="underline" onClick={() => loadRows()}>Try again</button>
           </div>
         ) : rows.length === 0 ? (
           <div className="p-6 text-center text-gray-500 text-sm">No payroll rows yet. Run payroll above.</div>
@@ -406,6 +457,12 @@ export function PayrollRunPage() {
                   <td className="px-3 py-2 text-right">
                     {r.breakdown && (
                       <button className="text-bv-red-600 hover:underline" onClick={() => setPayslip(r)}>Payslip</button>
+                    )}
+                    {/* payroll_id: a saved row, not a preview. */}
+                    {canRun && r.status === 'DRAFT' && r.payroll_id && (
+                      <button className="ml-3 text-gray-600 hover:underline disabled:opacity-50" onClick={() => doDiscard(r)} disabled={busy}>
+                        Discard draft
+                      </button>
                     )}
                   </td>
                 </tr>

@@ -362,6 +362,13 @@ export function EmployeeSelfService() {
           </h2>
           {loadingStatic ? (
             <CardSpinner />
+          ) : payslipFailed ? (
+            <div role="alert" className="text-sm text-red-700">
+              Your payslip could not be loaded just now.{' '}
+              <button type="button" className="underline" onClick={() => loadStatic()}>
+                Try again
+              </button>
+            </div>
           ) : payslip ? (
             <div>
               {notReadyNote && <div className="mb-3">{notReadyNote}</div>}
@@ -391,10 +398,6 @@ export function EmployeeSelfService() {
                 <Download className="w-4 h-4" /> View / Download
               </button>
             </div>
-          ) : payslipFailed ? (
-            <p role="alert" className="text-sm text-red-700">
-              Your payslip could not be loaded just now. Reload the page to try again.
-            </p>
           ) : notReadyNote || (
             <p className="text-sm text-gray-400">No payslip generated yet.</p>
           )}

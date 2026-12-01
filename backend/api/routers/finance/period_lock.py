@@ -78,6 +78,16 @@ async def lock_period(
     payroll_rows = list(
         db.get_collection("payroll").find({"month": month, "year": year})
     )
+    # A draft discard whose answer was lost is finished here, so the audit log
+    # says who discarded what before the books close; while one cannot be
+    # logged the lock waits (503). Only AFTER the payroll read: a discard
+    # writes its record before its delete, so a draft this read did not see
+    # has its record there now, and a draft deleted after the read was seen
+    # (the lock refuses it below). Settling first left a gap: a stalled
+    # discard deleting between the two reads closed the month unlogged.
+    from ..payroll import settle_month_discards
+
+    settle_month_discards(db, year, month)
     drafts = [r for r in payroll_rows if r.get("status") == "DRAFT"]
     if drafts:
         shops = ", ".join(sorted({str(d.get("store_id") or "no shop") for d in drafts}))
@@ -85,8 +95,9 @@ async def lock_period(
             409,
             f"Payroll for {month}/{year} is still a draft for {len(drafts)} "
             f"employee(s) (shop: {shops}). Approve it in HR > Payroll Run "
-            "first, then lock the month. A locked month cannot be approved "
-            "later, so its wages would never be counted.",
+            "first (or discard the draft there if it is wrong), then lock the "
+            "month. A locked month cannot be approved later, so its wages "
+            "would never be counted.",
         )
 
     # The same loss by the likelier order of events: the books are closed in

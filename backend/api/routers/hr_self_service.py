@@ -409,7 +409,6 @@ async def my_latest_payslip(current_user: dict = Depends(get_current_user)):
     caller = _caller_id(current_user)
     if not caller:
         return {"payslip": None}
-
     try:
         from .payroll import _latest_payslip
 
