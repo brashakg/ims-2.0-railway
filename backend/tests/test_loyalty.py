@@ -45,7 +45,7 @@ def _doc_matches(doc, filter):
                     return False
                 if op == "$lte" and not (actual is not None and actual <= op_val):
                     return False
-                if op == "$ne" and actual == op_val:
+                if op == "$ne" and (actual == op_val or (isinstance(actual, list) and op_val in actual)):
                     return False
                 if op == "$gt" and not (actual is not None and actual > op_val):
                     return False
@@ -128,6 +128,12 @@ class FakeCollection:
             if not isinstance(arr, list):
                 arr = []
             arr.append(v)
+            d[k] = arr
+        # Mongo semantics: the exactly-once balance move records its id here.
+        for k, v in ((update or {}).get("$addToSet") or {}).items():
+            arr = d.get(k) if isinstance(d.get(k), list) else []
+            if v not in arr:
+                arr.append(v)
             d[k] = arr
 
     def update_one(self, filter, update):
@@ -1116,6 +1122,41 @@ def test_regate_claws_earn_when_edit_raises_discount(patched_loyalty):
     # Converges: a second identical call claws nothing more.
     again = regate_earn_after_edit(edited, user_id="sa-1")
     assert again["ok"] and again["clawed"] == 0
+
+
+def test_regate_on_an_unreadable_account_is_owed_never_points_spent(patched_loyalty, monkeypatch):
+    """#1393 merge of #1397: a failed account read is UNKNOWN, never the empty
+    seed find_or_create answers with (balance 0). Read as 0, the edit's claw
+    looked like points already spent: balance_underflow, a false head-office
+    task, and the claw never taken. It must stay owed (not ok, not underflow)
+    and claw once the account reads again."""
+    from api.routers.loyalty import regate_earn_after_edit
+
+    _seed_earned_order(patched_loyalty, "cust-rgx", "ORD-RGX", 100)
+    edited = {
+        "order_id": "ORD-RGX",
+        "customer_id": "cust-rgx",
+        "grand_total": 10000.0,
+        "tax_amount": 0.0,
+        "cart_discount_percent": 40.0,
+        "items": [{"category": "FRAME", "item_total": 10000}],
+    }
+    accounts = patched_loyalty["accounts"]
+    coll = accounts.collection
+    real_find_one = coll.find_one
+
+    def blip(*a, **k):
+        raise TimeoutError("loyalty_accounts read timed out")
+
+    monkeypatch.setattr(coll, "find_one", blip)
+    out = regate_earn_after_edit(edited, user_id="sa-1")
+    monkeypatch.setattr(coll, "find_one", real_find_one)
+    assert not out["ok"] and out["reason"] != "balance_underflow", out
+    acct = accounts.find_by_id("cust-rgx")
+    assert acct["balance_points"] == 100, "nothing moved on an unreadable account"
+    again = regate_earn_after_edit(edited, user_id="sa-1")
+    assert again["ok"] and again["clawed"] == 100, again
+    assert accounts.find_by_id("cust-rgx")["balance_points"] == 0
 
 
 def test_regate_never_credits(patched_loyalty):

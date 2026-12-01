@@ -141,6 +141,8 @@ _TASK_FILES = [
     # #1397's return writes (stock flip-back, blocked-restock task reopen) and
     # task closes: stored event instants, UTC like every other (D100).
     "api/routers/returns.py",
+    # #1393's order-edit rows: lease, sweep cutoff and tried_at (D100).
+    "api/routers/orders/edit_ops.py",
 ]
 
 

@@ -203,9 +203,10 @@ def _ensure_may_close(task: dict, current_user: dict) -> None:
             status_code=403,
             detail="Only a catalogue manager or an admin can close a catalogue flag task",
         )
-    # Closing a loyalty points exception stops its automatic retry for good
-    # (owner 2026-11-08: once an ADMIN closes it), a points waiver only an
-    # admin may make; a manager who reaches the shop still sees it.
+    # Closing a loyalty points exception waives points (owner ruling 15 of
+    # 11-09; D81) or stops its automatic retry for good (owner 2026-11-08:
+    # once an ADMIN closes it), a call only an admin may make; a manager who
+    # reaches the shop still sees it. One checker covers both kinds.
     from .loyalty import is_loyalty_exception
 
     if is_loyalty_exception(task) and not {"ADMIN", "SUPERADMIN"} & set(task_roles(current_user)):
