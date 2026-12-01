@@ -1192,6 +1192,10 @@ async def check_in(
             "marked_by": employee_id,
             "marked_at": ist_event_iso(now),
         }
+        # A correction whose audit is still owed is settled first, as mark and
+        # PUT do (F-1433-C): otherwise the no-marker compare-and-set below is a
+        # 409 that no reload clears; an audit store still down is the 503.
+        _settle_or_503(attendance_repo, existing)
         # Compare-and-set on what was read: a manager correction (or another
         # check-in) landing after our read makes this a 409, never overwritten.
         _update_day_row(
@@ -1273,6 +1277,7 @@ async def check_out(
         )
         if hd["is_half_day"]:
             update["status"] = "HALF_DAY"
+    _settle_or_503(attendance_repo, existing)  # F-1433-C, as check_in
     # Compare-and-set: a manager correction landing after our read is a 409.
     _update_day_row(
         attendance_repo, existing.get("attendance_id") or existing.get("_id"), update,
@@ -1326,6 +1331,7 @@ async def check_out_by_id(
             detail="Already checked out for this attendance record.",
         )
 
+    _settle_or_503(repo, existing)  # F-1433-C, as check_in
     now_iso = utc_now_iso()
     # Compare-and-set: a second check-out or a manager correction landing
     # after our read is a 409, never a silent overwrite of the first stamp.
