@@ -238,7 +238,7 @@ def _real_matching_customer_repo(priced):
     from api.routers import orders as orders_module
 
     class _Repo:
-        def search_customers(self, q, store_id=None):
+        def search_customers(self, q, store_id=None, **_kw):
             n = (q or "").strip().lower()
             c = {"customer_id": "cust-x", "name": "Test",
                  "mobile": "9100000099", "phone": "9100000099"}
@@ -280,7 +280,7 @@ def test_a_string_that_names_nobody_stays_clamped_even_with_one_customer(
     from api.routers import orders as orders_module
 
     class _LooseRepo:
-        def search_customers(self, q, store_id=None):
+        def search_customers(self, q, store_id=None, **_kw):
             return [{"customer_id": "cust-x", "name": "Test",
                      "mobile": "9100000099", "phone": "9100000099"}]
 

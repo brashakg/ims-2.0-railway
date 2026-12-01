@@ -107,6 +107,13 @@ def test_the_delivery_counter_search_finds_todays_ready_order(client, native):
 
 @pytest.fixture()
 def orders_down(native, monkeypatch):
+    _fail_collection(monkeypatch, "orders")
+    return native
+
+
+def _fail_collection(monkeypatch, collection):
+    """pymongo itself raises (AutoReconnect) on find / find_one of ONE
+    collection; every other collection keeps answering."""
     from pymongo.collection import Collection
     from pymongo.errors import AutoReconnect
 
@@ -114,14 +121,13 @@ def orders_down(native, monkeypatch):
 
     def _guard(real):
         def call(self, *a, **kw):
-            if self.name == "orders":
-                raise AutoReconnect("simulated: orders unreachable")
+            if self.name == collection:
+                raise AutoReconnect(f"simulated: {collection} unreachable")
             return real(self, *a, **kw)
         return call
 
     monkeypatch.setattr(Collection, "find", _guard(real_find))
     monkeypatch.setattr(Collection, "find_one", _guard(real_find_one))
-    return native
 
 
 @pytest.mark.parametrize("path", ["/api/v1/orders/search", "/api/v1/orders/pending/delivery"])
@@ -152,4 +158,65 @@ def test_a_failed_single_read_answers_503_not_404(client, native, monkeypatch):
 
     monkeypatch.setattr(Collection, "find_one", find_one)
     r = client.get("/api/v1/orders/rah-new", headers=_headers(["SUPERADMIN"]))
+    assert r.status_code == 503, (r.status_code, r.text)
+
+
+# --- D152: the named-customer exemption lifts the window for THAT customer's
+# own orders only (PR #1448 review, lead decision D152) ---
+# "kumar" resolves to ONE customer (Kumar Opticals; the customer matcher reads
+# a name from its start, so "Ravi Kumar" is not a hit). The order matcher reads
+# any word, so it also finds Ravi Kumar's orders -- and before D152 the
+# exemption then handed a cashier Ravi Kumar's 45-day-old order too.
+
+BOTH = ["/api/v1/orders/search", "/api/v1/orders/pending/delivery"]
+
+
+@pytest.fixture()
+def kumar(native):
+    old, new = NOW - timedelta(days=45), NOW - timedelta(hours=1)
+    native["customers"].insert_many([
+        {"customer_id": "c-ko", "name": "Kumar Opticals", "mobile": "9111100001", "home_store_id": STORE},
+        {"customer_id": "c-ravi", "name": "Ravi Kumar", "mobile": "9111100002", "home_store_id": STORE},
+    ])
+    ko = {"customer_id": "c-ko", "customer_phone": "9111100001"}
+    ravi = {"customer_id": "c-ravi", "customer_phone": "9111100002"}
+    native["orders"].insert_many([
+        {**_order("ko-old", "Kumar Opticals", old), **ko},
+        {**_order("ko-new", "Kumar Opticals", new), **ko},
+        {**_order("ravi-old", "Ravi Kumar", old), **ravi},
+        {**_order("ravi-new", "Ravi Kumar", new), **ravi},
+    ])
+    return native
+
+
+@pytest.mark.parametrize("path", BOTH)
+def test_the_exemption_lifts_the_window_for_the_named_customer_only(client, kumar, path):
+    ids = set(_search(client, ["SALES_STAFF"], "kumar", path=path))
+    assert {"ko-old", "ko-new", "ravi-new"} <= ids, ids  # own history + recent others
+    assert "ravi-old" not in ids, ids  # another customer's old order stays clamped
+    # the phone of the customer still opens her whole history (exemption intact)
+    assert {"ko-old", "ko-new"} <= set(_search(client, ["SALES_STAFF"], "9111100001", path=path))
+
+
+@pytest.mark.parametrize("path", BOTH)
+def test_an_admin_still_sees_every_match(client, kumar, path):
+    ids = set(_search(client, ["SUPERADMIN"], "kumar", path=path))
+    assert {"ko-old", "ko-new", "ravi-old", "ravi-new"} <= ids, ids
+
+
+@pytest.mark.parametrize("path", BOTH)
+def test_a_failed_customer_read_answers_503_not_a_clamped_list(client, kumar, monkeypatch, path):
+    _fail_collection(monkeypatch, "customers")
+    r = client.get(path, headers=_headers(["SALES_STAFF"]), params={"q": "9111100001"})
+    assert r.status_code == 503, (r.status_code, r.text)
+    # an admin's search never needed the customer read: it still answers
+    assert "ko-old" in _search(client, ["SUPERADMIN"], "9111100001", path=path)
+
+
+@pytest.mark.parametrize("path", BOTH)
+def test_a_missing_customer_repository_answers_503(client, kumar, monkeypatch, path):
+    from api.routers import orders as orders_module
+
+    monkeypatch.setattr(orders_module, "get_customer_repository", lambda: None)
+    r = client.get(path, headers=_headers(["SALES_STAFF"]), params={"q": "9111100001"})
     assert r.status_code == 503, (r.status_code, r.text)

@@ -933,19 +933,25 @@ class OrderRepository(BaseRepository):
         store_id: str = None,
         since: Optional[datetime] = None,
         statuses: Optional[Iterable[str]] = None,
+        own_customer_id: Optional[str] = None,
     ) -> List[Dict]:
         """Search orders by number, customer name, or phone: NEWEST first, one
         page of 100. ``since`` (the caller's browse horizon) and ``statuses``
         are part of the query, so the page is cut AFTER them -- 100 older
         namesakes can never push today's order off it (PR #1448 review). An
         order with no real date stays findable (drop_rows_before_horizon's
-        rule: narrow browsing, never lose an order)."""
+        rule: narrow browsing, never lose an order). ``own_customer_id``
+        (D152): that ONE customer's orders are exempt from ``since``; every
+        other matching order stays inside it."""
         flt: List[Dict] = []
         if store_id:
             flt.append({"store_id": store_id})
         if since is not None:
             # "not before since": a missing or non-date created_at is kept.
-            flt.append({"created_at": {"$not": {"$lt": since}}})
+            in_window = {"created_at": {"$not": {"$lt": since}}}
+            if own_customer_id:
+                in_window = {"$or": [in_window, {"customer_id": own_customer_id}]}
+            flt.append(in_window)
         if statuses is not None:
             flt.append({"status": {"$in": list(statuses)}})
         q = self._search_query(query, ["order_number", "customer_name", "customer_phone"],
