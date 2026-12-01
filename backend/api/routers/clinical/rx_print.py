@@ -7,7 +7,7 @@ default or validation was changed.
 
 from api.utils.event_time import utc_event_iso
 
-from fastapi import HTTPException, Depends, Path
+from fastapi import HTTPException, Depends, Header, Path
 from fastapi.responses import HTMLResponse
 from typing import Optional
 from datetime import datetime
@@ -298,10 +298,23 @@ async def print_prescription(
     return HTMLResponse(_build_rx_card_html(rx, store, load_rx_patient(rx)))
 
 
+def _redo_reply(prescription_id: str, entry: dict, count: int, replayed: bool = False) -> dict:
+    out = {
+        "message": "Redo already recorded" if replayed else "Redo recorded",
+        "prescriptionId": prescription_id,
+        "redo": entry,
+        "redoCount": count,
+    }
+    if replayed:
+        out["replayed"] = True
+    return out
+
+
 @router.post("/prescriptions/{prescription_id}/redo")
 async def create_prescription_redo(
     prescription_id: str = Path(...),
     body: RedoCreate = ...,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     current_user: dict = Depends(require_roles(*_REDO_ROLES)),
 ):
     """Record a redo against a prescription (lens remake / re-dispense).
@@ -310,24 +323,39 @@ async def create_prescription_redo(
     fields (redo_of / redo_reason / redo_by / redo_at) so both an audit list
     and a quick "was this redone?" check are cheap. Gated to optometry/manager
     roles.
+
+    F-1430-R (D147): an optional ``Idempotency-Key`` header makes the press
+    insert-once. The entry is stored with that key and a redo_id derived from
+    it (D128(1) style), so a resend of the same press -- after a lost reply,
+    or two at once -- finds its own entry and answers it again instead of
+    storing a second row. The same key with a different reason is refused
+    (409, nothing written). A new press (new key) still stores a new redo.
     """
     rx_repo = get_prescription_repository()
     if rx_repo is None:
         raise HTTPException(status_code=503, detail="Database not available")
 
+    idem_key = idempotency_key.strip()[:200] if isinstance(idempotency_key, str) else ""
     now = datetime.utcnow()
     redo_entry = {
-        "redo_id": str(uuid.uuid4()),
+        "redo_id": (
+            str(uuid.uuid5(uuid.NAMESPACE_URL, f"ims-rx-redo:{prescription_id}:{idem_key}"))
+            if idem_key
+            else str(uuid.uuid4())
+        ),
         "reason": body.reason,
         "redo_by": current_user.get("user_id", ""),
         "redo_by_name": current_user.get("full_name", current_user.get("username", "")),
         "redo_at": utc_event_iso(now),
     }
+    if idem_key:
+        redo_entry["idempotency_key"] = idem_key
 
     # PR-1430 r2 (R2-A): a failed read is 503, never a false "not found".
     # The append is a compare-and-set on the redo_count this request read: two
     # redos marked at once used to both read the same list and the second
-    # $set wiped the first. A lost race re-reads and tries again.
+    # $set wiped the first. A lost race re-reads and tries again -- and on
+    # that re-read a keyed resend finds the entry its twin already stored.
     for _attempt in range(5):
         rx = read_by_id_strict(rx_repo, prescription_id)
         # BUG-088 / L2-CLIN-F01: store-scope the Rx (404 hides existence cross-store).
@@ -336,6 +364,24 @@ async def create_prescription_redo(
         existing = rx.get("redos") or []
         if not isinstance(existing, list):
             existing = []
+        if idem_key:
+            stored = next(
+                (
+                    e for e in existing
+                    if isinstance(e, dict) and e.get("idempotency_key") == idem_key
+                ),
+                None,
+            )
+            if stored is not None:
+                if stored.get("reason") != body.reason:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "This redo was already recorded with a different reason; "
+                            "nothing new was saved"
+                        ),
+                    )
+                return _redo_reply(prescription_id, stored, len(existing), replayed=True)
         updated = existing + [redo_entry]
         try:
             landed = rx_repo.update_if(
@@ -361,12 +407,7 @@ async def create_prescription_redo(
     else:
         raise HTTPException(status_code=409, detail="Prescription is busy; try again")
 
-    return {
-        "message": "Redo recorded",
-        "prescriptionId": prescription_id,
-        "redo": redo_entry,
-        "redoCount": len(updated),
-    }
+    return _redo_reply(prescription_id, redo_entry, len(updated))
 
 
 @router.get("/prescriptions/{prescription_id}/redos")
