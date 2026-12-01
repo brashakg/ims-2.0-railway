@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -46,6 +46,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from api.routers import workshop as workshop_module  # noqa: E402
 from api.routers.auth import get_current_user  # noqa: E402
+from api.utils.event_time import utc_now_naive  # noqa: E402
 from strict_fakes import OrdersAt  # noqa: E402
 from api.services import spoilage_analytics as svc  # noqa: E402
 from database.repositories.workshop_repository import WorkshopJobRepository  # noqa: E402
@@ -227,7 +228,7 @@ def _mk_job(job_id="j1", status="QC_FAILED", store=STORE, **extra) -> Dict[str, 
         "order_id": f"ORD-{job_id}",
         "status": status,
         "store_id": store,
-        "created_at": datetime.now().isoformat(),
+        "created_at": utc_now_naive().isoformat(),
         "technician_id": "TECH-1",
         "lens_details": {"product_id": "LENS-1"},
         "fitting_details": {"confirmed_by_sales": True},
@@ -525,7 +526,7 @@ class TestReworkJustification:
 
 class TestSpoilageAnalytics:
     def _seed_jobs(self, db):
-        now = datetime.now()
+        now = utc_now_naive()
         fresh = _mk_job(
             "j1",
             status="IN_PROGRESS",
@@ -583,7 +584,7 @@ class TestSpoilageAnalytics:
 
     def test_old_job_with_fresh_remake_counts(self, monkeypatch, db):
         # A job CREATED long ago but remade yesterday IS current margin bleed.
-        now = datetime.now()
+        now = utc_now_naive()
         old_created = _mk_job(
             "j9",
             status="IN_PROGRESS",
@@ -670,7 +671,7 @@ class TestReasonCodeEndpoints:
 
 class TestDashboardKpiKeys:
     def test_kpis_carry_spoilage_keys(self, monkeypatch, db):
-        now = datetime.now()
+        now = utc_now_naive()
         remade = _mk_job(
             "j1",
             status="IN_PROGRESS",

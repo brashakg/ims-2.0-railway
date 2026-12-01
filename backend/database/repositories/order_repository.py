@@ -457,9 +457,11 @@ class OrderRepository(BaseRepository):
             snake["created_at"] = {"$gte": start}
             camel["createdAt"] = {"$gte": start}
         if to_date:
+            # The next IST midnight belongs to the NEXT day: $lt, never $lte
+            # (F-1427-D: an order at 00:00:00.000 was listed as the day before).
             end = ist_day_start_utc(to_date + timedelta(days=1))
-            snake.setdefault("created_at", {})["$lte"] = end
-            camel.setdefault("createdAt", {})["$lte"] = end
+            snake.setdefault("created_at", {})["$lt"] = end
+            camel.setdefault("createdAt", {})["$lt"] = end
         if status:
             snake["status"] = status
             camel["orderStatus"] = status
@@ -474,7 +476,7 @@ class OrderRepository(BaseRepository):
         if from_date:
             filter["created_at"] = {"$gte": ist_day_start_utc(from_date)}
         if to_date:
-            filter.setdefault("created_at", {})["$lte"] = ist_day_start_utc(to_date + timedelta(days=1))
+            filter.setdefault("created_at", {})["$lt"] = ist_day_start_utc(to_date + timedelta(days=1))
         
         return self.find_many(filter, sort=[("created_at", -1)])
     
@@ -838,7 +840,7 @@ class OrderRepository(BaseRepository):
                 "store_id": store_id,
                 "created_at": {
                     "$gte": ist_day_start_utc(from_date),
-                    "$lte": ist_day_start_utc(to_date + timedelta(days=1))
+                    "$lt": ist_day_start_utc(to_date + timedelta(days=1))
                 },
                 "status": {"$nin": EXCLUDED_ORDER_STATUSES}
             }},
@@ -870,7 +872,7 @@ class OrderRepository(BaseRepository):
                 "store_id": store_id,
                 "created_at": {
                     "$gte": ist_day_start_utc(from_date),
-                    "$lte": ist_day_start_utc(to_date + timedelta(days=1))
+                    "$lt": ist_day_start_utc(to_date + timedelta(days=1))
                 },
                 "status": {"$nin": EXCLUDED_ORDER_STATUSES}
             }},

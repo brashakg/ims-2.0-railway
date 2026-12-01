@@ -35,6 +35,8 @@ import os
 import sys
 from datetime import datetime
 
+from api.utils.event_time import utc_now_naive
+
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-unit-tests")
 os.environ.setdefault("MONGODB_URI", "")
 
@@ -319,7 +321,7 @@ def test_every_mint_site_produces_the_one_row_shape(world):
     default when none is given, a real ``created_at``. A site with its own
     row dict (the old "Family" / name-heuristic copies) shows up as a second
     shape here."""
-    before = datetime.now()
+    before = utc_now_naive()
     created = _via_create(
         [
             # The holder's own name with NO relation: the dead name heuristic
@@ -330,7 +332,7 @@ def test_every_mint_site_produces_the_one_row_shape(world):
     )
     _via_add_patient({"name": "Dev", "mobile": "9876500021"}, customer_id=HOLDER_ID)
     _via_put([{"name": "Tara", "mobile": "9876500022"}], customer_id=HOUSE2_ID)
-    after = datetime.now()
+    after = utc_now_naive()
 
     create_rows = _patients(world, created["customer_id"])
     rows = {
@@ -350,21 +352,21 @@ def test_every_mint_site_produces_the_one_row_shape(world):
 
 
 def test_the_self_row_and_a_promoted_account_mint_through_the_same_builder(world):
-    before = datetime.now()
+    before = utc_now_naive()
     legacy = {"customer_id": "cust-legacy", "name": " Legacy Person ", "mobile": "+91 98765 00012"}
     primary, changed = ensure_primary_member(legacy)
     assert changed and legacy["patients"] == [primary]
     assert set(primary) == ROW_KEYS | {"is_primary"}
     assert primary["relation"] == "Self" and primary["is_primary"] is True
     assert primary["name"] == "Legacy Person" and primary["mobile"] == "9876500012"
-    assert before <= primary["created_at"] <= datetime.now()
+    assert before <= primary["created_at"] <= utc_now_naive()
 
     res = asyncio.run(promote_patient_to_own_account(HOLDER_ID, DAUGHTER_PID, _user()))
     own = world["repo"].find_by_id(res["customer_id"])["patients"][0]
     assert set(own) == ROW_KEYS | {"is_primary"}
     assert own["patient_id"] == DAUGHTER_PID and own["relation"] == "Self"
     assert own["dob"] == "2010-05-01" and own["is_primary"] is True
-    assert before <= own["created_at"] <= datetime.now()
+    assert before <= own["created_at"] <= utc_now_naive()
 
 
 def test_the_row_builder_keeps_an_unparseable_legacy_number_rather_than_dropping_it():

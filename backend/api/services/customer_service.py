@@ -314,7 +314,7 @@ def make_patient_row(
     """THE one way a ``patients[]`` row is minted. Stamps a stable
     ``patient_id`` (or keeps the one given -- promote keeps the Rx links),
     the canonical mobile, ONE relation default and ``created_at``
-    (``datetime.now()``, like BaseRepository._add_timestamps). Dates are
+    (``utc_now_naive()``, like BaseRepository._add_timestamps). Dates are
     stored as ISO strings like every other customer date."""
     try:
         norm = normalize_indian_mobile(mobile)

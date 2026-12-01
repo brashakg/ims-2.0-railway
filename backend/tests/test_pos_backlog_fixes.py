@@ -106,9 +106,12 @@ class TestEmiPrincipalField:
 # ---------------------------------------------------------------------------
 
 from api.routers.tasks import TaskCreate  # noqa: E402
+from api.utils.event_time import utc_now_naive  # noqa: E402
 
 
 class TestTaskDueDateValidator:
+    # The validator reads a naive due_at as UTC (the stored frame, RUN-02), so
+    # the samples come from the UTC clock, not the host's local one (F-TZ-1).
     """POS-8: end-of-day due timestamps are accepted; past ones are rejected."""
 
     def _base(self, due_at: datetime) -> TaskCreate:
@@ -119,8 +122,8 @@ class TestTaskDueDateValidator:
         )
 
     def test_end_of_today_accepted(self):
-        """23:59:59 today (local) is always in the future."""
-        now = datetime.now()
+        """23:59:59 today (UTC, the frame a naive due_at is read in) is in the future."""
+        now = utc_now_naive()
         end_of_day = now.replace(hour=23, minute=59, second=59, microsecond=0)
         # If we're already past 23:59:59 (edge case after midnight), skip
         if now.hour == 23 and now.minute == 59 and now.second >= 55:
@@ -130,18 +133,18 @@ class TestTaskDueDateValidator:
 
     def test_future_date_accepted(self):
         """A due_at 1 hour from now should always be accepted."""
-        t = self._base(datetime.now() + timedelta(hours=1))
+        t = self._base(utc_now_naive() + timedelta(hours=1))
         assert t.title == "Test Task"
 
     def test_past_date_rejected(self):
         """A due_at more than 5 min in the past must raise ValueError."""
         from pydantic import ValidationError
         with pytest.raises(ValidationError):
-            self._base(datetime.now() - timedelta(minutes=10))
+            self._base(utc_now_naive() - timedelta(minutes=10))
 
     def test_within_grace_period_accepted(self):
         """A due_at 3 min in the past (within the 5-min grace) is accepted."""
-        t = self._base(datetime.now() - timedelta(minutes=3))
+        t = self._base(utc_now_naive() - timedelta(minutes=3))
         assert t.title == "Test Task"
 
     def test_midnight_utc_of_today_may_be_past(self):
@@ -149,14 +152,14 @@ class TestTaskDueDateValidator:
         past for IST (UTC+5:30) callers -- this test is documentation only."""
         # At 6 AM IST, midnight UTC was 30 min ago -> 422 under the old FE code.
         # The fix sends 23:59:59 local time instead of midnight UTC.
-        midnight_utc = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-        is_past = midnight_utc < datetime.now() - timedelta(minutes=5)
+        midnight_utc = utc_now_naive().replace(hour=0, minute=0, second=0, microsecond=0)
+        is_past = midnight_utc < utc_now_naive() - timedelta(minutes=5)
         # If local server clock is in IST (or any UTC+N>0), midnight is past.
         # If server is UTC, midnight is at most a few seconds ago (within grace).
         # Either way the test just documents the situation; no assertion needed
         # beyond confirming our end-of-day fix avoids the issue.
         end_of_day = midnight_utc.replace(hour=23, minute=59, second=59)
-        assert not (end_of_day < datetime.now() - timedelta(minutes=5)), (
+        assert not (end_of_day < utc_now_naive() - timedelta(minutes=5)), (
             "23:59:59 local should never be in the past by more than 5 minutes "
             "unless the test is run right after midnight."
         )

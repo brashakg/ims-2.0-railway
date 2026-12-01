@@ -2,6 +2,7 @@
 
 from fastapi import Depends, Query
 from ...utils.real_sale import EXCLUDED_ORDER_STATUSES
+from ...utils.event_time import utc_now_naive
 from typing import Optional
 from datetime import date, datetime, timedelta
 from ...utils.ist import (
@@ -287,9 +288,10 @@ async def daily_sales(
     # BUG-104: `now_ist_naive()` is the IST wall clock as a naive value, but
     # `created_at` is naive-UTC -- comparing them mixes frames and pushed the
     # window 5h30m into the future, so the last bar could be dated tomorrow.
-    # `datetime.now()` is "now" in the SAME frame as the stored instant; the
-    # start is pinned to an IST midnight so the bars are whole IST days.
-    end_dt = datetime.now()
+    # `utc_now_naive()` is "now" in the SAME frame as the stored instant (on
+    # any host, F-TZ-1); the start is pinned to an IST midnight so the bars
+    # are whole IST days.
+    end_dt = utc_now_naive()
     start_dt = ist_day_start_utc(ist_today() - timedelta(days=days))
     orders = _orders_in_window(
         order_repo,

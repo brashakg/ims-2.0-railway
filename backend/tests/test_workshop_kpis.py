@@ -29,6 +29,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from api.utils.event_time import utc_now_naive  # noqa: E402
+
 
 # ============================================================================
 # Helpers
@@ -45,7 +47,7 @@ def _mk_job(
     technician_id: str | None = None,
 ):
     """Build a workshop_jobs doc matching the repo schema."""
-    now = datetime.now()
+    now = utc_now_naive()  # stored instants are naive UTC (RUN-02)
     doc: Dict[str, Any] = {
         "job_id": job_id,
         "job_number": f"WSJ-{job_id}",
