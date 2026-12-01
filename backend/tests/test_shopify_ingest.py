@@ -126,12 +126,19 @@ class _DuplicateKeyError(Exception):
     pass
 
 
+def _get(doc, key):
+    """A dotted path, as Mongo reads it (missing -> None)."""
+    for part in key.split("."):
+        doc = doc.get(part) if isinstance(doc, dict) else None
+    return doc
+
+
 def _match(doc, filter_) -> bool:
     if not filter_:
         return True
     for k, expected in filter_.items():
         if isinstance(expected, dict):
-            actual = doc.get(k)
+            actual = _get(doc, k)
             for op, op_val in expected.items():
                 if op == "$type":
                     if actual is None:
@@ -145,7 +152,7 @@ def _match(doc, filter_) -> bool:
                 else:
                     return False
         else:
-            if doc.get(k) != expected:
+            if _get(doc, k) != expected:
                 return False
     return True
 

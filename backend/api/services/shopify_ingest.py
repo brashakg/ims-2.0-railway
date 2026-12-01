@@ -472,10 +472,21 @@ def _raise_total_mismatch_task(db, order: Dict[str, Any]) -> None:
             extra={"link": "/online-store/orders", "payload": {"order_id": order_id}},
         )
         # Refused as a duplicate = the task exists: stamp it all the same so
-        # the sweep stops feeding (never an endless retry).
+        # the sweep stops feeding (never an endless retry). Stamped ONLY on
+        # the episode handled here: a raiser working from an old read must
+        # not mark a newer episode (written meanwhile, its own raise failed)
+        # as alerted -- that stamp matches nothing and the sweep raises it.
         if task_on_worklist(repo, created, ref, task_id):
+            episode = int(check.get("episode") or 0)
             db.get_collection("orders").update_one(
-                {"order_id": order_id}, {"$set": {"shopify_totals_check.task_raised": True}}
+                {
+                    "order_id": order_id,
+                    "shopify_totals_check.status": "MISMATCH",
+                    "shopify_totals_check.episode": episode if episode else {"$in": [None, 0]},
+                    "shopify_totals_check.shopify_total": check.get("shopify_total"),
+                    "shopify_totals_check.ims_total": check.get("ims_total"),
+                },
+                {"$set": {"shopify_totals_check.task_raised": True}},
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
