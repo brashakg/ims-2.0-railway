@@ -32,6 +32,7 @@ from ..services.rx_patient import (
     load_rx_patient,
     read_by_id_strict,
     read_rx_for_customer_strict,
+    read_rx_for_patient_strict,
 )
 from ..dependencies import (
     get_prescription_repository,
@@ -975,11 +976,18 @@ async def list_prescriptions(
         current_user, customer_scoped=bool(patient_id or customer_id)
     )
 
+    # F-1430-E: a named patient / customer lookup is what the history screens
+    # read. A missing store or a failed read is 503 "could not load", never a
+    # 200 empty list that reads as "no prescriptions on file".
+    _down = "Prescriptions could not be loaded; try again"
+    if repo is None and (patient_id or customer_id):
+        raise HTTPException(status_code=503, detail=_down)
+
     if repo is not None:
         if patient_id:
-            prescriptions = repo.find_by_patient(patient_id)
+            prescriptions = read_rx_for_patient_strict(repo, patient_id, _down)
         elif customer_id:
-            prescriptions = repo.find_by_customer(customer_id)
+            prescriptions = read_rx_for_customer_strict(repo, customer_id, _down)
         elif optometrist_id:
             # Browsing by clinician is still browsing, not a named-customer
             # lookup, so it is clamped like any other list.
@@ -2370,12 +2378,14 @@ async def get_prescription_progression(
     accelerating?')."""
     from ..services.prescription_versions import progression_diffs
 
-    repo = get_prescription_repository()
-    if repo is None:
-        return {"customer_id": customer_id, "deltas": []}
-    # BUG-088: scope the progression history to the caller's stores.
+    # F-1430-E: no store / a failed read is 503, never a false "no change".
     history = filter_docs_by_store(
-        repo.find_many({"customer_id": customer_id}) or [], current_user
+        read_rx_for_customer_strict(
+            get_prescription_repository(),
+            customer_id,
+            "Prescription progression could not be loaded; try again",
+        ),
+        current_user,
     )
     deltas = progression_diffs(history)
     return {"customer_id": customer_id, "deltas": deltas, "visits": len(history)}

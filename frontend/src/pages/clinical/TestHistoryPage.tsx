@@ -22,6 +22,7 @@ import type { SoapNotePayload } from '../../services/api/clinical';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { readEyePower } from '../../utils/rxEye';
+import { getErrorMessage, getErrorStatus } from '../../utils/errorHandler';
 
 interface CompletedTest {
   id: string;
@@ -137,17 +138,50 @@ export function TestHistoryPage() {
       toast.error('No prescription is linked to this test, so a redo cannot be recorded.');
       return;
     }
-    const reason = window.prompt('Reason for redo (e.g. wrong axis, coating defect):');
-    if (reason === null) return; // user cancelled
-    if (!reason.trim()) {
-      toast.error('A reason is required to mark a redo.');
-      return;
+    // F-1430-R (D147): a press whose answer never came (5xx / network) is kept
+    // with its Idempotency-Key and reason. The next press on this Rx resends
+    // THAT press (same key, same reason), so the server stores one redo even
+    // when the first one did land; only a definite answer drops it.
+    const slot = `ims.rxRedoPending.${rxId}`;
+    let kept: { key: string; reason: string } | null = null;
+    try {
+      kept = JSON.parse(sessionStorage.getItem(slot) || 'null');
+    } catch {
+      kept = null;
+    }
+    let reason: string;
+    let key: string;
+    if (kept?.key && kept.reason) {
+      if (!window.confirm(
+        `An earlier redo for this prescription was not confirmed (reason: ${kept.reason}). ` +
+        'Send that same redo again? It will not be recorded twice.',
+      )) return;
+      reason = kept.reason;
+      key = kept.key;
+    } else {
+      const typed = window.prompt('Reason for redo (e.g. wrong axis, coating defect):');
+      if (typed === null) return; // user cancelled
+      if (!typed.trim()) {
+        toast.error('A reason is required to mark a redo.');
+        return;
+      }
+      reason = typed.trim();
+      key = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID() : `redo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     }
     try {
-      await clinicalApi.recordRedo(rxId, reason.trim());
-      toast.success('Redo recorded.');
+      const res = await clinicalApi.recordRedo(rxId, reason, key);
+      try { sessionStorage.removeItem(slot); } catch { /* storage unavailable */ }
+      toast.success(res?.replayed ? 'Redo already recorded.' : 'Redo recorded.');
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : 'Failed to record redo.');
+      const status = getErrorStatus(e);
+      if (status !== undefined && status < 500) {
+        // A definite answer: nothing more can land under this key.
+        try { sessionStorage.removeItem(slot); } catch { /* storage unavailable */ }
+      } else {
+        try { sessionStorage.setItem(slot, JSON.stringify({ key, reason })); } catch { /* storage unavailable */ }
+      }
+      toast.error(getErrorMessage(e, 'Failed to record redo.'));
     }
   };
 

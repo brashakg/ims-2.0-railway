@@ -367,8 +367,14 @@ export const clinicalApi = {
 
   // Redo tracking (lens remake / re-dispense) — gated server-side to optometry
   // + manager roles.
-  recordRedo: async (prescriptionId: string, reason: string) => {
-    const response = await api.post(`/clinical/prescriptions/${prescriptionId}/redo`, { reason });
+  // F-1430-R: the press's Idempotency-Key makes a resend of the same press
+  // store one redo (the server answers the stored one again).
+  recordRedo: async (prescriptionId: string, reason: string, idempotencyKey?: string) => {
+    const response = await api.post(
+      `/clinical/prescriptions/${prescriptionId}/redo`,
+      { reason },
+      idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : undefined,
+    );
     return response.data;
   },
 

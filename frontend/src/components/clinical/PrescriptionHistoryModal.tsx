@@ -10,7 +10,7 @@
 import { useEffect, useState } from 'react';
 import { X, Eye, ArrowUp, ArrowDown, ArrowRight, Loader2, Layers } from 'lucide-react';
 import { prescriptionApi } from '../../services/api';
-import { useToast } from '../../context/ToastContext';
+import { SettingsLoadError } from '../settings/SettingsLoadError';
 import clsx from 'clsx';
 
 interface Props {
@@ -61,18 +61,22 @@ export function PrescriptionHistoryModal({
   onClose,
   onOpenVersions,
 }: Props) {
-  const toast = useToast();
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState<RxRow[]>([]);
   const [deltas, setDeltas] = useState<Delta[]>([]);
+  // F-1430-E (D115 pattern): a failed read clears the rows and says so, with
+  // Retry -- never "No prescriptions on file." for a history that exists.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!isOpen || !customerId) return;
     let cancelled = false;
     setLoading(true);
+    setLoadFailed(false);
     Promise.all([
-      prescriptionApi.getPrescriptions(customerId).catch(() => null),
-      prescriptionApi.getProgression(customerId).catch(() => null),
+      prescriptionApi.getPrescriptions(customerId),
+      prescriptionApi.getProgression(customerId),
     ])
       .then(([rxResp, progResp]) => {
         if (cancelled) return;
@@ -89,7 +93,10 @@ export function PrescriptionHistoryModal({
         setDeltas(progResp?.deltas || []);
       })
       .catch(() => {
-        if (!cancelled) toast.error('Failed to load prescription history');
+        if (cancelled) return;
+        setHistory([]);
+        setDeltas([]);
+        setLoadFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -97,8 +104,7 @@ export function PrescriptionHistoryModal({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, customerId]);
+  }, [isOpen, customerId, attempt]);
 
   if (!isOpen) return null;
 
@@ -135,6 +141,11 @@ export function PrescriptionHistoryModal({
             <div className="flex items-center justify-center py-16">
               <Loader2 className="w-6 h-6 animate-spin text-bv-red-600" />
             </div>
+          ) : loadFailed ? (
+            <SettingsLoadError
+              message="Could not load prescription history"
+              onRetry={() => setAttempt((n) => n + 1)}
+            />
           ) : history.length === 0 ? (
             <div className="text-center py-12 text-gray-500">
               <Eye className="w-12 h-12 mx-auto mb-3 opacity-40" />

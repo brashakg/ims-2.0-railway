@@ -65,6 +65,7 @@ import { Pagination } from '../../components/common/Pagination';
 import clsx from 'clsx';
 import { calculateRFMScore, type CustomerRFMData } from '../../utils/rfmSegmentation';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 type ViewMode = 'list' | 'detail';
 
@@ -145,6 +146,9 @@ export function CustomersPage() {
   // Loading state
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingPrescriptions, setIsLoadingPrescriptions] = useState(false);
+  // F-1430-E (D115 pattern): the patient whose Rx list could not be read --
+  // shown as "Could not load" + Retry, never "No prescriptions".
+  const [rxLoadFailedFor, setRxLoadFailedFor] = useState<string | null>(null);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Phase 6.13 — Add Prescription modal (was stubbed "coming soon")
@@ -209,15 +213,24 @@ export function CustomersPage() {
   };
 
   // Load prescriptions when patient is selected
+  // The patient whose Rx the panel is showing. An answer (success OR failure)
+  // for any other patient is dropped, so a late read for the customer staff
+  // just left never lands on -- or arms Retry for -- the one on screen.
+  const rxPatientRef = useRef<string | null>(null);
   const loadPrescriptions = useCallback(async (patientId: string) => {
+    rxPatientRef.current = patientId;
     setIsLoadingPrescriptions(true);
+    setRxLoadFailedFor(null);
     try {
       const response = await prescriptionApi.getPrescriptions(patientId);
+      if (rxPatientRef.current !== patientId) return;
       setPrescriptions(response.prescriptions || response || []);
     } catch {
+      if (rxPatientRef.current !== patientId) return;
       setPrescriptions([]);
+      setRxLoadFailedFor(patientId);
     } finally {
-      setIsLoadingPrescriptions(false);
+      if (rxPatientRef.current === patientId) setIsLoadingPrescriptions(false);
     }
   }, []);
 
@@ -300,8 +313,13 @@ export function CustomersPage() {
       loadPurchaseHistory(cid);
       loadLoyalty(cid);
     }
+    setRxLoadFailedFor(null);
     if (pid) {
       loadPrescriptions(pid);
+    } else {
+      rxPatientRef.current = null;
+      setPrescriptions([]);
+      setIsLoadingPrescriptions(false);
     }
   };
 
@@ -310,14 +328,18 @@ export function CustomersPage() {
     // Patient rows are keyed patient_id/_id, not `id` — same normalisation as
     // the customer selection so the Rx fetch is scoped, not chain-wide.
     const pid = (patient as any).patient_id || (patient as any).id || (patient as any)._id;
+    setRxLoadFailedFor(null);
     if (pid) loadPrescriptions(pid);
-    else setPrescriptions([]);
+    else { rxPatientRef.current = null; setPrescriptions([]); setIsLoadingPrescriptions(false); }
   };
 
   const handleBack = () => {
     setSelectedCustomer(null);
     setSelectedPatient(null);
+    rxPatientRef.current = null;
     setPrescriptions([]);
+    setIsLoadingPrescriptions(false);
+    setRxLoadFailedFor(null);
     setPurchaseHistory([]);
     setLoyaltyAccount(null);
     setViewMode('list');
@@ -1016,6 +1038,11 @@ export function CustomersPage() {
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="w-6 h-6 animate-spin text-bv-red-600" />
               </div>
+            ) : rxLoadFailedFor ? (
+              <SettingsLoadError
+                message="Could not load prescriptions"
+                onRetry={() => loadPrescriptions(rxLoadFailedFor)}
+              />
             ) : prescriptions.length > 0 ? (
               <div className="space-y-3">
                 {prescriptions.map(rx => (
