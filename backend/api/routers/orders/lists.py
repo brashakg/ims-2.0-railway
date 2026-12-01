@@ -162,20 +162,22 @@ async def get_pending_deliveries(
     active_store = _order_shop(store_id, current_user)
 
     if repo is not None:
-        from ...services.data_horizon import drop_rows_before_horizon
+        from ...services.data_horizon import drop_rows_before_horizon, horizon_start
 
         needle = (q or "").strip()
         if needle:
-            orders = [
-                o
-                for o in (repo.search_orders(needle, active_store) or [])
-                if o.get("status") in DELIVERABLE_STATUSES
-            ]
             # A fuzzy fragment ("ra", "ORD") is still BROWSING and stays
             # clamped. Resolving the query to one customer -- rather than
             # trusting the shape of the string -- is what stops a one-character
             # search from becoming the way out of the window.
             customer_scoped = _query_names_one_customer(needle, active_store)
+            # Horizon and status go INTO the query, before its 100-row page.
+            orders = repo.search_orders(
+                needle,
+                active_store,
+                since=horizon_start(current_user, customer_scoped=customer_scoped),
+                statuses=DELIVERABLE_STATUSES,
+            ) or []
         else:
             orders = repo.find_ready_for_delivery(DELIVERABLE_STATUSES, active_store)
             customer_scoped = False
@@ -291,20 +293,25 @@ async def search_orders(
     active_store = _order_shop(store_id, current_user)
 
     if repo is not None:
-        from ...services.data_horizon import drop_rows_before_horizon
+        from ...services.data_horizon import drop_rows_before_horizon, horizon_start
 
-        orders = repo.search_orders(q, active_store)
         # 30-day browse horizon (owner ruling 2026-09-01), with the owner's
         # named-lookup exemption. Searching "ORD" or a two-letter fragment is
         # BROWSING and is clamped; a query that resolves to exactly ONE customer
         # is the person the staff member is serving, and their whole history is
         # exactly what the exemption is for. Resolving it -- rather than
         # trusting the shape of the string -- is what stops a one-character
-        # search from becoming the way out of the window.
+        # search from becoming the way out of the window. The horizon is IN the
+        # query (newest first, before the 100-row page); the row filter after it
+        # is the same rule again, kept as the guard.
+        customer_scoped = _query_names_one_customer(q, active_store)
+        orders = repo.search_orders(
+            q,
+            active_store,
+            since=horizon_start(current_user, customer_scoped=customer_scoped),
+        )
         orders = drop_rows_before_horizon(
-            orders,
-            current_user,
-            customer_scoped=_query_names_one_customer(q, active_store),
+            orders, current_user, customer_scoped=customer_scoped
         )
         _stamp_status_actor_names(orders)
         orders_formatted = [order_to_frontend(o, current_user) for o in orders]

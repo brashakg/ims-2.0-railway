@@ -1,0 +1,100 @@
+"""
+IMS 2.0 - GET /orders/search on NATIVE Mongo: a surname, a full name and
+today's order are found (PR #1448 review, F-1427-K).
+==========================================================================
+The Ctrl+K palette asks GET /orders/search. The reviewer (real browser, real
+HTTP, native Mongo) found three misses, all in the one shared matcher
+OrderRepository.search_orders (the delivery-counter ?q= reads it too):
+
+* every typed word had to START order_number / customer_name / phone, so a
+  surname ("SHARMA") or a full name ("RAHUL NEWEST") found nothing;
+* it read 100 rows in storage order (oldest first) and only THEN dropped rows
+  older than the 30-day horizon, so a first name shared by 100+ older orders
+  hid today's order from a cashier, and an admin's rows were the oldest.
+
+Real routes, real JWT, real pymongo (no database doubles). Runs where
+test_d95_one_record_native runs (CI's mongo service; on a PC MONGO_HOST /
+MONGO_PORT / MONGO_DATABASE of a loopback Mongo). No emoji (cp1252).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime, timedelta
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-unit-tests")
+os.environ.setdefault("MONGODB_URI", "")
+
+from tests.test_d95_one_record_native import _open_native  # noqa: E402
+from tests.test_delivery_counter_horizon_search import STORE, _headers  # noqa: E402
+
+NOW = datetime.now()
+
+
+def _order(oid, name, created_at, status="READY", number=None):
+    return {"order_id": oid, "order_number": number or ("ORD-" + oid), "store_id": STORE,
+            "customer_id": "c-" + oid, "customer_name": name, "customer_phone": "9000000000",
+            "status": status, "items": [], "grand_total": 100.0, "amount_paid": 100.0,
+            "balance_due": 0.0, "payment_status": "PAID", "created_at": created_at}
+
+
+@pytest.fixture()
+def native(monkeypatch):
+    from api.routers import orders as orders_module
+    from database.repositories.customer_repository import CustomerRepository
+    from database.repositories.order_repository import OrderRepository
+
+    client, name = _open_native()
+    db = client[name]
+    assert db.name == name and name not in client.list_database_names(), name
+    # 120 old "RAHUL OLD n" orders inserted FIRST (storage order = oldest first),
+    # then today's RAHUL and a surname-only target.
+    db["orders"].insert_many(
+        [_order(f"old-{i:03d}", f"RAHUL OLD {i}", NOW - timedelta(days=60)) for i in range(120)]
+    )
+    db["orders"].insert_many([
+        _order("rah-new", "RAHUL NEWEST", NOW - timedelta(hours=2)),
+        _order("priya", "PRIYA SHARMA", NOW - timedelta(hours=3)),
+        _order("nodate", "RAHUL UNDATED", "2026-11-30"),  # a string date is kept, never lost
+    ])
+    monkeypatch.setattr(orders_module, "get_order_repository", lambda: OrderRepository(db["orders"]))
+    monkeypatch.setattr(orders_module, "get_customer_repository", lambda: CustomerRepository(db["customers"]))
+    yield db
+    client.drop_database(name)
+    client.close()
+
+
+def _search(client, roles, q, path="/api/v1/orders/search"):
+    r = client.get(path, headers=_headers(roles), params={"q": q})
+    assert r.status_code == 200, r.text
+    return [o["id"] for o in r.json()["orders"]]
+
+
+def test_a_surname_and_a_full_name_find_the_order(client, native):
+    assert "priya" in _search(client, ["SALES_STAFF"], "SHARMA")
+    assert "priya" in _search(client, ["SALES_STAFF"], "priya sharma")
+    assert _search(client, ["SALES_STAFF"], "RAHUL NEWEST") == ["rah-new"]
+    # a word still starts a word: "HARMA" is inside SHARMA, not a word start
+    assert "priya" not in _search(client, ["SALES_STAFF"], "HARMA")
+
+
+def test_a_cashier_finds_todays_order_behind_100_older_namesakes(client, native):
+    ids = _search(client, ["SALES_STAFF"], "RAHUL")
+    assert "rah-new" in ids and "nodate" in ids
+    assert not any(i.startswith("old-") for i in ids)  # the 30-day horizon still holds
+
+
+def test_an_admin_sees_the_newest_match_first(client, native):
+    ids = _search(client, ["SUPERADMIN"], "RAHUL")
+    assert ids[0] == "rah-new", ids[:3]
+    assert len(ids) == 100  # still one bounded page
+
+
+def test_the_delivery_counter_search_finds_todays_ready_order(client, native):
+    ids = _search(client, ["SALES_STAFF"], "RAHUL", path="/api/v1/orders/pending/delivery")
+    assert "rah-new" in ids
+    assert "priya" in _search(client, ["SALES_STAFF"], "SHARMA", path="/api/v1/orders/pending/delivery")
