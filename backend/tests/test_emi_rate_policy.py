@@ -149,6 +149,8 @@ def test_store_detail_carries_the_resolved_rate(monkeypatch):
         def find_by_id(self, sid):
             return {"store_id": sid, "name": "Bokaro"}
 
+        read_or_raise = find_by_id
+
     monkeypatch.setattr(stores_module, "get_store_repository", lambda: _Repo())
     monkeypatch.setattr(
         stores_module, "resolve_emi_annual_rate", lambda sid: 14.5
