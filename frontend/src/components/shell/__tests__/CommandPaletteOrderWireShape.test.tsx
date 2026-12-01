@@ -21,13 +21,19 @@ vi.mock('../../../context/AuthContext', () => ({
     hasModuleAccess: () => true,
   }),
 }));
+const searchByPhone = vi.fn();
+const getCustomers = vi.fn();
 vi.mock('../../../services/api/customers', () => ({
-  customerApi: { searchByPhone: vi.fn().mockResolvedValue([]), getCustomers: vi.fn().mockResolvedValue([]) },
+  customerApi: {
+    searchByPhone: (...a: unknown[]) => searchByPhone(...a),
+    getCustomers: (...a: unknown[]) => getCustomers(...a),
+  },
 }));
 const getOrders = vi.fn();
 vi.mock('../../../services/api/sales', () => ({ orderApi: { getOrders: (...a: unknown[]) => getOrders(...a) } }));
+const searchProducts = vi.fn();
 vi.mock('../../../services/api/products', () => ({
-  productApi: { getProducts: vi.fn().mockResolvedValue([]), searchProducts: vi.fn().mockResolvedValue([]) },
+  productApi: { getProducts: vi.fn().mockResolvedValue([]), searchProducts: (...a: unknown[]) => searchProducts(...a) },
 }));
 
 import { CommandPalette } from '../CommandPalette';
@@ -57,6 +63,12 @@ beforeAll(() => {
 beforeEach(() => {
   getOrders.mockReset();
   getOrders.mockResolvedValue({ orders: [wireRow], total: 1 });
+  searchByPhone.mockReset();
+  searchByPhone.mockResolvedValue([]);
+  getCustomers.mockReset();
+  getCustomers.mockResolvedValue([]);
+  searchProducts.mockReset();
+  searchProducts.mockResolvedValue([]);
 });
 
 async function search(query: string) {
@@ -65,7 +77,10 @@ async function search(query: string) {
       <CommandPalette open onOpenChange={vi.fn()} />
     </MemoryRouter>,
   );
-  await userEvent.setup().type(await screen.findByRole('combobox'), query);
+  const user = userEvent.setup();
+  const input = await screen.findByRole('combobox');
+  await user.type(input, query);
+  return { user, input };
 }
 
 describe('CommandPalette order search - camelCase wire shape', () => {
@@ -91,5 +106,48 @@ describe('CommandPalette order search - camelCase wire shape', () => {
     await search('DHN-2611-0042');
     expect(await screen.findByText('Could not search orders - try again')).toBeInTheDocument();
     expect(screen.queryByText('No order matches')).not.toBeInTheDocument();
+  });
+});
+
+// PR #1448 review: a failed read in ANY group is not "no results", and rows
+// from the previous query must never stay listed (and Enter-able) under a new one.
+describe('CommandPalette failed reads and stale rows', () => {
+  it('every read failing: no "No results" headline and each group says it could not search', async () => {
+    getOrders.mockReset();
+    getOrders.mockRejectedValue(new Error('down'));
+    getCustomers.mockRejectedValue(new Error('down'));
+    searchProducts.mockRejectedValue(new Error('down'));
+    await search('ORD-AUDTB');
+    expect(await screen.findByText('Could not search orders - try again')).toBeInTheDocument();
+    expect(await screen.findByText('Could not search customers - try again')).toBeInTheDocument();
+    expect(await screen.findByText('Could not search products - try again')).toBeInTheDocument();
+    expect(screen.queryByText(/No results for/)).not.toBeInTheDocument();
+    expect(screen.queryByText('No customer matches')).not.toBeInTheDocument();
+    expect(screen.queryByText('No product matches')).not.toBeInTheDocument();
+  });
+
+  it('a failed phone lookup says so, never "No customer matches"', async () => {
+    searchByPhone.mockRejectedValue(new Error('down'));
+    await search('9000000201');
+    expect(await screen.findByText('Could not search customers - try again')).toBeInTheDocument();
+    expect(screen.queryByText('No customer matches')).not.toBeInTheDocument();
+  });
+
+  it('rows from the previous query are not listed while the new query is still reading', async () => {
+    searchByPhone.mockResolvedValue([{ customer_id: 'c-old', name: 'Old Customer', phone: '9876501234' }]);
+    const { user, input } = await search('98765012');
+    expect(await screen.findByText('BV-DHN-2611-0042')).toBeInTheDocument();
+    expect(screen.getByText('Old Customer')).toBeInTheDocument();
+    // The next reads never answer (a hung / failing backend).
+    const never = new Promise(() => {});
+    getOrders.mockReturnValue(never);
+    getCustomers.mockReturnValue(never);
+    searchProducts.mockReturnValue(never);
+    await user.clear(input);
+    await user.type(input, 'ORD-AUDTB');
+    expect(await screen.findByText('Searching orders...')).toBeInTheDocument();
+    expect(screen.getByText('Searching customers...')).toBeInTheDocument();
+    expect(screen.queryByText('BV-DHN-2611-0042')).not.toBeInTheDocument();
+    expect(screen.queryByText('Old Customer')).not.toBeInTheDocument();
   });
 });
