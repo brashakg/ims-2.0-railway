@@ -278,8 +278,52 @@ export function OrdersPage() {
     }
   };
 
+  // A Ctrl+K link (/orders?order_id=<id>) can name an order outside the list
+  // this page loaded (older than the list's window, or past its newest-500
+  // slice). Read that one order with the single-order endpoint after every list
+  // load that does not contain it, so a refreshed list (e.g. after a payment)
+  // also refreshes it. Its failure is said as such, never "No orders found".
+  const orderIdParam = searchParams.get('order_id');
+  const linkId = orderIdParam && searchQuery === orderIdParam ? orderIdParam : null;
+  const linkInList = !!linkId && orders.some((o) => o.id === linkId);
+  const [linked, setLinked] = useState<{ id: string; order?: Order; error?: string } | null>(null);
+  useEffect(() => {
+    if (!linkId || isLoading || linkInList) return;
+    let cancelled = false;
+    orderApi.getOrder(linkId).then(
+      (o: Order | undefined) => {
+        if (cancelled) return;
+        // A body that is not this order (e.g. the no-database stub {id}) is a
+        // failed read, not the order.
+        setLinked(
+          o?.id === linkId && o.orderNumber
+            ? { id: linkId, order: o }
+            : { id: linkId, error: 'Could not load this order' },
+        );
+      },
+      (err: { response?: { status?: number } }) => {
+        if (cancelled) return;
+        const status = err?.response?.status;
+        setLinked({
+          id: linkId,
+          error:
+            status === 404
+              ? 'Order not found - it may have been deleted, or the link is wrong'
+              : status === 403
+                ? 'This order belongs to a store you do not have access to'
+                : 'Could not load this order',
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [linkId, isLoading, linkInList, orders]);
+  const linkedShown = linkId && !linkInList && linked?.id === linkId ? linked : null;
+  const linkPending = !!linkId && !linkInList && !isLoading && !linkedShown;
+
   // Filter orders locally by search
-  const filteredOrders = orders.filter(order => {
+  const filteredOrders = linkedShown?.order ? [linkedShown.order] : orders.filter(order => {
     // order.id: the Ctrl+K palette (and its Recent list) links here with
     // ?order_id=<uuid>, which lands in this search box (F-1427-K).
     const matchesSearch = !searchQuery ||
@@ -528,14 +572,20 @@ export function OrdersPage() {
 
       {/* Orders List */}
       <div className="card">
-        {isLoading ? (
+        {isLoading || linkPending ? (
           <div className="flex items-center justify-center py-12">
             <Loader2 className="w-8 h-8 animate-spin text-bv-red-600" />
+          </div>
+        ) : linkedShown?.error ? (
+          <div className="text-center py-12 text-red-600">
+            <AlertCircle className="w-12 h-12 mx-auto mb-2 opacity-50" />
+            <p>{linkedShown.error}</p>
           </div>
         ) : filteredOrders.length === 0 ? (
           <div className="text-center py-12 text-gray-500">
             <FileText className="w-12 h-12 mx-auto mb-2 opacity-50" />
-            <p>{searchQuery ? 'No orders found matching your search' : 'No orders yet'}</p>
+            {/* A failed list read is said by the error banner above; it is not "no orders". */}
+            <p>{error ? 'Orders could not be loaded' : searchQuery ? 'No orders found matching your search' : 'No orders yet'}</p>
           </div>
         ) : (
           <>
