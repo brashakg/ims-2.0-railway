@@ -769,6 +769,15 @@ def _gb_review(db, monkeypatch, results):
     # restock_refund, whose slot reads this fake db does not serve -- the
     # press's outcome is fed there, as above.
     monkeypatch.setattr(sr, "restock_refund", lambda *_a, **_k: next(feed))
+
+    # The press stamps goods_landed with the real clock, and these asserts read
+    # the November RANGE: pin the press inside November (it broke on 2026-12-01).
+    class _NovClock(sr.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return sr.datetime(2026, 11, 10, 5, 0, tzinfo=tz)
+
+    monkeypatch.setattr(sr, "datetime", _NovClock)
     return lambda: sr.goods_back(db, db.shopify_refund_review.find_one({"review_id": "VG"}), user_id="u")
 
 

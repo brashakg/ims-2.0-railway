@@ -16,6 +16,7 @@ from api.utils.event_time import utc_now_naive, parse_event_utc_naive
 from .auth import get_current_user
 from ..dependencies import get_db
 
+
 router = APIRouter()
 
 _UNREAD_STATUSES = ["PENDING", "SENT", "DELIVERED"]
@@ -62,8 +63,11 @@ async def list_notifications(
     """
     col = _coll()
     uid = current_user.get("user_id")
-    if col is None or not uid:
+    if not uid:
         return {"notifications": [], "unread_count": 0, "total": 0}
+    if col is None:
+        # Audit R40: an unreadable list is not an empty one.
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
 
     now = utc_now_naive()
     base = {"user_id": uid}
@@ -80,7 +84,7 @@ async def list_notifications(
         )
         total = col.count_documents(base)
     except Exception:
-        return {"notifications": [], "unread_count": 0, "total": 0}
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
 
     return {"notifications": items, "unread_count": unread, "total": total}
 
@@ -90,8 +94,10 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
     """Lightweight badge poll."""
     col = _coll()
     uid = current_user.get("user_id")
-    if col is None or not uid:
+    if not uid:
         return {"unread_count": 0}
+    if col is None:
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
     try:
         n = col.count_documents(
             {
@@ -101,7 +107,8 @@ async def unread_count(current_user: dict = Depends(get_current_user)):
             }
         )
     except Exception:
-        n = 0
+        # Audit R40: a failed count is unknown, never a reassuring 0.
+        raise HTTPException(status_code=503, detail="Notifications are unavailable right now")
     return {"unread_count": n}
 
 
@@ -184,7 +191,7 @@ async def snooze_notification(
     )
     return {
         "notification_id": notification_id,
-        "snoozed_until": until_dt.isoformat(),
+        "snoozed_until": until_dt.isoformat() + "Z",
         "snooze_count": count + 1,
         "snoozes_remaining": MAX_SNOOZE - (count + 1),
     }
