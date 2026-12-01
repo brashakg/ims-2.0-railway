@@ -10,7 +10,7 @@
 // fitting -> it lands in the SAME prescriptions collection, filterable by
 // rx_kind, and prints the contact-lens card. (Clinic initiative C6-A.)
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
 import {
   Eye,
   User,
@@ -121,18 +121,24 @@ export function ContactLensFittingPage() {
     }
   }, [searchQuery, user?.activeStoreId, toast]);
 
+  // Only the customer on screen may fill the list: a late answer (success or
+  // failure) for the customer staff just left is dropped.
+  const fittingsForRef = useRef<string | null>(null);
   const loadFittings = useCallback(async (customerId: string) => {
+    fittingsForRef.current = customerId;
     setLoadingFittings(true);
     setFittingsLoadFailed(false);
     try {
       const data = await prescriptionApi.getPrescriptions(customerId);
+      if (fittingsForRef.current !== customerId) return;
       const list: any[] = data?.prescriptions ?? (Array.isArray(data) ? data : []);
       setFittings(list.filter((rx) => (rx.rx_kind || rx.rxKind || 'SPECTACLE') === 'CONTACT_LENS'));
     } catch {
+      if (fittingsForRef.current !== customerId) return;
       setFittings([]);
       setFittingsLoadFailed(true);
     } finally {
-      setLoadingFittings(false);
+      if (fittingsForRef.current === customerId) setLoadingFittings(false);
     }
   }, []);
 

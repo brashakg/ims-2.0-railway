@@ -197,17 +197,24 @@ export function CustomersPage() {
   };
 
   // Load prescriptions when patient is selected
+  // The patient whose Rx the panel is showing. An answer (success OR failure)
+  // for any other patient is dropped, so a late read for the customer staff
+  // just left never lands on -- or arms Retry for -- the one on screen.
+  const rxPatientRef = useRef<string | null>(null);
   const loadPrescriptions = useCallback(async (patientId: string) => {
+    rxPatientRef.current = patientId;
     setIsLoadingPrescriptions(true);
     setRxLoadFailedFor(null);
     try {
       const response = await prescriptionApi.getPrescriptions(patientId);
+      if (rxPatientRef.current !== patientId) return;
       setPrescriptions(response.prescriptions || response || []);
     } catch {
+      if (rxPatientRef.current !== patientId) return;
       setPrescriptions([]);
       setRxLoadFailedFor(patientId);
     } finally {
-      setIsLoadingPrescriptions(false);
+      if (rxPatientRef.current === patientId) setIsLoadingPrescriptions(false);
     }
   }, []);
 
@@ -293,8 +300,13 @@ export function CustomersPage() {
       loadPurchaseHistory(cid);
       loadLoyalty(cid);
     }
+    setRxLoadFailedFor(null);
     if (pid) {
       loadPrescriptions(pid);
+    } else {
+      rxPatientRef.current = null;
+      setPrescriptions([]);
+      setIsLoadingPrescriptions(false);
     }
   };
 
@@ -305,13 +317,15 @@ export function CustomersPage() {
     const pid = (patient as any).patient_id || (patient as any).id || (patient as any)._id;
     setRxLoadFailedFor(null);
     if (pid) loadPrescriptions(pid);
-    else setPrescriptions([]);
+    else { rxPatientRef.current = null; setPrescriptions([]); setIsLoadingPrescriptions(false); }
   };
 
   const handleBack = () => {
     setSelectedCustomer(null);
     setSelectedPatient(null);
+    rxPatientRef.current = null;
     setPrescriptions([]);
+    setIsLoadingPrescriptions(false);
     setRxLoadFailedFor(null);
     setPurchaseHistory([]);
     setLoyaltyAccount(null);
