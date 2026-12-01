@@ -462,9 +462,9 @@ def _ensure_unique_refund_index(db, collection: str, strict: bool = False) -> No
     (only over docs that carry a string refund id -- legacy / in-store rows with
     no refund id are unaffected). Built the same idempotent way webhooks.py builds
     uniq_webhook_event_id. Fail-soft: never raises -- unless ``strict`` (the
-    order-history import, PR #1423 review F-1423-G): its claim of a refund is
-    only a claim while this index holds, so an index that cannot be confirmed
-    RAISES and the import books nothing."""
+    order-history import, PR #1423 review F-1423-G, and the live refund doors'
+    claim, F-1423-L): a claim of a refund is only a claim while this index
+    holds, so an index that cannot be confirmed RAISES and nothing is booked."""
     if db is None:
         if strict:
             raise RuntimeError("no database")
@@ -2295,7 +2295,19 @@ def _post_locked(
     #     BEFORE any side effect, so a concurrent / replayed delivery is blocked.
     #     The order's refund mark before that (multi-location PR 5: Re-map).
     _mark_order(db, order_id)
-    _ensure_unique_refund_index(db, _RETURNS_COLLECTION)
+    # F-1423-L (D104, D131(1)): the claim is only a claim while the unique
+    # index holds -- checked STRICTLY, with the import's own helper. Not
+    # confirmed: nothing is booked; the caller retries (the webhook's inbox
+    # row fails, the Confirm says it could not tell and to confirm again).
+    try:
+        _ensure_unique_refund_index(db, _RETURNS_COLLECTION, strict=True)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("[SHOPIFY_REFUND] refund=%s order=%s: uniq_shopify_refund_id could not be "
+                     "confirmed (%s) -- nothing booked, retried", refund_id, order_id, exc)
+        return {"status": "error", "reason": NOT_CLAIMED, "error": CLAIM_UNKNOWN_TEXT,
+                "refund_id": refund_id, "order_id": order_id, "customer_id": customer_id,
+                "credit_note_issued": False, "store_credit_reason": CLAIM_UNKNOWN_TEXT,
+                "claim_unknown": True}
     now = datetime.now(timezone.utc).isoformat()
     # The points step is OWED once this refund is credited. Its marker (the
     # flag the loyalty sweep reads on a COMPLETED return) is written with the
@@ -3581,6 +3593,18 @@ def _booked_for(order: Dict[str, Any], refund_id: str) -> bool:
                for it in order.get("items") or [] if isinstance(it, dict))
 
 
+def _bookings_all_tasked(order: Dict[str, Any], refund_id: str) -> bool:
+    """True when every booking of `refund_id` on the order's lines (read
+    again) has its stock-in task (stock_in_ref of its run): nothing is left
+    for a later press to settle. Unreadable: False (the row stays pressable)."""
+    try:
+        runs = {got[0] for _it, _t, got in _refund_tokens(_with_fresh_lines(order), refund_id)}
+        return all(task_on(_task_repo(), stock_in_ref(refund_id, run)) is not None for run in runs)
+    except Exception:  # noqa: BLE001
+        logger.warning("[SHOPIFY_REFUND] bookings of refund=%s unreadable", refund_id, exc_info=True)
+        return False
+
+
 def _close_blocked_task(tasks: Any, refund_id: Optional[str], return_id: Optional[str] = None) -> None:
     """Close the blocked-restock task (returns._raise_restock_blocked_task) of
     this return (or this refund's): the re-run it asked for has booked the
@@ -3759,7 +3783,25 @@ def goods_back(db, review: Dict[str, Any], *, user_id: Optional[str]) -> Dict[st
         # taker's row -- that let a third press run beside the taker. (A
         # unit it landed meanwhile still gives its cost back once: the P&L
         # also reads the unit's own restock audit row.)
-        coll.update_one({"review_id": review_id, "goods_back_at": my_at}, stamp)
+        res = coll.update_one({"review_id": review_id, "goods_back_at": my_at}, stamp)
+        if not getattr(res, "matched_count", 0) and out["restock_applied"] and order.get("historical"):
+            # F-1397-P (D140): a historical press taken over while alive. Its
+            # booking and task are real (or it found them made: booked_lines
+            # []), and no unit or audit row dates them -- so this press is
+            # recorded whichever way its taker went. A released, unstamped row
+            # takes it as its stamp; a row another press holds (its taker
+            # still running, which may yet release) keeps it in goods_booked,
+            # never in that press's stamp. The P&L reads both, capped at the
+            # line's mark: the cost comes back once, never zero.
+            # Only while every booking of the refund has its stock-in task: a
+            # booking another press left with no task keeps the row released,
+            # so the next press raises that task (settle_bookings, D129(1)).
+            late = coll.update_one({"review_id": review_id, "goods_back_at": None, "goods_restock": None},
+                                   {"$set": {"goods_restock": out, "goods_back_at": my_at, "goods_back_by": user_id}}
+                                   ) if _bookings_all_tasked(order, refund_id) else None
+            if not getattr(late, "matched_count", 0):
+                coll.update_one({"review_id": review_id}, {"$push": {"goods_booked": {
+                    "at": my_at, "by": user_id, "booked_lines": out["booked_lines"]}}})
     except Exception:  # noqa: BLE001
         logger.warning("[SHOPIFY_REFUND] goods-back stamp failed for review=%s", review_id,
                        exc_info=True)

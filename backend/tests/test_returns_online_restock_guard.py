@@ -132,6 +132,10 @@ class _FakeColl:
     def __init__(self, docs=None):
         self.docs = [dict(x) for x in (docs or [])]
 
+    def create_index(self, *a, **k):
+        # The live doors check uniq_shopify_refund_id strictly (F-1423-L).
+        return "idx"
+
     def insert_one(self, doc):
         self.docs.append(dict(doc))
         return _FakeResult(1)
