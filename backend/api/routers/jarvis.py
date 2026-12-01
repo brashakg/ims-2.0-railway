@@ -14,7 +14,7 @@ from api.utils.event_time import utc_now_iso
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from typing import Optional, Dict, Any, List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from api.utils.event_time import utc_now_naive
 from enum import Enum
 import uuid
@@ -3491,6 +3491,22 @@ async def pixel_audit_history(
 # ============================================================================
 
 
+def _sentinel_store(name: str):
+    """The SENTINEL card's store handle, or 503. Unlike get_db_collection,
+    a failure to obtain the handle (connection error, prod with no live DB
+    returning None, DB module missing) is not 'no checks on record'
+    (INFRA-05, Codex 1432 R2-A)."""
+    col = None
+    if DB_AVAILABLE:
+        try:
+            col = get_seeded_db().get_collection(name)
+        except Exception as e:
+            logger.warning("[JARVIS] sentinel store %s unavailable: %s", name, e)
+    if col is None:
+        raise HTTPException(status_code=503, detail="SENTINEL health store is unavailable; try again.")
+    return col
+
+
 @router.get(
     "/agents/sentinel/health",
     summary="SENTINEL latest health checks + active alerts",
@@ -3509,38 +3525,40 @@ async def sentinel_health(
     history_limit = max(1, min(int(history_limit), 240))
     alerts_limit = max(1, min(int(alerts_limit), 50))
 
-    health_col = get_db_collection("health_checks")
-    alerts_col = get_db_collection("alert_history")
+    health_col = _sentinel_store("health_checks")
+    alerts_col = _sentinel_store("alert_history")
 
     latest = None
     history: List[Dict[str, Any]] = []
-    if health_col is not None:
-        try:
-            history = list(
-                health_col.find({"agent_id": "sentinel"}, {"_id": 0})
-                .sort("timestamp", -1)
-                .limit(history_limit)
-            )
-            if history:
-                latest = history[0]
-        except Exception as e:
-            logger.warning("[JARVIS] sentinel health read failed: %s", e)
+    try:
+        history = list(
+            health_col.find({"agent_id": "sentinel"}, {"_id": 0})
+            .sort("timestamp", -1)
+            .limit(history_limit)
+        )
+        if history:
+            latest = history[0]
+    except Exception as e:
+        # A failed read is not "no checks on record": answer 503 so the
+        # card shows an error instead of a false all-clear (INFRA-05).
+        logger.warning("[JARVIS] sentinel health read failed: %s", e)
+        raise HTTPException(status_code=503, detail="SENTINEL health history could not be read; try again.")
 
     alerts: List[Dict[str, Any]] = []
-    if alerts_col is not None:
-        try:
-            alerts = list(
-                alerts_col.find({}, {"_id": 0})
-                .sort("timestamp", -1)
-                .limit(alerts_limit)
-            )
-        except Exception:
-            pass
+    try:
+        alerts = list(
+            alerts_col.find({}, {"_id": 0})
+            .sort("timestamp", -1)
+            .limit(alerts_limit)
+        )
+    except Exception as e:
+        logger.warning("[JARVIS] sentinel alert read failed: %s", e)
+        raise HTTPException(status_code=503, detail="SENTINEL alerts could not be read; try again.")
 
     return {
         "latest": latest,
         "history": list(reversed(history)),  # oldest → newest for the sparkline
         "alerts": alerts,
         "history_count": len(history),
-        "as_of": datetime.now().isoformat(),
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }

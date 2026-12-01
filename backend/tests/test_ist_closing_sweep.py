@@ -255,7 +255,7 @@ def _send_rx_reminder(rx_created):
 
     async def _capture(**kwargs):
         sent.update(kwargs)
-        return {"status": "SIMULATED"}
+        return {"status": "PENDING", "persisted": True}
 
     db = _DB(
         customers=[{"customer_id": CID, "name": "ZZ Patient", "mobile": "9876543210"}],
@@ -748,7 +748,7 @@ class _Repo:
     def __init__(self, docs):
         self.docs = [dict(d) for d in docs]
 
-    def find_many(self, _flt=None, limit=None):
+    def find_many(self, _flt=None, limit=None, strict=False):
         return [dict(d) for d in self.docs]
 
 
@@ -756,7 +756,7 @@ def _acquisition(customers, from_d, to_d):
     with _PatchAttrs(
         reports_mod,
         get_customer_repository=lambda: _Repo(customers),
-        get_order_repository=lambda: None,
+        get_order_repository=lambda: _Repo([]),
     ):
         return asyncio.run(
             reports_mod.customer_acquisition(
@@ -1050,14 +1050,16 @@ def test_validate_advisory_agrees_with_rx_validity_incl_month_end():
 def test_clinical_rx_card_date_is_the_ist_day():
     """The date printed on the patient's Rx card (clinical.py third renderer).
     Stored instants shift; business-date strings and frame-less naive strings
-    pass through by documented design."""
+    pass through by documented design. created_at is NOT an issue date
+    (PR-1430 round 1): an Rx with only created_at prints "Not recorded"."""
     rd = clinical_mod._rx_date
-    assert rd({"created_at": EARLY}) == "01 Jul 2026"  # BSON datetime
-    assert rd({"created_at": "2026-06-30T20:00:00Z"}) == "01 Jul 2026"  # aware
-    assert rd({"created_at": AFTERNOON}) == "30 Jun 2026"  # control
+    assert rd({"test_date": EARLY}) == "01 Jul 2026"  # BSON datetime
+    assert rd({"test_date": "2026-06-30T20:00:00Z"}) == "01 Jul 2026"  # aware
+    assert rd({"test_date": AFTERNOON}) == "30 Jun 2026"  # control
     assert rd({"prescription_date": "2026-06-30"}) == "30 Jun 2026"  # business
     # naive ISO string: no reliable frame -> unshifted (documented pass-through)
-    assert rd({"created_at": "2026-06-30T20:00:00"}) == "30 Jun 2026"
+    assert rd({"test_date": "2026-06-30T20:00:00"}) == "30 Jun 2026"
+    assert rd({"created_at": EARLY}) == "Not recorded"
 
 
 def test_rtv_fy_label_still_correct_after_dead_fallback_deletion():
