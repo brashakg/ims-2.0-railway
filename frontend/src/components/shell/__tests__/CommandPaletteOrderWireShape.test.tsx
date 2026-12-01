@@ -30,7 +30,13 @@ vi.mock('../../../services/api/customers', () => ({
   },
 }));
 const getOrders = vi.fn();
-vi.mock('../../../services/api/sales', () => ({ orderApi: { getOrders: (...a: unknown[]) => getOrders(...a) } }));
+const searchOrders = vi.fn();
+vi.mock('../../../services/api/sales', () => ({
+  orderApi: {
+    getOrders: (...a: unknown[]) => getOrders(...a),
+    searchOrders: (...a: unknown[]) => searchOrders(...a),
+  },
+}));
 const searchProducts = vi.fn();
 vi.mock('../../../services/api/products', () => ({
   productApi: { getProducts: vi.fn().mockResolvedValue([]), searchProducts: (...a: unknown[]) => searchProducts(...a) },
@@ -61,8 +67,14 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  // GET /orders is the store's newest slice: the order is NOT in it (an older
+  // order, or a store past 500 orders). Only the server search finds it.
   getOrders.mockReset();
-  getOrders.mockResolvedValue({ orders: [wireRow], total: 1 });
+  getOrders.mockResolvedValue({ orders: [], total: 0 });
+  searchOrders.mockReset();
+  searchOrders.mockImplementation(async (q: string) => ({
+    orders: /zz-nope/i.test(q) ? [] : [wireRow],
+  }));
   searchByPhone.mockReset();
   searchByPhone.mockResolvedValue([]);
   getCustomers.mockReset();
@@ -100,9 +112,24 @@ describe('CommandPalette order search - camelCase wire shape', () => {
     expect(await screen.findByText('No order matches')).toBeInTheDocument();
   });
 
+  it('asks the server search with the typed query, not the newest-orders slice', async () => {
+    await search('BV-DHN-2611');
+    expect(await screen.findByText('BV-DHN-2611-0042')).toBeInTheDocument();
+    expect(searchOrders).toHaveBeenLastCalledWith('BV-DHN-2611');
+    expect(getOrders).not.toHaveBeenCalled();
+  });
+
+  it('a 200 without an orders array is a failed read, not "No order matches"', async () => {
+    searchOrders.mockReset();
+    searchOrders.mockResolvedValue({ detail: 'odd body' });
+    await search('BV-DHN-2611');
+    expect(await screen.findByText('Could not search orders - try again')).toBeInTheDocument();
+    expect(screen.queryByText('No order matches')).not.toBeInTheDocument();
+  });
+
   it('a failed read says the search failed, never "No order matches"', async () => {
-    getOrders.mockReset();
-    getOrders.mockRejectedValue(new Error('503'));
+    searchOrders.mockReset();
+    searchOrders.mockRejectedValue(new Error('503'));
     await search('DHN-2611-0042');
     expect(await screen.findByText('Could not search orders - try again')).toBeInTheDocument();
     expect(screen.queryByText('No order matches')).not.toBeInTheDocument();
@@ -113,8 +140,8 @@ describe('CommandPalette order search - camelCase wire shape', () => {
 // from the previous query must never stay listed (and Enter-able) under a new one.
 describe('CommandPalette failed reads and stale rows', () => {
   it('every read failing: no "No results" headline and each group says it could not search', async () => {
-    getOrders.mockReset();
-    getOrders.mockRejectedValue(new Error('down'));
+    searchOrders.mockReset();
+    searchOrders.mockRejectedValue(new Error('down'));
     getCustomers.mockRejectedValue(new Error('down'));
     searchProducts.mockRejectedValue(new Error('down'));
     await search('ORD-AUDTB');
@@ -140,7 +167,7 @@ describe('CommandPalette failed reads and stale rows', () => {
     expect(screen.getByText('Old Customer')).toBeInTheDocument();
     // The next reads never answer (a hung / failing backend).
     const never = new Promise(() => {});
-    getOrders.mockReturnValue(never);
+    searchOrders.mockReturnValue(never);
     getCustomers.mockReturnValue(never);
     searchProducts.mockReturnValue(never);
     await user.clear(input);

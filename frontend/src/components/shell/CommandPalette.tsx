@@ -291,23 +291,16 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       .filter((c: CustomerHit) => !!c.customer_id);
   });
 
-  // The /orders endpoint doesn't expose a server-side `search` filter on this
-  // build, so we ask for a recent slice and filter client-side. The list is
-  // already store-scoped by the user's JWT. GET /orders rows are camelCase.
+  // The server's order search (GET /orders/search) matches number / name /
+  // phone over the WHOLE store, not just the newest slice GET /orders returns,
+  // and applies the 30-day horizon with the named-customer exemption. Its
+  // rows are camelCase (order_to_frontend).
   const orderSearch = useSectionSearch<OrderHit>(open, debouncedQuery, trimmedQuery, async (q) => {
-    const res: any = await orderApi.getOrders({ limit: 50 });
-    const list = res?.orders || (Array.isArray(res) ? res : []);
-    const ql = q.toLowerCase();
-    return (Array.isArray(list) ? (list as Partial<Order>[]) : [])
-      .filter((o): o is OrderHit => !!o.id)
-      .filter((o) =>
-        [o.id, o.orderNumber, o.customerName, o.customerPhone]
-          .filter(Boolean)
-          .map((v) => String(v).toLowerCase())
-          .join(' ')
-          .includes(ql),
-      )
-      .slice(0, 8);
+    const res: any = await orderApi.searchOrders(q);
+    const list = res?.orders;
+    // A body without an orders array is a broken read, not "no matches".
+    if (!Array.isArray(list)) throw new Error('order search: no orders array');
+    return (list as Partial<Order>[]).filter((o): o is OrderHit => !!o.id).slice(0, 8);
   });
 
   const productSearch = useSectionSearch<ProductHit>(open, debouncedQuery, trimmedQuery, async (q) => {
