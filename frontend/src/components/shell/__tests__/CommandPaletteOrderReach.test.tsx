@@ -1,10 +1,10 @@
 // ============================================================================
-// Ctrl-K order search keeps its reach after GET /orders started honouring limit
+// Ctrl-K order search reaches past the newest slice of GET /orders
 // ============================================================================
-// Audit R30 made GET /orders page on ONE query that honours skip/limit. Before
-// it, a store login's list ignored `limit` and returned the shop's newest 500,
-// and the palette (which filters client-side) relied on that. This pins the
-// palette to the same 500 reach: the 60th-newest order must still be found.
+// Audit R30 made GET /orders honour limit. The palette used to filter that
+// newest slice client-side (limit=500 kept its reach). PR #1448 (F-1427-K N1)
+// moved the palette to the server search GET /orders/search, which searches the
+// WHOLE store, so the 60th-newest order is found without reading any slice.
 
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -20,10 +20,18 @@ vi.mock('../../../context/AuthContext', () => ({
 vi.mock('../../../services/api/customers', () => ({
   customerApi: { searchByPhone: vi.fn().mockResolvedValue([]), getCustomers: vi.fn().mockResolvedValue([]) },
 }));
-// A server that honours limit, like GET /orders after R30: newest first.
-const ALL = Array.from({ length: 60 }, (_, i) => ({ order_id: `ORD-REACH-${String(i + 1).padStart(3, '0')}` }));
+// Newest first, in the camelCase wire shape order_to_frontend returns.
+const ALL = Array.from({ length: 60 }, (_, i) => ({
+  id: `ord-reach-${i + 1}`,
+  orderNumber: `ORD-REACH-${String(i + 1).padStart(3, '0')}`,
+}));
 const getOrders = vi.fn(async (p?: { limit?: number }) => ({ orders: ALL.slice(0, p?.limit ?? 50) }));
-vi.mock('../../../services/api/sales', () => ({ orderApi: { getOrders: (p: any) => getOrders(p) } }));
+const searchOrders = vi.fn(async (q: string) => ({
+  orders: ALL.filter((o) => o.orderNumber.toLowerCase().includes(q.toLowerCase())),
+}));
+vi.mock('../../../services/api/sales', () => ({
+  orderApi: { getOrders: (p: any) => getOrders(p), searchOrders: (q: string) => searchOrders(q) },
+}));
 vi.mock('../../../services/api/products', () => ({
   productApi: { getProducts: vi.fn().mockResolvedValue([]), searchProducts: vi.fn().mockResolvedValue([]) },
 }));
@@ -40,7 +48,7 @@ beforeAll(() => {
 });
 
 describe('CommandPalette - order search reach', () => {
-  it('finds the 60th-newest order of the shop', async () => {
+  it('finds the 60th-newest order of the shop through the server search', async () => {
     render(
       <MemoryRouter>
         <CommandPalette open onOpenChange={vi.fn()} />
@@ -48,6 +56,7 @@ describe('CommandPalette - order search reach', () => {
     );
     await userEvent.setup().type(await screen.findByRole('combobox'), 'ORD-REACH-060');
     expect(await screen.findByText('ORD-REACH-060', {}, { timeout: 3000 })).toBeInTheDocument();
-    expect(getOrders).toHaveBeenCalledWith(expect.objectContaining({ limit: 500 }));
+    expect(searchOrders).toHaveBeenCalledWith('ORD-REACH-060');
+    expect(getOrders).not.toHaveBeenCalled();
   });
 });

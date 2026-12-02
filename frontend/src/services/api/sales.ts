@@ -28,6 +28,14 @@ export const orderApi = {
     return response.data;
   },
 
+  // Server-side order search (GET /orders/search): order number, customer
+  // name or phone, store-scoped, with the 30-day browse horizon and the
+  // named-customer exemption applied by the server. Rows are camelCase.
+  searchOrders: async (q: string) => {
+    const response = await api.get('/orders/search', { params: { q } });
+    return response.data;
+  },
+
   getOrder: async (orderId: string) => {
     const response = await api.get(`/orders/${orderId}`);
     return response.data;

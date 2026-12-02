@@ -20,7 +20,7 @@ vi.mock('../../../context/AuthContext', () => ({
 vi.mock('../../../services/api/customers', () => ({
   customerApi: { searchByPhone: vi.fn().mockResolvedValue([]), getCustomers: vi.fn().mockResolvedValue([]) },
 }));
-vi.mock('../../../services/api/sales', () => ({ orderApi: { getOrders: vi.fn().mockResolvedValue([]) } }));
+vi.mock('../../../services/api/sales', () => ({ orderApi: { searchOrders: vi.fn().mockResolvedValue({ orders: [] }) } }));
 vi.mock('../../../services/api/products', () => ({
   productApi: { getProducts: vi.fn().mockResolvedValue([]), searchProducts: vi.fn().mockResolvedValue([]) },
 }));

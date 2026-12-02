@@ -376,6 +376,10 @@ def derive_bill_type(payment_status: str) -> str:
 
 class OrderRepository(BaseRepository):
     """Repository for Order operations"""
+
+    # A typed word may start ANY word of the customer's name, so a surname
+    # ("Sharma") or a full name finds the order (PR #1448 review).
+    WORD_SEARCH_FIELDS = ("customer_name",)
     
     @property
     def entity_name(self) -> str:
@@ -498,7 +502,8 @@ class OrderRepository(BaseRepository):
         filter = {"status": {"$in": list(statuses)}}
         if store_id:
             filter["store_id"] = store_id
-        return self.find_many(filter, sort=[("created_at", 1)])
+        # strict: an unreadable queue RAISES, never reads as an empty shelf.
+        return self.find_many(filter, sort=[("created_at", 1)], strict=True)
     
     def find_unpaid(self, store_id: str = None) -> List[Dict]:
         """Find unpaid orders"""
@@ -924,7 +929,34 @@ class OrderRepository(BaseRepository):
     # Search
     # =========================================================================
     
-    def search_orders(self, query: str, store_id: str = None) -> List[Dict]:
-        """Search orders by number, customer name, or phone"""
-        return self.search(query, ["order_number", "customer_name", "customer_phone"],
-                          {"store_id": store_id} if store_id else None)
+    def search_orders(
+        self,
+        query: str,
+        store_id: str = None,
+        since: Optional[datetime] = None,
+        statuses: Optional[Iterable[str]] = None,
+        own_customer_id: Optional[str] = None,
+    ) -> List[Dict]:
+        """Search orders by number, customer name, or phone: NEWEST first, one
+        page of 100. ``since`` (the caller's browse horizon) and ``statuses``
+        are part of the query, so the page is cut AFTER them -- 100 older
+        namesakes can never push today's order off it (PR #1448 review). An
+        order with no real date stays findable (drop_rows_before_horizon's
+        rule: narrow browsing, never lose an order). ``own_customer_id``
+        (D152): that ONE customer's orders are exempt from ``since``; every
+        other matching order stays inside it."""
+        flt: List[Dict] = []
+        if store_id:
+            flt.append({"store_id": store_id})
+        if since is not None:
+            # "not before since": a missing or non-date created_at is kept.
+            in_window = {"created_at": {"$not": {"$lt": since}}}
+            if own_customer_id:
+                in_window = {"$or": [in_window, {"customer_id": own_customer_id}]}
+            flt.append(in_window)
+        if statuses is not None:
+            flt.append({"status": {"$in": list(statuses)}})
+        q = self._search_query(query, ["order_number", "customer_name", "customer_phone"],
+                               {"$and": flt} if flt else None)
+        # strict: a failed read RAISES -- never a false "no order matches".
+        return self.find_many(q, sort=[("created_at", -1)], limit=100, strict=True)

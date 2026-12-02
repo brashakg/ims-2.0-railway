@@ -25,7 +25,7 @@ import { filterVisibleGroups, hasAnyRole } from './navConfig';
 import { Icon } from './Icon';
 import { RETURN_READERS } from '../../pages/purchase/purchaseRoles';
 import { INVENTORY_MANAGE_ROLES, POWER_GRID_ROLES } from '../../pages/inventory/inventoryRoles';
-import type { UserRole } from '../../types';
+import type { Order, UserRole } from '../../types';
 import { PALETTE_RECENT_PREFIX } from '../../services/api/signOutEvent';
 
 // ----------------------------------------------------------------------------
@@ -177,14 +177,55 @@ interface CustomerHit {
   phone?: string;
 }
 
-interface OrderHit {
-  order_id: string;
-  order_number?: string;
-  customer_name?: string;
-  customer_phone?: string;
-  status?: string;
-  total_amount?: number;
-  created_at?: string;
+// GET /orders rows are shaped by order_to_frontend, which RENAMES the stored
+// snake keys (order_number -> orderNumber, ...): read the canonical Order type,
+// never a hand-written snake copy (F-1427-K, order_dto_rename_trap).
+type OrderHit = Partial<Order> & { id: string };
+
+type SectionResult<T> = { q: string; rows: T[]; failed: boolean };
+const NO_RESULT: SectionResult<never> = { q: '', rows: [], failed: false };
+
+// One palette section's search. Rows and the failed flag belong to the query
+// they answered and are shown only while that is still the typed query, so a
+// previous query's rows can never be listed (or Enter-opened) under a new one,
+// and a failed read is reported as failed, never as an empty list.
+function useSectionSearch<T>(
+  open: boolean,
+  debouncedQuery: string,
+  liveQuery: string,
+  run: (q: string) => Promise<T[]>,
+): { rows: T[]; loading: boolean; failed: boolean } {
+  const [result, setResult] = useState<SectionResult<T>>(NO_RESULT);
+  const runRef = useRef(run);
+  useEffect(() => {
+    runRef.current = run;
+  });
+
+  useEffect(() => {
+    const q = debouncedQuery.trim();
+    // Nothing to clear here: an older result is hidden by the q === liveQuery
+    // check below, never shown under a different query.
+    if (!open || q.length < 2) return;
+    let cancelled = false;
+    runRef.current(q).then(
+      (rows) => {
+        if (!cancelled) setResult({ q, rows, failed: false });
+      },
+      () => {
+        if (!cancelled) setResult({ q, rows: [], failed: true });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [open, debouncedQuery]);
+
+  const current = liveQuery.length >= 2 && result.q === liveQuery;
+  return {
+    rows: current ? result.rows : [],
+    loading: liveQuery.length >= 2 && !current,
+    failed: current && result.failed,
+  };
 }
 
 interface ProductHit {
@@ -215,15 +256,6 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   // Recent items - re-read on every open so an action in another tab is reflected.
   const [recent, setRecent] = useState<RecentItem[]>([]);
 
-  // Result state - each section keeps its own loading + results so a slow
-  // endpoint never blocks the others.
-  const [customers, setCustomers] = useState<CustomerHit[]>([]);
-  const [customersLoading, setCustomersLoading] = useState(false);
-  const [orders, setOrders] = useState<OrderHit[]>([]);
-  const [ordersLoading, setOrdersLoading] = useState(false);
-  const [products, setProducts] = useState<ProductHit[]>([]);
-  const [productsLoading, setProductsLoading] = useState(false);
-
   // Reset query + reload recent on each open. cmdk autofocuses its <Command.Input>
   // when mounted, so the explicit focus() below is a belt-and-braces fallback
   // for the case where the input is mounted before the dialog body is ready.
@@ -235,154 +267,60 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     }
   }, [open, recentKey]);
 
-  // ----- Per-section search effects --------------------------------------
-  // Each section ignores stale responses via a local cancellation flag so a
-  // racing fast/slow request can't paint the wrong list.
+  // ----- Per-section searches ---------------------------------------------
+  // One rule for every section (useSectionSearch): a failed read is "could not
+  // search", never "no matches", and rows only show for the query they answer.
 
-  useEffect(() => {
-    if (!open) return;
-    const q = debouncedQuery.trim();
-    if (q.length < 2) {
-      setCustomers([]);
-      setCustomersLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setCustomersLoading(true);
+  const trimmedQuery = query.trim();
 
-    // The dedicated phone-search endpoint is digits-only; the generic /customers
-    // list endpoint accepts a free-text `search` param that matches phone / name /
-    // email server-side. Use the digit-only path when the query looks like a phone
-    // number (fastest, exact phone match), otherwise fall back to the list search.
-    const isDigits = /^\d{3,}$/.test(q);
-    const promise = isDigits
-      ? customerApi.searchByPhone(q)
-      : customerApi.getCustomers({ search: q, pageSize: 8 });
+  // The dedicated phone-search endpoint is digits-only; the generic /customers
+  // list endpoint accepts a free-text `search` param that matches phone / name /
+  // email server-side.
+  const customerSearch = useSectionSearch<CustomerHit>(open, debouncedQuery, trimmedQuery, async (q) => {
+    const res: any = /^\d{3,}$/.test(q)
+      ? await customerApi.searchByPhone(q)
+      : await customerApi.getCustomers({ search: q, pageSize: 8 });
+    const list = res?.customers || res?.results || (Array.isArray(res) ? res : []);
+    return (Array.isArray(list) ? list : [])
+      .slice(0, 8)
+      .map((c: any) => ({
+        customer_id: c.customer_id || c.id || c._id,
+        name: c.name || c.full_name || c.customer_name || 'Unnamed',
+        phone: c.phone || c.mobile || c.phone_number,
+      }))
+      .filter((c: CustomerHit) => !!c.customer_id);
+  });
 
-    promise
-      .then((res: any) => {
-        if (cancelled) return;
-        const list = res?.customers || res?.results || (Array.isArray(res) ? res : []);
-        const normalized: CustomerHit[] = (Array.isArray(list) ? list : [])
-          .slice(0, 8)
-          .map((c: any) => ({
-            customer_id: c.customer_id || c.id || c._id,
-            name: c.name || c.full_name || c.customer_name || 'Unnamed',
-            phone: c.phone || c.mobile || c.phone_number,
-          }))
-          .filter((c: CustomerHit) => !!c.customer_id);
-        setCustomers(normalized);
-      })
-      .catch(() => {
-        if (!cancelled) setCustomers([]);
-      })
-      .finally(() => {
-        if (!cancelled) setCustomersLoading(false);
-      });
+  // The server's order search (GET /orders/search) matches number / name /
+  // phone over the WHOLE store, not just the newest slice GET /orders returns,
+  // and applies the 30-day horizon with the named-customer exemption. Its
+  // rows are camelCase (order_to_frontend).
+  const orderSearch = useSectionSearch<OrderHit>(open, debouncedQuery, trimmedQuery, async (q) => {
+    const res: any = await orderApi.searchOrders(q);
+    const list = res?.orders;
+    // A body without an orders array is a broken read, not "no matches".
+    if (!Array.isArray(list)) throw new Error('order search: no orders array');
+    return (list as Partial<Order>[]).filter((o): o is OrderHit => !!o.id).slice(0, 8);
+  });
 
-    return () => {
-      cancelled = true;
-    };
-  }, [open, debouncedQuery]);
+  const productSearch = useSectionSearch<ProductHit>(open, debouncedQuery, trimmedQuery, async (q) => {
+    const res: any = await productApi.searchProducts(q);
+    const list = res?.products || (Array.isArray(res) ? res : []);
+    return (Array.isArray(list) ? list : [])
+      .slice(0, 8)
+      .map((p: any) => ({
+        product_id: p.product_id || p.id || p._id,
+        sku: p.sku,
+        brand: p.brand,
+        model: p.model || p.model_no,
+        name: p.name,
+      }))
+      .filter((p: ProductHit) => !!p.product_id);
+  });
 
-  useEffect(() => {
-    if (!open) return;
-    const q = debouncedQuery.trim();
-    if (q.length < 2) {
-      setOrders([]);
-      setOrdersLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setOrdersLoading(true);
-
-    // The /orders endpoint doesn't expose a server-side `search` filter on this
-    // build, so we ask for a recent slice and filter client-side. The list is
-    // already store-scoped by the user's JWT, so this stays within the operator's
-    // visibility. limit=500 keeps the reach the palette had when GET /orders
-    // ignored limit on the shop branch (audit R30 made it honour limit).
-    orderApi
-      .getOrders({ limit: 500 })
-      .then((res: any) => {
-        if (cancelled) return;
-        const list = res?.orders || (Array.isArray(res) ? res : []);
-        const ql = q.toLowerCase();
-        const matched: OrderHit[] = (Array.isArray(list) ? list : [])
-          .map((o: any) => ({
-            order_id: o.order_id || o.id || o._id,
-            order_number: o.order_number || o.invoice_number,
-            customer_name: o.customer_name || o.customer?.name,
-            customer_phone: o.customer_phone || o.customer?.phone,
-            status: o.status,
-            total_amount: o.total_amount ?? o.grand_total,
-            created_at: o.created_at,
-          }))
-          .filter((o: OrderHit) => !!o.order_id)
-          .filter((o: OrderHit) => {
-            const hay = [
-              o.order_id,
-              o.order_number,
-              o.customer_name,
-              o.customer_phone,
-            ]
-              .filter(Boolean)
-              .map((s) => String(s).toLowerCase())
-              .join(' ');
-            return hay.includes(ql);
-          })
-          .slice(0, 8);
-        setOrders(matched);
-      })
-      .catch(() => {
-        if (!cancelled) setOrders([]);
-      })
-      .finally(() => {
-        if (!cancelled) setOrdersLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, debouncedQuery]);
-
-  useEffect(() => {
-    if (!open) return;
-    const q = debouncedQuery.trim();
-    if (q.length < 2) {
-      setProducts([]);
-      setProductsLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setProductsLoading(true);
-    productApi
-      .searchProducts(q)
-      .then((res: any) => {
-        if (cancelled) return;
-        const list = res?.products || (Array.isArray(res) ? res : []);
-        const normalized: ProductHit[] = (Array.isArray(list) ? list : [])
-          .slice(0, 8)
-          .map((p: any) => ({
-            product_id: p.product_id || p.id || p._id,
-            sku: p.sku,
-            brand: p.brand,
-            model: p.model || p.model_no,
-            name: p.name,
-          }))
-          .filter((p: ProductHit) => !!p.product_id);
-        setProducts(normalized);
-      })
-      .catch(() => {
-        if (!cancelled) setProducts([]);
-      })
-      .finally(() => {
-        if (!cancelled) setProductsLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, debouncedQuery]);
+  const { rows: customers, loading: customersLoading, failed: customersFailed } = customerSearch;
+  const { rows: orders, loading: ordersLoading, failed: ordersFailed } = orderSearch;
+  const { rows: products, loading: productsLoading, failed: productsFailed } = productSearch;
 
   // Jump list derived from the nav model through the shared visibility filter
   // (role ceiling + per-user module deny) — identical to what TopNav/Rail
@@ -441,12 +379,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     // No standalone order detail route in this build; deep-link the
     // Orders page with the order_id in the query so the user lands
     // pre-filtered. OrdersPage reads searchParams.
-    const route = `/orders?order_id=${encodeURIComponent(o.order_id)}`;
+    const route = `/orders?order_id=${encodeURIComponent(o.id)}`;
     pushRecent(recentKey, {
       type: 'order',
-      id: o.order_id,
-      label: o.order_number || o.order_id,
-      sub: o.customer_name || o.customer_phone,
+      id: o.id,
+      label: o.orderNumber || o.id,
+      sub: o.customerName || o.customerPhone,
       route,
     });
     closeAndGo(route);
@@ -483,7 +421,6 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     closeAndGo(r.route);
   };
 
-  const trimmedQuery = query.trim();
   const showRecent = trimmedQuery.length === 0 && recent.length > 0;
 
   return (
@@ -511,6 +448,9 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           !customersLoading &&
           !ordersLoading &&
           !productsLoading &&
+          !customersFailed &&
+          !ordersFailed &&
+          !productsFailed &&
           customers.length === 0 &&
           orders.length === 0 &&
           products.length === 0 && (
@@ -543,6 +483,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           <Command.Group heading="Customers" className="cmdk-group">
             {customersLoading && customers.length === 0 ? (
               <div className="cmdk-loading">Searching customers...</div>
+            ) : customersFailed ? (
+              <div className="cmdk-empty-inline">Could not search customers - try again</div>
             ) : customers.length === 0 ? (
               <div className="cmdk-empty-inline">No customer matches</div>
             ) : (
@@ -569,23 +511,25 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           <Command.Group heading="Orders" className="cmdk-group">
             {ordersLoading && orders.length === 0 ? (
               <div className="cmdk-loading">Searching orders...</div>
+            ) : ordersFailed ? (
+              <div className="cmdk-empty-inline">Could not search orders - try again</div>
             ) : orders.length === 0 ? (
               <div className="cmdk-empty-inline">No order matches</div>
             ) : (
               orders.map((o) => (
                 <Command.Item
-                  key={`order-${o.order_id}`}
-                  value={`order ${o.order_id} ${o.order_number ?? ''} ${o.customer_name ?? ''} ${o.customer_phone ?? ''}`}
+                  key={`order-${o.id}`}
+                  value={`order ${o.id} ${o.orderNumber ?? ''} ${o.customerName ?? ''} ${o.customerPhone ?? ''}`}
                   onSelect={() => selectOrder(o)}
                   className="cmdk-item"
                 >
                   <RowIcon kind="order" />
                   <div className="cmdk-row-text">
                     <div className="cmdk-row-label">
-                      {o.order_number || o.order_id}
+                      {o.orderNumber || o.id}
                     </div>
                     <div className="cmdk-row-sub">
-                      {[o.customer_name, o.customer_phone, o.status]
+                      {[o.customerName, o.customerPhone, o.orderStatus]
                         .filter(Boolean)
                         .join(' - ')}
                     </div>
@@ -601,6 +545,8 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
           <Command.Group heading="Products" className="cmdk-group">
             {productsLoading && products.length === 0 ? (
               <div className="cmdk-loading">Searching products...</div>
+            ) : productsFailed ? (
+              <div className="cmdk-empty-inline">Could not search products - try again</div>
             ) : products.length === 0 ? (
               <div className="cmdk-empty-inline">No product matches</div>
             ) : (
