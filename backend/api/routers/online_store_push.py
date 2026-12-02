@@ -51,7 +51,7 @@ from agents.nexus_providers import _as_shopify_gid
 from .auth import require_roles
 from ..services import shopify_push
 from ..services import shopify_live_sync as live_sync
-from ..services.online_catalog import doc_online_state
+from ..services.online_catalog import doc_online_state, pending_unreadable
 from ..services.stores_util import physical_stores
 
 logger = logging.getLogger(__name__)
@@ -360,8 +360,9 @@ async def push_status(
     # `$exists`, so a server-side query would silently mis-count there; (2) this is
     # a status/dashboard endpoint (not a hot path) and these collections are small
     # (the PIM master is one row per product, collections/menus are tens of rows),
-    # so a single bounded pass is cheap AND exact on BOTH backends. Fail-soft -> the
-    # entity block degrades to zeros, never a 500.
+    # so a single bounded pass is cheap AND exact on BOTH backends. A collection
+    # that cannot be read gives its block None figures ("not available right
+    # now" + Retry on the screen, D102) -- never zeros, never a 500.
     counts = {
         "products": _product_counts(db),
         "collections": _doc_counts(db, "ecom_collections", "shopify_collection_id"),
@@ -1003,14 +1004,19 @@ async def push_all_pending(
     }
 
 
-def _product_counts(db) -> Dict[str, int]:
+def _product_counts(db) -> Dict[str, Optional[int]]:
     """staged = catalog_products carrying an `ecom` sub-doc; pushed = those whose
     ecom has a shopify_product_id; pending = the rows the sweep will push --
     online_catalog.doc_online_state's `queued` (dirty AND the push gate lets
     it through), the same figure the Catalog screen shows. Computed in Python
     (portable + exact)."""
     staged = pushed = pending = 0
-    for doc in _all_docs(db, "catalog_products"):
+    unknown = False
+    try:
+        docs = _all_docs(db, "catalog_products", strict=True)
+    except Exception:  # noqa: BLE001 -- unreadable: no figure, never 0
+        return {"staged": None, "pushed": None, "pending": None}
+    for doc in docs:
         ecom = doc.get("ecom")
         if not ecom:
             continue
@@ -1021,16 +1027,26 @@ def _product_counts(db) -> Dict[str, int]:
         staged += 1
         if ecom.get("shopify_product_id"):
             pushed += 1
-        if doc_online_state(db, doc)["queued"]:
+        state = doc_online_state(db, doc)
+        if state["queued"]:
             pending += 1
-    return {"staged": staged, "pushed": pushed, "pending": pending}
+        elif pending_unreadable(doc, state):
+            unknown = True
+    # D102: pending is None ("not available right now" + Retry on the screen)
+    # when the push gate could not be read for a row that would be waiting.
+    return {"staged": staged, "pushed": pushed, "pending": None if unknown else pending}
 
 
-def _doc_counts(db, name: str, shopify_field: str) -> Dict[str, int]:
+def _doc_counts(db, name: str, shopify_field: str) -> Dict[str, Optional[int]]:
     """total / pushed (has the shopify id) / pending (locally_modified) for a
-    flat ecom collection (ecom_collections, ecom_menus)."""
+    flat ecom collection (ecom_collections, ecom_menus). All None when the
+    collection cannot be read (no figure, never 0)."""
     total = pushed = pending = 0
-    for doc in _all_docs(db, name):
+    try:
+        docs = _all_docs(db, name, strict=True)
+    except Exception:  # noqa: BLE001
+        return {"total": None, "pushed": None, "pending": None}
+    for doc in docs:
         total += 1
         if doc.get(shopify_field):
             pushed += 1
@@ -1039,11 +1055,15 @@ def _doc_counts(db, name: str, shopify_field: str) -> Dict[str, int]:
     return {"total": total, "pushed": pushed, "pending": pending}
 
 
-def _image_counts(db) -> Dict[str, int]:
+def _image_counts(db) -> Dict[str, Optional[int]]:
     """approved (push-eligible) / pushed (has shopify_image_id) / pending (APPROVED
-    but not yet pushed)."""
+    but not yet pushed). All None when product_images cannot be read."""
     approved = pushed = pending = 0
-    for doc in _all_docs(db, "product_images"):
+    try:
+        docs = _all_docs(db, "product_images", strict=True)
+    except Exception:  # noqa: BLE001
+        return {"approved": None, "pushed": None, "pending": None}
+    for doc in docs:
         is_approved = str(doc.get("status") or "").upper() == "APPROVED"
         has_gid = bool(doc.get("shopify_image_id"))
         if is_approved:

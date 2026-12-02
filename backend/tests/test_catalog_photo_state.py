@@ -382,9 +382,85 @@ def test_online_summary_carries_the_catalog_block():
     assert out["catalog"] == catalog_counts(db)
 
 
-def test_catalog_counts_are_zero_without_a_catalog():
-    assert catalog_counts(None)["in_catalog"] == 0
+def test_catalog_counts_are_zero_for_an_empty_catalog_and_unknown_without_a_db():
     assert catalog_counts(StrictDB())["pending"] == 0
+    # No database at all is not an empty catalogue: no figure, not zero.
+    assert catalog_counts(None) is None
+
+
+def test_a_failed_catalog_read_is_unknown_never_zero():
+    """UI-03 / Codex PR-1435 round 1: a read failure on catalog_products made
+    the counts row say IN CATALOG 0 (HTTP 200). It must come back as no
+    figure, so the screen shows its could-not-load notice and Retry."""
+    db = _seed_counts_db()
+    real = db["catalog_products"].find
+
+    def boom(*a, **k):
+        raise RuntimeError("injected read failure")
+
+    db["catalog_products"].find = boom
+    assert catalog_counts(db) is None
+    out = online_summary(db)
+    assert out["catalog"] is None
+    db["catalog_products"].find = real
+    assert online_summary(db)["catalog"]["in_catalog"] == 4
+
+
+
+def test_a_failed_read_is_no_push_count_never_zero():
+    """Codex verifier, PR-1435 round 3: with catalog_products unreadable the
+    Online Store push screen said '0 staged / 0 pushed / 0 pending' while the
+    Catalog screen (same outage) said its counts were unavailable. Every push
+    count block whose collection cannot be read comes back as no figure
+    (None), so the card shows 'not available right now' + Retry."""
+    from api.routers.online_store_push import _doc_counts, _image_counts, _product_counts
+
+    db = _seed_counts_db()
+    healthy = _product_counts(db)
+    assert healthy["staged"] > 0 and healthy["pending"] == 3
+
+    def boom(*a, **k):
+        raise RuntimeError("injected read failure")
+
+    for name in ("catalog_products", "ecom_collections", "ecom_menus", "product_images"):
+        db[name].find = boom
+    assert _product_counts(db) == {"staged": None, "pushed": None, "pending": None}
+    assert _doc_counts(db, "ecom_collections", "shopify_collection_id") == {"total": None, "pushed": None, "pending": None}
+    assert _doc_counts(db, "ecom_menus", "shopify_menu_id") == {"total": None, "pushed": None, "pending": None}
+    assert _image_counts(db) == {"approved": None, "pushed": None, "pending": None}
+
+def test_pending_is_unavailable_while_brand_master_cannot_be_read(monkeypatch):
+    """D102 / Codex PR-1435 round 2: with Brand Master unreadable the gate
+    refuses every queued row, so Waiting to push read 0 ("nothing to do").
+    It is now None (the screen says "not available right now" with Retry);
+    the other figures stay, and recovery restores the real count."""
+    from api.services import catalog_dictionary
+
+    db = _seed_counts_db()
+    monkeypatch.setattr(
+        catalog_dictionary,
+        "brand_website_refusal",
+        lambda db, brand: "Settings > Brand Master could not be read just now",
+    )
+    out = catalog_counts(db)
+    assert out["pending"] is None
+    assert out["in_catalog"] == 4 and out["no_photo"] == 1
+    assert online_summary(db)["catalog"]["pending"] is None
+    # The Online Store push screen's products pending is the SAME rule (D102
+    # sibling): unknown, never a silently low number.
+    from api.routers.online_store_push import _product_counts
+
+    assert _product_counts(db)["pending"] is None
+    # A refusal that is a real answer (brand switched off) is not "unknown".
+    monkeypatch.setattr(
+        catalog_dictionary,
+        "brand_website_refusal",
+        lambda db, brand: "brand 'X' is not for the website (Settings > Brand Master)",
+    )
+    assert catalog_counts(db)["pending"] == 0
+    monkeypatch.setattr(catalog_dictionary, "brand_website_refusal", lambda db, brand: None)
+    assert catalog_counts(db)["pending"] == 3
+    assert _product_counts(db)["pending"] == 3
 
 
 def test_pending_drops_when_the_shopify_writeback_clears_the_flag_and_never_rises():

@@ -206,7 +206,10 @@ function OnlineChip({ state, note }: { state: OnlineState | undefined; note?: st
 // ---------------------------------------------------------------------------
 // Counts row — four server figures (GET /catalog/online-summary → catalog).
 // ---------------------------------------------------------------------------
-function CountsRow({ counts }: { counts: CatalogCounts | null }) {
+function CountsRow({ counts, onRetry }: { counts: CatalogCounts | null; onRetry: () => void }) {
+  // D102: the push gate (Brand Master) could not be read, so the queue size is
+  // unknown -- said in words with Retry, never a low figure ("nothing to do").
+  const pendingUnknown = !!counts && counts.pending === null;
   const card = 'rounded-xl border border-gray-200 bg-white px-4 py-3';
   const eyebrow = 'text-[10.5px] font-medium uppercase tracking-[.12em] text-gray-500';
   const figure = 'mt-0.5 text-2xl font-semibold tabular-nums text-gray-900';
@@ -237,7 +240,16 @@ function CountsRow({ counts }: { counts: CatalogCounts | null }) {
       <div className={card}>
         <div className={eyebrow}>Waiting to push</div>
         <div className={figure}>{fmtN(counts?.pending)}</div>
-        <div className={sub}>queued for the next sync</div>
+        {pendingUnknown ? (
+          <div className={sub} data-testid="catalog-pending-unavailable">
+            Waiting to push: not available right now.{' '}
+            <button type="button" onClick={onRetry} className="font-medium text-gray-700 underline">
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className={sub}>queued for the next sync</div>
+        )}
       </div>
     </div>
   );
@@ -332,6 +344,9 @@ export function CatalogManagerPage({
 
   // Counts row + review badge — the server's tally, one fetch.
   const [counts, setCounts] = useState<CatalogCounts | null>(null);
+  // UI-03: the figures could not be read (request failed, or the server
+  // answered without them) -- said in words, never four silent dashes.
+  const [countsFailed, setCountsFailed] = useState(false);
   const reviewCount = counts?.needs_review ?? 0;
   // Filter options with counts + the open-flag counts (red banner).
   const [facets, setFacets] = useState<CatalogFacets | null>(null);
@@ -487,10 +502,16 @@ export function CatalogManagerPage({
   const refreshCounts = useCallback(async () => {
     try {
       const res = await catalogApi.getOnlineSummary();
-      setCounts(res?.catalog ?? null);
+      if (res?.catalog) {
+        setCounts(res.catalog);
+        setCountsFailed(false);
+      } else {
+        setCountsFailed(true);
+      }
       void refreshNavCounts();
     } catch {
-      /* fail-soft — the row just goes stale */
+      // Keep any figures already shown; the notice says they are not current.
+      setCountsFailed(true);
     }
   }, []);
 
@@ -934,7 +955,22 @@ export function CatalogManagerPage({
       </div>
 
       {/* Counts row — the catalog's truth, from the server */}
-      {segment === 'catalog' && <CountsRow counts={counts} />}
+      {segment === 'catalog' && countsFailed && (
+        <div
+          role="status"
+          data-testid="catalog-counts-unavailable"
+          className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+        >
+          {counts
+            ? 'The figures below could not be refreshed and may be out of date.'
+            : 'The catalogue figures could not be loaded, so the cards show dashes.'}{' '}
+          The product list is unaffected.
+          <button type="button" onClick={() => void refreshCounts()} className="font-medium underline">
+            Retry
+          </button>
+        </div>
+      )}
+      {segment === 'catalog' && <CountsRow counts={counts} onRetry={() => void refreshCounts()} />}
 
       {/* Amber review banner — links to the queue's own address */}
       {reviewCount > 0 && segment === 'catalog' && canEdit && (

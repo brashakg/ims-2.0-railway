@@ -776,7 +776,8 @@ def online_summary(db) -> Dict[str, Any]:
         "published_products": published,
         "draft_products": draft,
         # The Catalog screen's counts row (+ the sidebar badges). Same
-        # per-doc rule as the list rows -- see product_online_state.
+        # per-doc rule as the list rows -- see product_online_state. None when
+        # the tally could not be read (the screen shows "could not be loaded").
         "catalog": catalog_counts(db),
     }
 
@@ -924,7 +925,24 @@ def _in_catalog(doc: Dict[str, Any]) -> bool:
     return doc.get("is_active") is not False and not in_needs_review(doc)
 
 
-def catalog_counts(db) -> Dict[str, int]:
+def pending_unreadable(doc: Dict[str, Any], state: Dict[str, Any]) -> bool:
+    """D102, the ONE rule both pending figures (Catalog 'Waiting to push' and
+    the Online Store screen's products pending) use: True when the push gate
+    could not be read (Brand Master / the row itself unreadable) for a row that
+    would otherwise be waiting -- the count is then unknown (None), never a
+    number that silently leaves it out."""
+    from .shopify_push import is_variant_of
+
+    return bool(
+        not state.get("queued")
+        and isinstance(doc.get("ecom"), dict)
+        and doc["ecom"].get("locally_modified")
+        and not is_variant_of(doc)
+        and "could not be read" in str(state.get("note") or "")
+    )
+
+
+def catalog_counts(db) -> Optional[Dict[str, Optional[int]]]:
     """The Catalog screen's counts row, tallied over catalog_products with the
     SAME doc_online_state the per-row columns use (push gate included) -- so
     the figures and the rows cannot disagree.
@@ -933,12 +951,17 @@ def catalog_counts(db) -> Dict[str, int]:
           population (_in_catalog)
       pending      -- every queued row, population or not: what the "push all
                       pending" sweep walks (a row the gate refuses is not),
-                      the same figure as the Online Store screen's pending
+                      the same figure as the Online Store screen's pending.
+                      None (D102) when the push gate could not be read for a
+                      row that would otherwise be waiting: "not available"
+                      with Retry, never a low number that reads "nothing to do"
       needs_review -- the Needs-review queue's total: ordered drafts and
                       imports awaiting review (product_master.in_needs_review)
 
     ponytail: one Python pass over the catalog (~80 rows); aggregate in Mongo
-    if it ever passes a few thousand. Fail-soft: zeros on any failure."""
+    if it ever passes a few thousand. A failed read (or no database) is None,
+    never zeros: the screen then says the figures could not be loaded (UI-03;
+    a real catalogue read failure used to show IN CATALOG 0)."""
     out = {
         "in_catalog": 0,
         "smartglasses": 0,
@@ -951,15 +974,18 @@ def catalog_counts(db) -> Dict[str, int]:
     }
     prods = _coll(db, "catalog_products")
     if prods is None:
-        return out
+        return None
     try:
         from .product_master import in_needs_review, resolve_category, stamp_ordered_drafts
 
         docs = stamp_ordered_drafts(list(prods.find({}, {"_id": 0})), _coll(db, "products"))
+        pending_unknown = False
         for doc in docs:
             state = doc_online_state(db, doc)
             if state["queued"]:
                 out["pending"] += 1
+            elif pending_unreadable(doc, state):
+                pending_unknown = True
             if in_needs_review(doc):
                 out["needs_review"] += 1
             if not _in_catalog(doc):
@@ -980,6 +1006,9 @@ def catalog_counts(db) -> Dict[str, int]:
                     out["published"] += 1
     except Exception as exc:  # noqa: BLE001
         logger.warning("[ONLINE_CATALOG] catalog counts failed: %s", exc)
+        return None
+    if pending_unknown:
+        out["pending"] = None
     return out
 
 

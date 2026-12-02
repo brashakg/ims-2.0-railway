@@ -156,7 +156,7 @@ export function GeneralCounterSurface() {
   const [approvalNeed, setApprovalNeed] = useState<DiscountApprovalNeed | null>(null);
   const approvalIdRef = useRef<string | null>(null);
 
-  const { data: products = [], isLoading } = useProducts({
+  const { data: products = [], isLoading, isError: productsFailed, refetch: refetchProducts } = useProducts({
     search: search || undefined,
     category: category || undefined,
     store_id: store.store_id || activeStoreId || undefined,
@@ -532,6 +532,14 @@ export function GeneralCounterSurface() {
                         <div className="h-3 bg-gray-100 rounded w-1/2" />
                       </div>
                     ))}
+                  </div>
+                ) : productsFailed ? (
+                  // R16: a failed read is never "Nothing in stock matches" -- display only.
+                  <div role="alert" className="h-full flex flex-col items-center justify-center gap-2 text-center text-sm text-red-700 p-6">
+                    Could not load products just now - this is not a no-match.
+                    <button type="button" onClick={() => refetchProducts()} className="underline font-medium">
+                      Retry
+                    </button>
                   </div>
                 ) : (products as any[]).length === 0 ? (
                   <div className="h-full flex items-center justify-center text-center text-sm text-gray-500 p-6">

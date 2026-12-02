@@ -660,6 +660,10 @@ def _attach_order_stats(rows: List[Dict[str, Any]], current_user: dict) -> None:
 # ============================================================================
 
 
+# A failed customer read: the screen must say so (and offer Retry), never
+# show "no customers" (R16 / R2-A).
+CUSTOMERS_UNAVAILABLE = "Customers could not be loaded right now. Try again."
+
 @router.get("")
 async def list_customers(
     search: Optional[str] = Query(None),
@@ -794,8 +798,7 @@ async def list_customers(
                 total = repo.count(filter_dict, strict=True)
         except Exception as exc:  # noqa: BLE001 -- any read fault
             raise HTTPException(
-                status_code=503,
-                detail="Could not read the customer list. Please try again.",
+                status_code=503, detail=CUSTOMERS_UNAVAILABLE
             ) from exc
 
         # OS-026: the online-segment list drives the Online-customers screen's
@@ -814,10 +817,8 @@ async def list_customers(
         result["customers"] = result["data"]
         return result
 
-    # No database is not "no customers": say the list could not be read.
-    raise HTTPException(
-        status_code=503, detail="Could not read the customer list. Please try again."
-    )
+    # R16: no database connection is a failed read (503), never "no customers".
+    raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE)
 
 
 @router.post("", status_code=201)
@@ -1046,13 +1047,16 @@ async def search_customers(
     repo = get_customer_repository()
 
     if repo is not None:
-        customers = _annotate_customer_matches(
-            repo.search_customers(q, current_user.get("active_store_id")), q
-        )
-        return {"customers": customers}
+        try:
+            rows = repo.search_customers(
+                q, current_user.get("active_store_id"), strict=True
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
+        return {"customers": _annotate_customer_matches(rows, q)}
 
-    # No database available - return empty
-    return {"customers": []}
+    # R16: no database connection is a failed read (503), never "no customers".
+    raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE)
 
 
 @router.get("/search/phone")
@@ -1068,7 +1072,8 @@ async def search_customer_by_phone(
     repo = get_customer_repository()
 
     if repo is None:
-        return {"customers": [], "customer": None}
+        # R16: no database connection is a failed read, never "no match".
+        raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE)
 
     digits = "".join(ch for ch in (phone or "") if ch.isdigit())
     if not digits:
@@ -1078,7 +1083,10 @@ async def search_customer_by_phone(
     # so partial typing ("9876") surfaces matches as the user types.
     # find_by_mobile ORs phone+mobile; the partial search must too, since
     # TechCherry-imported docs carry the number under `phone`.
-    exact = repo.find_by_mobile(digits)
+    try:
+        exact = repo.find_by_mobile(digits, strict=True)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
     if exact:
         _annotate_customer_matches([exact], digits)
         return {"customers": [exact], "customer": exact}
@@ -1088,9 +1096,11 @@ async def search_customer_by_phone(
     # silently misses anyone billed under a relative's account. (Patient
     # sub-docs only ever store `mobile`; top-level `phone` is the TechCherry
     # import field.)
-    matches = _annotate_customer_matches(
-        repo.search(digits, ["mobile", "phone", "patients.mobile"]), digits
-    )
+    try:
+        rows = repo.search(digits, ["mobile", "phone", "patients.mobile"], strict=True)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=CUSTOMERS_UNAVAILABLE) from exc
+    matches = _annotate_customer_matches(rows, digits)
     return {
         "customers": matches,
         "customer": matches[0] if matches else None,

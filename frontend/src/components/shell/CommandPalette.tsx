@@ -24,7 +24,9 @@ import { moduleForPath } from '../../context/ModuleContext';
 import { filterVisibleGroups, hasAnyRole } from './navConfig';
 import { Icon } from './Icon';
 import { RETURN_READERS } from '../../pages/purchase/purchaseRoles';
-import { INVENTORY_MANAGE_ROLES, POWER_GRID_ROLES } from '../../pages/inventory/inventoryRoles';
+import { INVENTORY_MANAGE_ROLES, POWER_GRID_ROLES, canManageInventory } from '../../pages/inventory/inventoryRoles';
+import { visibleInventoryGroups } from '../../pages/inventory/inventoryNav';
+import { SETTINGS_SECTIONS } from '../../pages/settings/settingsSections';
 import type { Order, UserRole } from '../../types';
 import { PALETTE_RECENT_PREFIX } from '../../services/api/signOutEvent';
 
@@ -105,6 +107,15 @@ interface JumpPage {
   route: string;
   /** Nav group title (e.g. "Growth") — shown as context, and searchable. */
   hint?: string;
+  /** Extra words staff search with (searchable, not shown). */
+  keywords?: string;
+}
+
+/** Every word of the query appears in the page's label, hint or keywords
+ *  ("stock transfer" finds Transfers under Inventory). */
+export function pageMatches(page: JumpPage, query: string): boolean {
+  const hay = `${page.label} ${page.hint ?? ''} ${page.keywords ?? ''}`.toLowerCase();
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 
 // ----------------------------------------------------------------------------
@@ -193,6 +204,7 @@ function useSectionSearch<T>(
   open: boolean,
   debouncedQuery: string,
   liveQuery: string,
+  retryTick: number,
   run: (q: string) => Promise<T[]>,
 ): { rows: T[]; loading: boolean; failed: boolean } {
   const [result, setResult] = useState<SectionResult<T>>(NO_RESULT);
@@ -218,7 +230,7 @@ function useSectionSearch<T>(
     return () => {
       cancelled = true;
     };
-  }, [open, debouncedQuery]);
+  }, [open, debouncedQuery, retryTick]);
 
   const current = liveQuery.length >= 2 && result.q === liveQuery;
   return {
@@ -256,6 +268,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   // Recent items - re-read on every open so an action in another tab is reflected.
   const [recent, setRecent] = useState<RecentItem[]>([]);
 
+  // R16: Retry runs every section's search again (useSectionSearch reruns
+  // on a new tick); a failed section stays 'could not search' until then.
+  const [retryTick, setRetryTick] = useState(0);
+  const retry = () => setRetryTick((t) => t + 1);
+
   // Reset query + reload recent on each open. cmdk autofocuses its <Command.Input>
   // when mounted, so the explicit focus() below is a belt-and-braces fallback
   // for the case where the input is mounted before the dialog body is ready.
@@ -276,7 +293,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   // The dedicated phone-search endpoint is digits-only; the generic /customers
   // list endpoint accepts a free-text `search` param that matches phone / name /
   // email server-side.
-  const customerSearch = useSectionSearch<CustomerHit>(open, debouncedQuery, trimmedQuery, async (q) => {
+  const customerSearch = useSectionSearch<CustomerHit>(open, debouncedQuery, trimmedQuery, retryTick, async (q) => {
     const res: any = /^\d{3,}$/.test(q)
       ? await customerApi.searchByPhone(q)
       : await customerApi.getCustomers({ search: q, pageSize: 8 });
@@ -295,7 +312,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   // phone over the WHOLE store, not just the newest slice GET /orders returns,
   // and applies the 30-day horizon with the named-customer exemption. Its
   // rows are camelCase (order_to_frontend).
-  const orderSearch = useSectionSearch<OrderHit>(open, debouncedQuery, trimmedQuery, async (q) => {
+  const orderSearch = useSectionSearch<OrderHit>(open, debouncedQuery, trimmedQuery, retryTick, async (q) => {
     const res: any = await orderApi.searchOrders(q);
     const list = res?.orders;
     // A body without an orders array is a broken read, not "no matches".
@@ -303,7 +320,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     return (list as Partial<Order>[]).filter((o): o is OrderHit => !!o.id).slice(0, 8);
   });
 
-  const productSearch = useSectionSearch<ProductHit>(open, debouncedQuery, trimmedQuery, async (q) => {
+  const productSearch = useSectionSearch<ProductHit>(open, debouncedQuery, trimmedQuery, retryTick, async (q) => {
     const res: any = await productApi.searchProducts(q);
     const list = res?.products || (Array.isArray(res) ? res : []);
     return (Array.isArray(list) ? list : [])
@@ -337,6 +354,31 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         if (seen.has(item.to)) continue;
         seen.add(item.to);
         pages.push({ label: item.label, route: item.to, hint: group.title });
+      }
+    }
+    // R39: the child pages of a menu entry this person can open -- the
+    // Inventory section tabs and the Settings sections -- from the SAME lists
+    // those screens draw their own menus from, with the same gates.
+    if (seen.has('/inventory/stock')) {
+      for (const g of visibleInventoryGroups(canManageInventory(user?.roles))) {
+        for (const e of g.entries) {
+          if (seen.has(e.path)) continue;
+          seen.add(e.path);
+          pages.push({ label: e.label, route: e.path, hint: `Inventory · ${g.label}`, keywords: e.keywords });
+        }
+      }
+    }
+    if (seen.has('/settings')) {
+      const mine = user?.roles?.length ? user.roles : user?.activeRole ? [user.activeRole] : [];
+      for (const sec of SETTINGS_SECTIONS) {
+        const route = `/settings/${sec.id}`;
+        const ok =
+          sec.role.includes('ALL') ||
+          sec.role.some((r) => (mine as string[]).includes(r)) ||
+          user?.activeRole === 'SUPERADMIN';
+        if (!ok || seen.has(route)) continue;
+        seen.add(route);
+        pages.push({ label: sec.label, route, hint: 'Settings', keywords: sec.description });
       }
     }
     // #949-2: merge palette-only pages AFTER the derived list, gated the SAME
@@ -484,7 +526,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             {customersLoading && customers.length === 0 ? (
               <div className="cmdk-loading">Searching customers...</div>
             ) : customersFailed ? (
-              <div className="cmdk-empty-inline">Could not search customers - try again</div>
+              <SearchFailed what="customers" onRetry={retry} />
             ) : customers.length === 0 ? (
               <div className="cmdk-empty-inline">No customer matches</div>
             ) : (
@@ -512,7 +554,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             {ordersLoading && orders.length === 0 ? (
               <div className="cmdk-loading">Searching orders...</div>
             ) : ordersFailed ? (
-              <div className="cmdk-empty-inline">Could not search orders - try again</div>
+              <SearchFailed what="orders" onRetry={retry} />
             ) : orders.length === 0 ? (
               <div className="cmdk-empty-inline">No order matches</div>
             ) : (
@@ -546,7 +588,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             {productsLoading && products.length === 0 ? (
               <div className="cmdk-loading">Searching products...</div>
             ) : productsFailed ? (
-              <div className="cmdk-empty-inline">Could not search products - try again</div>
+              <SearchFailed what="products" onRetry={retry} />
             ) : products.length === 0 ? (
               <div className="cmdk-empty-inline">No product matches</div>
             ) : (
@@ -579,11 +621,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
             // Local fuzzy filter for page titles - case-insensitive substring
             // match plus a tiny acronym match (e.g. "gst" matches "GST Credit").
             const q = trimmedQuery.toLowerCase();
-            const matched = q
-              ? visiblePages.filter((p) =>
-                  `${p.label} ${p.hint ?? ''}`.toLowerCase().includes(q),
-                )
-              : visiblePages;
+            const matched = q ? visiblePages.filter((p) => pageMatches(p, q)) : visiblePages;
             const sliced = matched.slice(0, q ? 8 : 12);
             if (sliced.length === 0) {
               return <div className="cmdk-empty-inline">No page matches</div>;
@@ -631,6 +669,17 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
 // ----------------------------------------------------------------------------
 // Subcomponents
 // ----------------------------------------------------------------------------
+
+function SearchFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div className="cmdk-empty-inline" role="alert">
+      <span>Could not search {what} - try again</span>{' '}
+      <button type="button" className="underline font-medium" onClick={onRetry}>
+        Retry
+      </button>
+    </div>
+  );
+}
 
 function labelForType(t: RecentItem['type']): string {
   switch (t) {

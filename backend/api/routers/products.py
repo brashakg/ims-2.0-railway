@@ -1156,54 +1156,22 @@ async def list_products(
                 from ..dependencies import get_db as _people_db
 
                 _catalog_list.stamp_people(_people_db(), products)
-        elif search:
-            products = repo.search_products(
-                search,
-                category,
-                is_active=filtered_active,
-                created_by=created_by,
-                skip=_skip,
-                limit=_limit,
-                anywhere=anywhere,
-            )
-            total_count = repo.count_search_products(
-                search,
-                category,
-                is_active=filtered_active,
-                created_by=created_by,
-                anywhere=anywhere,
-            )
-        elif brand:
-            products = repo.find_by_brand(
-                brand,
-                category,
-                is_active=filtered_active,
-                created_by=created_by,
-                skip=_skip,
-                limit=_limit,
-            )
-            total_count = repo.count_by_brand(
-                brand, category, is_active=filtered_active, created_by=created_by
-            )
-        elif category:
-            products = repo.find_by_category(
-                category,
-                is_active=filtered_active,
-                created_by=created_by,
-                skip=_skip,
-                limit=_limit,
-            )
-            total_count = repo.count_by_category(
-                category, is_active=filtered_active, created_by=created_by
-            )
         else:
-            _default_filter = (
-                {} if default_active is None else {"is_active": default_active}
-            )
-            if created_by:
-                _default_filter["created_by"] = created_by
-            products = repo.find_many(_default_filter, skip=_skip, limit=_limit)
-            total_count = repo.count(_default_filter)
+            # R16: a failed products read -- search, brand, category chip or
+            # the plain list -- is a 503 (the global search and the counter
+            # show "Could not ... Retry"), never a 200 "no products", and never
+            # a cached empty page that outlives the outage.
+            try:
+                products, total_count = _read_product_page(
+                    repo, search=search, brand=brand, category=category,
+                    filtered_active=filtered_active, default_active=default_active,
+                    created_by=created_by, anywhere=anywhere, skip=_skip, limit=_limit,
+                )
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Products could not be read right now. Try again.",
+                ) from exc
 
         # Tag filter (step-12). Normalise the requested tag the SAME way tags are
         # stored, then keep products whose normalised `tags` array contains it.
@@ -1263,7 +1231,39 @@ async def list_products(
         cache.set(cache_key, result, ttl=cache.TTL_MEDIUM)
         return _stamped(result)
 
-    return {"products": [], "total": 0, "total_count": 0}
+    # R16: no database connection is a failed read (503), never "no products".
+    raise HTTPException(
+        status_code=503, detail="Products could not be read right now. Try again."
+    )
+
+
+def _read_product_page(repo, *, search, brand, category, filtered_active, default_active,
+                       created_by, anywhere, skip, limit):
+    """The non-catalog-list products page and its count. Every read is strict:
+    a database error raises (the caller answers 503), it never reads as an
+    empty catalogue."""
+    if search:
+        kw = dict(is_active=filtered_active, created_by=created_by, anywhere=anywhere, strict=True)
+        return (
+            repo.search_products(search, category, skip=skip, limit=limit, **kw),
+            repo.count_search_products(search, category, **kw),
+        )
+    if brand:
+        kw = dict(is_active=filtered_active, created_by=created_by, strict=True)
+        return (
+            repo.find_by_brand(brand, category, skip=skip, limit=limit, **kw),
+            repo.count_by_brand(brand, category, **kw),
+        )
+    if category:
+        kw = dict(is_active=filtered_active, created_by=created_by, strict=True)
+        return (
+            repo.find_by_category(category, skip=skip, limit=limit, **kw),
+            repo.count_by_category(category, **kw),
+        )
+    _filter = {} if default_active is None else {"is_active": default_active}
+    if created_by:
+        _filter["created_by"] = created_by
+    return repo.find_many(_filter, skip=skip, limit=limit, strict=True), repo.count(_filter, strict=True)
 
 
 def _stamped_distinct_from(answers, repo, current_user: dict, *, me: dict, stored=None) -> Optional[list]:

@@ -130,15 +130,21 @@ function fmt(n: number | null | undefined): string {
 function countsFor(
   status: PushStatus | null,
   key: EntityKey,
-): { pushed: number; pending: number; totalLabel: string; total: number } {
+): { pushed: number; pending: number; pendingUnknown: boolean; unavailable: boolean; totalLabel: string; total: number } {
   const c = (status?.counts ?? {}) as Record<string, any>;
   const block = (c[key] ?? {}) as Record<string, number | null | undefined>;
   const pushed = Number(block.pushed ?? 0);
   const pending = Number(block.pending ?? 0);
+  // D102: the server sends pending null when the push gate (Brand Master)
+  // could not be read -- unknown, never shown as a low number.
+  const pendingUnknown = block.pending === null;
+  // The server sends EVERY figure null when the collection itself could not
+  // be read -- no counts at all, never "0 staged / 0 pushed / 0 pending".
+  const unavailable = block.pushed === null;
   // Products -> staged; collections/menus -> total.
   const total = Number(block.staged ?? block.total ?? 0);
   const totalLabel = key === 'products' ? 'staged' : 'total';
-  return { pushed, pending, total, totalLabel };
+  return { pushed, pending, pendingUnknown, unavailable, total, totalLabel };
 }
 
 // ----------------------------------------------------------------------------
@@ -1150,7 +1156,7 @@ export default function OnlineShopifySyncPage() {
         <div className="grid gap-4 sm:grid-cols-2">
           {ENTITIES.map((ent) => {
             const EntIcon = ent.icon;
-            const { pushed, pending, total, totalLabel } = countsFor(status, ent.key);
+            const { pushed, pending, pendingUnknown, unavailable, total, totalLabel } = countsFor(status, ent.key);
             const sweep = sweeps[ent.key];
             const busy = running === ent.key;
             return (
@@ -1189,6 +1195,13 @@ export default function OnlineShopifySyncPage() {
                       </p>
                     )}
                   </>
+                ) : unavailable ? (
+                  <p className="text-xs text-gray-600" role="status" data-testid={`${ent.key}-counts-unavailable`}>
+                    Counts not available right now.{' '}
+                    <button type="button" onClick={() => loadStatus()} className="font-medium underline">
+                      Retry
+                    </button>
+                  </p>
                 ) : (
                   <div className="flex items-center gap-4 text-xs text-gray-600">
                     <span>
@@ -1197,9 +1210,18 @@ export default function OnlineShopifySyncPage() {
                     <span>
                       <span className="text-sm font-semibold text-green-700">{fmt(pushed)}</span> {ent.pushedLabel}
                     </span>
-                    <span>
-                      <span className="text-sm font-semibold text-amber-700">{fmt(pending)}</span> {ent.pendingLabel}
-                    </span>
+                    {pendingUnknown ? (
+                      <span data-testid={`${ent.key}-pending-unavailable`}>
+                        {ent.pendingLabel}: not available right now.{' '}
+                        <button type="button" onClick={() => loadStatus()} className="font-medium underline">
+                          Retry
+                        </button>
+                      </span>
+                    ) : (
+                      <span>
+                        <span className="text-sm font-semibold text-amber-700">{fmt(pending)}</span> {ent.pendingLabel}
+                      </span>
+                    )}
                   </div>
                 )}
                 {ent.key === 'menus' && <GeneratedMenuLine menus={status?.generated_menus ?? null} />}

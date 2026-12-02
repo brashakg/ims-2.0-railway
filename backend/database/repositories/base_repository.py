@@ -349,6 +349,8 @@ class BaseRepository(ABC, Generic[T]):
             if strict:
                 raise
             print(f"Error counting {self.entity_name}s: {e}")
+            if strict:
+                raise
             return 0
 
     def exists(self, filter: Dict) -> bool:
@@ -427,9 +429,11 @@ class BaseRepository(ABC, Generic[T]):
         filter: Dict = None,
         skip: int = 0,
         limit: int = 100,
+        strict: bool = False,
     ) -> List[Dict]:
         """
-        Tokenized text search across fields.
+        Tokenized text search across fields. ``strict``: a database error
+        RAISES instead of reading as "no matches" (find_many's strict).
 
         A multi-word query is split on whitespace; EVERY token must match at
         least one of `fields` (case-insensitive), and ALL tokens must match
@@ -454,13 +458,20 @@ class BaseRepository(ABC, Generic[T]):
         """
         try:
             query = self._search_query(text, fields, filter)
-            return self.find_many(query, skip=skip, limit=limit)
+            return self.find_many(query, skip=skip, limit=limit, strict=strict)
         except Exception as e:
             print(f"Error searching {self.entity_name}s: {e}")
+            if strict:
+                raise
             return []
 
     def find_ranked(
-        self, query: Dict, tiers: List[Dict], skip: int = 0, limit: int = 100
+        self,
+        query: Dict,
+        tiers: List[Dict],
+        skip: int = 0,
+        limit: int = 100,
+        strict: bool = False,
     ) -> List[Dict]:
         """One page of `query`'s hits ranked by tier: those matching tiers[0]
         first, then those matching tiers[1] and not tiers[0], ..., then the
@@ -474,13 +485,14 @@ class BaseRepository(ABC, Generic[T]):
             if i:
                 part["$and"].append({"$nor": tiers[:i]})
             got = self.find_many(
-                part, skip=skip, limit=limit - len(page) if limit else 0
+                part, skip=skip, limit=limit - len(page) if limit else 0,
+                strict=strict,
             )
             page += got
             if limit and len(page) >= limit:
                 break
             # Paged past this whole part: skip what is left in the next one.
-            skip = max(0, skip - self.count(part)) if skip and not got else 0
+            skip = max(0, skip - self.count(part, strict=strict)) if skip and not got else 0
         return page
 
     def search_count(self, text: str, fields: List[str], filter: Dict = None,

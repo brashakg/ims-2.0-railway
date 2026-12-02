@@ -417,16 +417,20 @@ class OrderRepository(BaseRepository):
         """Find order by order number"""
         return self.find_one({"order_number": order_number})
     
-    def find_by_customer(self, customer_id: str, limit: int = 50) -> List[Dict]:
+    def find_by_customer(
+        self, customer_id: str, limit: int = 50, strict: bool = False
+    ) -> List[Dict]:
         """Find orders for customer"""
         return self.find_many(
             {"customer_id": customer_id},
             sort=[("created_at", -1)],
-            limit=limit
+            limit=limit,
+            strict=strict,
         )
     
     def find_by_store(self, store_id: str, from_date: date = None,
-                      to_date: date = None, status: str = None) -> List[Dict]:
+                      to_date: date = None, status: str = None,
+                      strict: bool = False) -> List[Dict]:
         """Find orders for store with optional filters.
         Handles both camelCase (storeId) and snake_case (store_id) field names.
 
@@ -442,6 +446,7 @@ class OrderRepository(BaseRepository):
             self.list_filter(store_id, from_date, to_date, status),
             sort=self.LIST_SORT,
             limit=500,
+            strict=strict,
         )
 
     # Newest first, _id breaking created_at ties, so skip/limit pages are

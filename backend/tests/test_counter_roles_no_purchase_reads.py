@@ -275,7 +275,7 @@ def real_vendor_repo(monkeypatch):
     from database.repositories.vendor_repository import VendorRepository
 
     repo = VendorRepository(None)
-    repo.find_many = lambda query, skip=0, limit=100, sort=None: [
+    repo.find_many = lambda query, skip=0, limit=100, sort=None, strict=False: [
         dict(_FULL_VENDOR) for _ in [0] if _mongo_match(_FULL_VENDOR, query)
     ]
     monkeypatch.setattr(vendors_mod, "get_vendor_repository", lambda: repo)
@@ -779,10 +779,10 @@ class _ProductRepo:
     def find_by_id(self, _pid):
         return dict(_PRODUCT)
 
-    def find_many(self, _flt, skip=0, limit=50):
+    def find_many(self, _flt, skip=0, limit=50, strict=False):
         return [dict(_PRODUCT)]
 
-    def count(self, _flt):
+    def count(self, _flt, strict=False):
         return 1
 
 

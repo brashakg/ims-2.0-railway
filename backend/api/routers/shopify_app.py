@@ -241,6 +241,8 @@ async def _products(db, live: Optional[bool]) -> Tuple[str, str]:
     from .online_store_push import _product_counts
 
     counts = _product_counts(db)
+    if counts["staged"] is None:
+        raise LookupError("catalog_products unread")
     ims = f"IMS has {counts['staged']} set up for the website, {counts['pushed']} of them linked to Shopify."
     if not live:
         return "warn", f"Could not count the website's products (IMS is in preview). {ims}"

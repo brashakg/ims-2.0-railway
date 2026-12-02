@@ -420,7 +420,8 @@ export const catalogApi = {
       online_variants?: number;
       published_products?: number;
       draft_products?: number;
-      catalog?: CatalogCounts;
+      /** null: the server could not read the tally (show no figures). */
+      catalog?: CatalogCounts | null;
     };
   },
 };
@@ -461,8 +462,10 @@ export interface CatalogCounts {
   live: number;
   /** Of `live`: published (Shopify ACTIVE), a page a shopper can open. */
   published?: number;
-  /** Queued for the next sync (the scheduled run first-publishes too). */
-  pending: number;
+  /** Queued for the next sync (the scheduled run first-publishes too).
+   *  null (D102): the push gate (Brand Master) could not be read, so the
+   *  figure is not available. */
+  pending: number | null;
   /** Imports awaiting review (the review queue's total). */
   needs_review: number;
 }

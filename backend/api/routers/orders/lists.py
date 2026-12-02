@@ -31,6 +31,8 @@ from ._shared import (
 # both filter on it, so they never drift from each other or the deliver door.
 DELIVERABLE_STATUSES = sorted(s for s, to in VALID_TRANSITIONS.items() if "DELIVERED" in to)
 
+ORDERS_UNAVAILABLE = "Orders could not be loaded right now. Try again."
+
 
 def _order_shop(store_id: Optional[str], current_user: dict) -> Optional[str]:
     """The shop an order list reads: the one named (403 outside the caller's
@@ -114,9 +116,7 @@ async def list_orders(
                 query, sort=repo.LIST_SORT, skip=skip, limit=limit, strict=True
             )
         except Exception as exc:  # noqa: BLE001 -- any read fault
-            raise HTTPException(
-                status_code=503, detail="Could not read the order list. Please try again."
-            ) from exc
+            raise HTTPException(status_code=503, detail=ORDERS_UNAVAILABLE) from exc
 
         # Convert to frontend format (camelCase)
         from ...utils.pagination import paginate
@@ -128,10 +128,8 @@ async def list_orders(
         result["orders"] = result["data"]  # backward compat
         return result
 
-    # No database is not "no orders": say the list could not be read.
-    raise HTTPException(
-        status_code=503, detail="Could not read the order list. Please try again."
-    )
+    # R16: no database connection is a failed read (503), never "no orders".
+    raise HTTPException(status_code=503, detail=ORDERS_UNAVAILABLE)
 
 
 # NOTE: Specific routes MUST come before /{order_id} to avoid being matched as order_id
@@ -341,7 +339,7 @@ async def search_orders(
         orders_formatted = [order_to_frontend(o, current_user) for o in orders]
         return {"orders": orders_formatted}
 
-    return {"orders": []}
+    raise HTTPException(status_code=503, detail=ORDERS_UNAVAILABLE)
 
 
 @router.get("/sales/summary")

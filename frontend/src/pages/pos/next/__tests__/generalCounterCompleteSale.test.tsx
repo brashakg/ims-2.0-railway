@@ -64,6 +64,9 @@ vi.mock('../../../../services/api/sales', () => ({
 // MUTABLE: the browse-grid test hands the counter a product list; every
 // checkout test leaves it empty. Reset in beforeEach.
 let productRows: unknown[] = [];
+// R16: when true the product read failed (react-query isError).
+let productsFailed = false;
+const refetchProducts = vi.fn();
 // F46: this shop's sellable counts, keyed by product id. Reset in beforeEach.
 // Like the real hook, a call answers ONLY for the rows it was handed, so the
 // grid's figures and the cart's cannot be swapped without a test noticing.
@@ -79,7 +82,12 @@ const useSellableStock = vi.fn((_store: string, rows: unknown[]) => ({
   },
 }));
 vi.mock('../../../../hooks/usePOSQueries', () => ({
-  useProducts: () => ({ data: productRows, isLoading: false }),
+  useProducts: () => ({
+    data: productsFailed ? undefined : productRows,
+    isLoading: false,
+    isError: productsFailed,
+    refetch: refetchProducts,
+  }),
   useSellableStock: (store: string, rows: unknown[]) => useSellableStock(store, rows),
 }));
 vi.mock('../../../../hooks/useIsOnlineStore', () => ({ useIsOnlineStore: () => false }));
@@ -176,6 +184,8 @@ beforeEach(() => {
   usePOSStore.getState().resetTransaction('discard');
   submitPosOrder.mockReset();
   productRows = [];
+  productsFailed = false;
+  refetchProducts.mockClear();
   sellableCounts = undefined;
   useSellableStock.mockClear();
   localStorage.setItem('ims-held-bills', '[]');
@@ -616,5 +626,17 @@ describe('money review 31: New Sale after the counter is left and opened again',
     fireEvent.click(screen.getByRole('button', { name: 'New Sale' }));
     expect(usePOSStore.getState().cart).toEqual([]);
     expect(billKeyEntry(sold)).toBeNull();
+  });
+});
+
+describe('a failed product read on the counter (R16)', () => {
+  it('says it could not load and offers Retry -- never "Nothing in stock matches"', () => {
+    productsFailed = true;
+    renderCounter();
+    expect(screen.queryByText(/Nothing in stock matches/)).toBeNull();
+    expect(screen.queryByText(/Pick a category, or scan/)).toBeNull();
+    expect(screen.getByText(/Could not load products just now/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(refetchProducts).toHaveBeenCalledTimes(1);
   });
 });
