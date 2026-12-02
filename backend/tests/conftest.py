@@ -3,6 +3,13 @@ IMS 2.0 - Test Configuration
 ==============================
 Shared fixtures for backend tests.
 Uses FastAPI TestClient with the real app but no external DB dependency.
+
+Opt-in session clock (off unless set; CI never sets it):
+  IMS_TEST_CLOCK=<ISO datetime>   e.g. 2026-12-31T18:45:00Z -- the whole
+      session runs with the clock moved to that instant (ticking, freezegun).
+      No offset = UTC. Use it to prove no test depends on today's date.
+  IMS_TEST_IST_CLOCK=HH:MM | "YYYY-MM-DD HH:MM"   the same at an IST wall time.
+See the hook at the end of this file.
 """
 
 import datetime as _dt
@@ -538,14 +545,33 @@ def staff_headers():
 # Time still TICKS -- an open-then-close ordering inside a test has to stay
 # real, so this is not a freeze.
 #
-# Unset (the default, and CI's default) this hook does nothing at all.
+# IMS_TEST_CLOCK=<ISO datetime> moves the clock to an EXACT instant instead
+# (F-TZ-2): a test that mixes FIXED calendar dates with the REAL clock passes
+# for eleven months and fails the day the month or year turns. Run the suite
+# at the turn on purpose rather than waiting for it:
+#
+#     IMS_TEST_CLOCK=2026-12-31T18:45:00Z  pytest tests/...   # 00:15 IST, 1 Jan
+#     IMS_TEST_CLOCK=2027-03-01T00:30:00Z  pytest tests/...   # FY-end month turn
+#     IMS_TEST_CLOCK=2028-02-29T12:00:00Z  pytest tests/...   # leap day
+#
+# A value without an offset is read as UTC (production runs UTC). It wins over
+# IMS_TEST_IST_CLOCK when both are set. Time ticks here too.
+#
+# Unset (the default, and CI's default) neither hook does anything at all.
 _IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
 
 
-def pytest_configure(config):
+def _session_clock_from_env():
+    """(UTC-naive instant, hook name) the session clock moves to, or None."""
+    exact = os.environ.get("IMS_TEST_CLOCK", "").strip()
+    if exact:
+        when = _dt.datetime.fromisoformat(exact.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_dt.timezone.utc)
+        return when.astimezone(_dt.timezone.utc).replace(tzinfo=None), "IMS_TEST_CLOCK"
     target = os.environ.get("IMS_TEST_IST_CLOCK", "").strip()
     if not target:
-        return
+        return None
     if " " in target:
         day_str, time_str = target.split(" ", 1)
         base = _dt.date.fromisoformat(day_str)
@@ -553,7 +579,15 @@ def pytest_configure(config):
         time_str, base = target, _dt.datetime.now(_IST).date()
     hour, minute = (int(part) for part in time_str.split(":"))
     want_ist = _dt.datetime(base.year, base.month, base.day, hour, minute, tzinfo=_IST)
-    want_utc_naive = want_ist.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+    return want_ist.astimezone(_dt.timezone.utc).replace(tzinfo=None), "IMS_TEST_IST_CLOCK"
+
+
+def pytest_configure(config):
+    wanted = _session_clock_from_env()
+    if wanted is None:
+        return
+    want_utc_naive, source = wanted
+    want_ist = want_utc_naive.replace(tzinfo=_dt.timezone.utc).astimezone(_IST)
 
     # pydantic.v1 subclasses datetime.date with its own metaclass. If
     # freezegun's FakeDate is installed first, that subclassing dies with
@@ -566,8 +600,9 @@ def pytest_configure(config):
     freezer.start()
     config._ims_ist_clock = freezer
     print(
-        "\n[IMS_TEST_IST_CLOCK] session clock: IST %s == UTC %s\n"
+        "\n[%s] session clock: IST %s == UTC %s\n"
         % (
+            source,
             want_ist.strftime("%Y-%m-%d %H:%M"),
             want_utc_naive.strftime("%Y-%m-%d %H:%M"),
         )
