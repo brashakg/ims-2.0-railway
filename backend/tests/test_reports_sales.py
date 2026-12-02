@@ -32,17 +32,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # BUG-104 TRAP -- read before adding a test here.
-# Orders are STORED with a naive `datetime.now()` `created_at`, which on the box
-# (and on Railway, and on the CI runner) is the UTC wall clock. The /sales/*
+# Orders are STORED with a naive-UTC `created_at` (utc_now_naive(), RUN-02;
+# on Railway and the CI runner that equals `datetime.now()`, on the IST office
+# PC it does not - F-TZ-1). The /sales/*
 # endpoints are QUERIED with `from_date`/`to_date`, which the router turns into
 # a window with `ist_day_start_utc` -- an IST BUSINESS day. Those two are the
-# same calendar day only between 05:30 and 24:00 IST. Seed with `datetime.now()`
+# same calendar day only between 05:30 and 24:00 IST. Seed with `utc_now_naive()`
 # (right: it is the stored frame) but never reuse its `.date()` as the query
 # face or as an expected daily-bucket key, or every run between 00:00 and 05:30
 # IST asks for a day the seeded row is not in and the endpoint honestly returns
 # nothing. tests/ist_business_day.py explains why the shift is hand-rolled.
 from tests.ist_business_day import business_day as _business_day  # noqa: E402
 from tests.ist_business_day import business_now as _ist_now  # noqa: E402
+from api.utils.event_time import utc_now_naive  # noqa: E402
 
 
 # ============================================================================
@@ -211,7 +213,7 @@ def _seed_order(
         "total_discount": total_discount,
         "grand_total": grand_total,
         "status": status,
-        "created_at": created_at or datetime.now(),
+        "created_at": created_at or utc_now_naive(),
     })
 
 
@@ -225,7 +227,7 @@ def test_sales_summary_returns_real_revenue(client, auth_headers, patched_report
     backend summed `final_amount` (orders use `grand_total`) and
     filtered created_at as ISO string."""
     fake_db = patched_reports["db"]
-    today = datetime.now()
+    today = utc_now_naive()
     _seed_order(fake_db, order_id="O1", grand_total=1050.0, tax_amount=50.0,
                 created_at=today)
     _seed_order(fake_db, order_id="O2", grand_total=2100.0, tax_amount=100.0,
@@ -250,7 +252,7 @@ def test_sales_summary_excludes_cancelled_and_draft(
 ):
     """CANCELLED + DRAFT orders must not contribute to totals."""
     fake_db = patched_reports["db"]
-    today = datetime.now()
+    today = utc_now_naive()
     _seed_order(fake_db, order_id="OK", grand_total=1000.0, created_at=today,
                 status="CONFIRMED")
     _seed_order(fake_db, order_id="CX", grand_total=99999.0, created_at=today,
@@ -273,7 +275,7 @@ def test_sales_summary_respects_date_window(
     """Old orders outside the window are excluded; pre-fix the
     string comparison sometimes accidentally matched."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(fake_db, order_id="IN", grand_total=500.0, created_at=now)
     _seed_order(fake_db, order_id="OUT",
                 grand_total=99999.0,
@@ -294,7 +296,7 @@ def test_sales_summary_returns_daily_trend_and_categories(
     frontend's `if (response.dailyTrend) setDailyTrend(...)` was a
     no-op."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(
         fake_db, order_id="MIX",
         grand_total=3410.0, tax_amount=410.0,
@@ -332,7 +334,7 @@ def test_sales_summary_returns_daily_trend_and_categories(
 def test_sales_daily_groups_by_date(client, auth_headers, patched_reports):
     """Two orders today + one yesterday → 2 daily buckets, sales summed."""
     fake_db = patched_reports["db"]
-    today_dt = datetime.now()
+    today_dt = utc_now_naive()
     yest = today_dt - timedelta(days=1)
     _seed_order(fake_db, order_id="T1", grand_total=1000.0, created_at=today_dt)
     _seed_order(fake_db, order_id="T2", grand_total=2000.0, created_at=today_dt)
@@ -361,7 +363,7 @@ def test_sales_by_category_sums_item_revenue(
     """Pre-fix this summed item.total / item.price * quantity. Items
     actually carry `item_total` (post item-discount) + `unit_price`."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(
         fake_db, order_id="MIX1", grand_total=4000.0,
         items=[
@@ -398,7 +400,7 @@ def test_sales_by_category_handles_legacy_item_fields(
     """Backwards compat: legacy items with `total` (pre-Phase-6.7)
     still aggregate. Defense-in-depth via the `_item_revenue` helper."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(
         fake_db, order_id="LEGACY", grand_total=1500.0,
         items=[
@@ -428,7 +430,7 @@ def test_sales_growth_mom_yoy(client, auth_headers, patched_reports):
     yields 0 (no division-by-zero); against real prior-period sales
     yields the correct % change."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _ist = _ist_now()  # the month the endpoint windows on is the IST month
     cur_year, cur_month = _ist.year, _ist.month
     # Current month: ₹3,000 across 3 orders
@@ -467,7 +469,7 @@ def test_sales_growth_zero_prior_period_no_crash(
     """When prior month / prior year had zero sales, growth is 0 not
     a division-by-zero crash."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(fake_db, order_id="ONLY", grand_total=1000.0, created_at=now)
     _ist = _ist_now()  # IST month, same reason as above
     resp = client.get(
@@ -513,7 +515,7 @@ def test_staff_ranking_uses_grand_total_not_legacy_fields(
     client, auth_headers, patched_reports
 ):
     fake_db = patched_reports["db"]
-    today = datetime.now()
+    today = utc_now_naive()
     _seed_order(fake_db, order_id="A1", grand_total=1000.0, created_at=today,
                 items=[{"item_total": 800.0, "category": "FRAME"}])
     fake_db.get_collection("orders").docs[-1]["sales_person_id"] = "user-akshay"
@@ -546,7 +548,7 @@ def test_sales_comparison_uses_grand_total(
     """Window: from = today−6d, to = today. Previous period:
     (today−13d) to (today−7d). Seed an order in each."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     # 4 orders in the requested 7-day window, ₹3,500 total
     _seed_order(fake_db, order_id="C1", grand_total=1000.0, created_at=now)
     _seed_order(fake_db, order_id="C2", grand_total=1500.0, created_at=now)
@@ -577,7 +579,7 @@ def test_discount_analysis_aggregates_per_category(
     """Pre-fix: read item.get('discount') and item.get('price'). Now
     reads discount_amount + uses _item_revenue."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(
         fake_db, order_id="D1", grand_total=1800.0,
         total_discount=200.0,
@@ -609,7 +611,7 @@ def test_expense_vs_revenue_computes_margin(
     client, auth_headers, patched_reports
 ):
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(
         fake_db, order_id="E1", grand_total=1050.0, tax_amount=50.0,
         items=[{"item_total": 1050.0, "unit_price": 1050.0, "quantity": 1,
@@ -641,14 +643,14 @@ def test_customer_acquisition_retention_pct_is_share_of_buyers(
     yielding > 100% whenever a returning buyer wasn't a new signup.
     Now divides by total unique buyers in the window."""
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     # 2 customers exist (1 new in window, 1 created last year)
     fake_db.get_collection("customers").insert_one({
-        "customer_id": "cust-new", "store_id": "BV-TEST-01",
+        "customer_id": "cust-new", "home_store_id": "BV-TEST-01",
         "name": "New", "created_at": now,
     })
     fake_db.get_collection("customers").insert_one({
-        "customer_id": "cust-old", "store_id": "BV-TEST-01",
+        "customer_id": "cust-old", "preferred_store_id": "BV-TEST-01",
         "name": "Old", "created_at": now - timedelta(days=400),
     })
 
@@ -685,7 +687,7 @@ def test_brand_sellthrough_uses_item_revenue_helper(
     client, auth_headers, patched_reports
 ):
     fake_db = patched_reports["db"]
-    now = datetime.now()
+    now = utc_now_naive()
     _seed_order(
         fake_db, order_id="B1", grand_total=3000.0,
         items=[

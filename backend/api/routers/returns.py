@@ -297,19 +297,27 @@ def _resolve_order(create: ReturnCreate) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _order_line_index(order: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+def _order_line_index(
+    order: Optional[Dict[str, Any]], with_removed: bool = False
+) -> Dict[str, Dict[str, Any]]:
     """Index the original order's items by item_id and by product_id.
 
     Returns {"by_item": {item_id: line}, "by_product": {product_id: line}} so a
     return line can recover the rate it was billed at. by_product keeps the
     FIRST line per product (good enough to recover a GST rate, which is the
     same for every unit of a product). Fail-soft -> empty maps.
+
+    `with_removed` (the counter return door): goods an edit took off a bill that
+    had already left the shop (`removed_lines`) are found too, after every billed
+    line, so a piece of the same product still billed always resolves to its
+    line. Nothing else prices them: they are no longer billed.
     """
     by_item: Dict[str, Dict[str, Any]] = {}
     by_product: Dict[str, Dict[str, Any]] = {}
     if not order:
         return {"by_item": by_item, "by_product": by_product}
-    for line in order.get("items") or []:
+    lines = [*(order.get("items") or []), *((order.get("removed_lines") or []) if with_removed else [])]
+    for line in lines:
         if not isinstance(line, dict):
             continue
         iid = line.get("item_id") or line.get("id")
@@ -683,6 +691,11 @@ def _is_mongo_collection(coll: Any) -> bool:
     return isinstance(coll, Collection)
 
 
+def _line_array(orig_line: Dict[str, Any]) -> str:
+    """Which array of the order holds this line."""
+    return "removed_lines" if orig_line.get("removed_from_bill") else "items"
+
+
 def _claim_returnable_qty(
     order_id: Optional[str],
     orig_line: Dict[str, Any],
@@ -760,6 +773,7 @@ def _claim_returnable_qty(
 
     ident: Dict[str, Any] = {"item_id": item_id} if item_id else {"product_id": product_id}
     elem: Dict[str, Any] = dict(ident)
+    lines = _line_array(orig_line)
     # returned_qty may be absent on legacy lines; treat missing as 0 by matching
     # either "<= cap" or "field absent" (only valid when cap >= 0).
     if cap >= 0:
@@ -784,14 +798,14 @@ def _claim_returnable_qty(
     token = token or uuid.uuid4().hex
     if explicit:
         elem["claim_tokens"] = {"$ne": token}
-    update: Dict[str, Any] = {"$inc": {"items.$.returned_qty": return_qty},
-                              "$addToSet": {"items.$.claim_tokens": token}}
+    update: Dict[str, Any] = {"$inc": {f"{lines}.$.returned_qty": return_qty},
+                              "$addToSet": {f"{lines}.$.claim_tokens": token}}
     if refund_id:
         mark = f"restocked_refunds.{refund_id}"
         room = round((return_qty if refund_qty is None else refund_qty) - return_qty, 4)
         elem[mark] = {"$not": {"$gt": room}}
         update["$inc"][f"items.$.{mark}"] = return_qty
-    match = {"order_id": order_id, "items": {"$elemMatch": elem}}
+    match = {"order_id": order_id, lines: {"$elemMatch": elem}}
     if free_slots and _is_mongo_collection(coll):
         # ponytail: a real pymongo collection only -- an in-memory double
         # (mongomock) resolves the positional `$` from this array clause and
@@ -817,7 +831,7 @@ def _claim_returnable_qty(
         # door's units); a refund's restock raises (its mark is all that stops
         # another door restocking the line again).
         logger.warning("[RETURNS] returnable-qty claim errored: %s", exc)
-        mine = {"order_id": order_id, "items": {"$elemMatch": {"claim_tokens": token}}}
+        mine = {"order_id": order_id, lines: {"$elemMatch": {"claim_tokens": token}}}
         try:
             if coll.find_one(mine) is not None:
                 return True
@@ -825,7 +839,7 @@ def _claim_returnable_qty(
             try:
                 coll.find_one_and_update(mine, {
                     "$inc": {k: -v for k, v in update["$inc"].items()},
-                    "$pull": {"items.$.claim_tokens": token},
+                    "$pull": {f"{lines}.$.claim_tokens": token},
                 })
             except Exception:  # noqa: BLE001
                 # ponytail: three misses in a row stay unknown (this ERROR); a
@@ -840,7 +854,7 @@ def _claim_returnable_qty(
         # No match: over the cap -- or this token's units are already on the
         # line (a re-assert after a release that never landed): held, once.
         try:
-            return coll.find_one({"order_id": order_id, "items": {"$elemMatch": {"claim_tokens": token}}}) is not None
+            return coll.find_one({"order_id": order_id, lines: {"$elemMatch": {"claim_tokens": token}}}) is not None
         except Exception:  # noqa: BLE001 -- unknown: not claimed by this call
             return False
     return updated is not None
@@ -894,13 +908,14 @@ def _release_qty(
         {"item_id": item_id} if item_id else {"product_id": product_id}
     )
     elem["returned_qty"] = {"$gte": return_qty}  # the floor: never below 0
-    update: Dict[str, Any] = {"$inc": {"items.$.returned_qty": -return_qty}}
+    lines = _line_array(orig_line)
+    update: Dict[str, Any] = {"$inc": {f"{lines}.$.returned_qty": -return_qty}}
     if refund_id:
         update["$inc"][f"items.$.restocked_refunds.{refund_id}"] = -return_qty
     if token:
         elem = {"claim_tokens": token}
-        update["$pull"] = {"items.$.claim_tokens": token}
-    match = {"order_id": order_id, "items": {"$elemMatch": elem}}
+        update["$pull"] = {f"{lines}.$.claim_tokens": token}
+    match = {"order_id": order_id, lines: {"$elemMatch": elem}}
     try:
         return coll.find_one_and_update(match, update, return_document=ReturnDocument.AFTER) is not None
     except Exception as exc:  # noqa: BLE001
@@ -961,7 +976,8 @@ def _refuse_shipping_line(orig_line: Optional[Dict[str, Any]]) -> None:
 
 
 def _returnable_lines(
-    lines: List[ReturnLine], order: Optional[Dict[str, Any]], order_id: Optional[str]
+    lines: List[ReturnLine], order: Optional[Dict[str, Any]], order_id: Optional[str],
+    with_removed: bool = False,
 ) -> List[Dict[str, Any]]:
     """THE counter's eligibility rule for a return's lines, for the quote and
     the create alike, so the quote never prices what the create refuses: every
@@ -981,8 +997,11 @@ def _returnable_lines(
     later step -- pricing, the saved record, restock, quarantine, the restock
     retry -- reads these lines, and matches them by the line id.
 
+    `with_removed` (the create only, never the quote): a piece an edit took off
+    the bill resolves to its removed line (_order_line_index).
+
     Returns ``[{"ret_line", "orig_line"}]`` in the lines' order."""
-    idx = _order_line_index(order)
+    idx = _order_line_index(order, with_removed=with_removed)
     resolved: List[Dict[str, Any]] = []
     for ret_line in lines:
         orig_line = _resolve_original_line(ret_line, idx)
@@ -2054,7 +2073,8 @@ def _reassert_return_claims(row: Dict[str, Any]) -> None:
     lost = []
     for line in spec.get("lines") or []:
         orig = {"item_id": line.get("item_id"), "product_id": line.get("product_id"),
-                "quantity": line.get("purchased") or line.get("qty")}
+                "quantity": line.get("purchased") or line.get("qty"),
+                "removed_from_bill": line.get("removed_from_bill")}
         try:
             if not _claim_returnable_qty(order_id, orig, float(line.get("qty") or 0), token=line.get("token")):
                 lost.append(line)
@@ -2448,11 +2468,13 @@ def _undo_return_claims(spec: Dict[str, Any], *, note_number: Optional[str] = No
 def _release_lines(order_id: Optional[str], lines: List[Dict[str, Any]]) -> bool:
     """Give back every claimed line; True only when each release landed. A
     line carrying its claim's token releases BY that token (exactly once: a
-    re-run of a release that landed matches nothing). No lines: the facts are
-    missing, so nothing is known to give back -- never "done" (money review 17)."""
+    re-run of a release that landed matches nothing), on the array it was
+    claimed on. No lines: the facts are missing, so nothing is known to give
+    back -- never "done" (money review 17)."""
     if not lines:
         return False
-    results = [_release_returnable_qty(order_id, {"item_id": ln.get("item_id"), "product_id": ln.get("product_id")},
+    results = [_release_returnable_qty(order_id, {"item_id": ln.get("item_id"), "product_id": ln.get("product_id"),
+                                                  "removed_from_bill": ln.get("removed_from_bill")},
                                        float(ln.get("qty") or 0), token=ln.get("token")) for ln in lines]
     return all(results)
 
@@ -5863,7 +5885,10 @@ def _claimed_line(rl: Dict[str, Any]) -> Dict[str, Any]:
             # The IMS product the press restocks (an online line keeps
             # Shopify's id as its product_id).
             "ims_product_id": ret.product_id,
-            "condition": ret.condition, "restock": ret.restock}
+            "condition": ret.condition, "restock": ret.restock,
+            # A piece taken off the invoice: its claim is on the bill's removed
+            # lines (_line_array), and every give-back finds it there.
+            **({"removed_from_bill": True} if rl["orig_line"].get("removed_from_bill") else {})}
 
 
 def _hold_taken(order_id: Optional[str], return_id: Optional[str]) -> bool:
@@ -6058,7 +6083,8 @@ async def create_return(
                 # and which number to give back (money review 17).
                 _keep_order_refund_hold(hoid, rid, extra={
                     "lines": [{"item_id": orig_line.get("item_id") or orig_line.get("id"),
-                               "product_id": orig_line.get("product_id"), "qty": qty, "token": tok}
+                               "product_id": orig_line.get("product_id"), "qty": qty, "token": tok,
+                               **({"removed_from_bill": True} if orig_line.get("removed_from_bill") else {})}
                               for _oid, orig_line, qty, tok in claimed],
                     "note_number": number, "store_id": held.get("store_id")})
         if held.get("approval_request_id"):
@@ -6071,6 +6097,144 @@ async def create_return(
             except Exception as exc:  # noqa: BLE001
                 logger.error("[RETURNS] approval %s not released: %s", held["approval_request_id"], exc)
         raise
+
+
+async def _return_removed_goods(
+    body: "ReturnCreate",
+    order: Dict[str, Any],
+    order_id: Optional[str],
+    store_id: Optional[str],
+    resolved: List[Dict[str, Any]],
+    current_user: dict,
+    idem_key: str,
+    idem_fingerprint: Optional[str],
+    held: Dict[str, Any],
+    serial_override_by: Optional[str] = None,
+) -> Dict[str, Any]:
+    """A physical piece comes back that an edit had already taken off this bill (a
+    revised invoice on a parcel). The revision took it off what the customer owes,
+    so the return moves goods only: no refund, no credit note, no tax reversal, no
+    points reversal. The unit stayed SOLD to this bill for exactly this; the stock
+    step frees it once.
+
+    THE counter press's protocol, not a second one (D95, D122): the Rs 0 refund
+    hold on the bill is the press's intent and claims its key; the key is read
+    again under it; the unit claim is fenced on that hold (D79/D85) and on the
+    bill's removed lines (_line_array); the hold is KEPT with the press's facts
+    (goods_only) before the record; the ONE insert (_own_record_or_refuse)
+    decides who owns the return; only then does THE stock step place the piece
+    (_finish_press). An unconfirmed insert is 503 and its identical re-press makes
+    the same insert (_unconfirmed_press_doc); Needs completing finishes a press
+    that stopped."""
+    _refuse_while_a_return_settles(order, order_id)
+    return_id = generate_return_id()
+    _prior, reserved, _share = _reserve_order_refund(order_id, 0.0, return_id, bill=order, idem_key=idem_key)
+    if reserved:
+        held.update(order_id=order_id, return_id=return_id)
+        replay = _recorded_press(idem_key, body, current_user)
+        if replay:
+            _release_order_refund(order_id, return_id)
+            return _replay_answer(replay)
+        fresh_idx = _order_line_index(get_order_repository().find_by_id(order_id) or order, with_removed=True)
+        for rl in resolved:
+            _refuse_over_return(order_id, rl["ret_line"],
+                                _resolve_original_line(rl["ret_line"], fresh_idx) or rl["orig_line"])
+    for idx, rl in enumerate(resolved):
+        rl["token"] = f"{return_id}:{idx}"
+    _keep_order_refund_hold(order_id, held.get("return_id"), fence=True, extra={
+        "writing": True, "store_id": store_id, "lines": [_claimed_line(rl) for rl in resolved]})
+    taken: List[Dict[str, Any]] = []
+    for rl in resolved:
+        if not _claim_returnable_qty(order_id, rl["orig_line"], float(rl["ret_line"].return_qty),
+                                     token=rl["token"], hold_key=held.get("return_id")):
+            for done in taken:
+                _release_returnable_qty(order_id, done["orig_line"], float(done["ret_line"].return_qty),
+                                        token=done["token"])
+            if _hold_taken(order_id, held.get("return_id")):
+                raise HTTPException(status_code=409, detail=_HOLD_LOST)
+            raise HTTPException(status_code=409, detail=(
+                "This piece was just returned by another transaction. Reload the bill and check."))
+        taken.append(rl)
+    # Every error from here until the record's insert gives these back (create_return).
+    held["claimed"] = [(order_id, d["orig_line"], float(d["ret_line"].return_qty), d["token"]) for d in taken]
+    held["store_id"] = store_id
+    # The lines as the record and THE stock step read them: Rs 0, the sale's
+    # identity (_returnable_lines already gave each its bill line and stock product).
+    lines = [rl["ret_line"].model_copy(update={"unit_price": 0.0, "gst_rate": 0.0}) for rl in resolved]
+    customer_id = order.get("customer_id") or order.get("customerId")
+    # From here the press owns its outcome (no give-back): the hold is KEPT with
+    # its Rs 0 facts and its key, so Needs completing can finish it and the
+    # identical re-press is refused there, never recorded twice.
+    if held.get("return_id"):
+        _keep_order_refund_hold(order_id, return_id, fence=True, extra={
+            "lines": [_claimed_line(d) for d in taken],
+            "tenders": None, "note_number": None, "store_id": store_id, "return_type": body.return_type,
+            "net_amount": 0.0, "points_paid_share": 0.0, "gross_refund": 0.0, "restocking_fee": 0.0,
+            "round_off": 0.0, "gst_view": {}, "order_number": order.get("order_number"),
+            "customer_id": customer_id, "goods_only": True,
+            "idempotency_key": idem_key or None, "idempotency_fingerprint": idem_fingerprint,
+            "money_out": True,
+        })
+    held["money_out"] = True
+    doc: Dict[str, Any] = {
+        "return_id": return_id,
+        "order_id": order_id,
+        "order_number": order.get("order_number"),
+        "historical": bool(order.get("historical")),
+        "customer_id": customer_id,
+        "customer_name": order.get("customer_name") or "",
+        "store_id": store_id,
+        "return_type": body.return_type,
+        "goods_only": True,
+        "items": [ln.model_dump() for ln in lines],
+        "replacement_items": [],
+        "returned_value": 0.0,
+        "gross_refund": 0.0,
+        "round_off": 0.0,
+        "restocking_fee": 0.0,
+        "net_refund": 0.0,
+        "points_paid_share": 0.0,
+        "gst_breakup": None,
+        "credit_note_number": None,
+        "refund_amount": 0.0,
+        "refund_method": None,
+        "refund_tenders": None,
+        "collect_method": None,
+        "drawer_auto_netted": False,
+        "credit_amount": 0.0,
+        "collect_amount": None,
+        "settlement": None,
+        "restocked": [],
+        "restock_applied": False,
+        "restock_stock_ids": [],
+        "stock_pending": bool(_stock_lines(lines)),
+        "processing_store_id": current_user.get("active_store_id"),
+        "quarantined_stock_ids": [],
+        "restock_store_id": None,
+        "restock_store_ids": [],
+        "restock_store_redirected_from": None,
+        "restock_store_reason": None,
+        "credit_entry": None,
+        "status": "COMPLETED",
+        # Nothing was refunded, so the bill's points are not reversed (the edit
+        # that took the piece off already re-gated them): never flagged.
+        "loyalty_reversal_failed": False,
+        "reason_summary": _reason_summary(lines),
+        "approval_note": body.approval_note or "",
+        "serial_override_by": serial_override_by,
+        "created_by": current_user.get("user_id"),
+        "created_by_name": current_user.get("full_name", current_user.get("username", "")),
+        "created_at": utc_now_iso(),
+        "idempotency_key": (idem_key or None),
+        "idempotency_fingerprint": idem_fingerprint,
+        "press_token": uuid.uuid4().hex,
+        "audited": False,
+    }
+    billed_and_removed = _with_removed_lines(order)
+    coll = _returns_coll()
+    if coll is not None:
+        await _own_record_or_refuse(coll, doc, held, lines, billed_and_removed, current_user)
+    return await _finish_press(coll, doc, lines, billed_and_removed, current_user)
 
 
 async def _create_return(body: "ReturnCreate", current_user: dict, idempotency_key, held: Dict[str, Any]):
@@ -6175,8 +6339,10 @@ async def _create_return(body: "ReturnCreate", current_user: dict, idempotency_k
                 f"This press already recorded return {_kept.get('return_id')} with different "
                 "items or amounts. Reload the bill before starting a new return."))
         held["unclear"] = True
-        await _own_record_or_refuse(_kept_coll, _kept, held, active_lines, order, current_user)
-        return await _finish_press(_kept_coll, _kept, active_lines, order, current_user)
+        # A goods-only press's piece is on the bill's removed lines (a no-op otherwise).
+        _kept_order = _with_removed_lines(order)
+        await _own_record_or_refuse(_kept_coll, _kept, held, active_lines, _kept_order, current_user)
+        return await _finish_press(_kept_coll, _kept, active_lines, _kept_order, current_user)
 
     # Store credit / refund belongs to the customer on the ORIGINAL bill. A
     # body customer_id used to override it unchecked, so a return could credit
@@ -6236,7 +6402,7 @@ async def _create_return(body: "ReturnCreate", current_user: dict, idempotency_k
     # the quote runs too). Resolution is stashed for the atomic claim that runs
     # only AFTER every 400/422 input check passes (so a validation error never
     # leaves a phantom reservation).
-    resolved_lines = _returnable_lines(active_lines, order, resolved_order_id)
+    resolved_lines = _returnable_lines(active_lines, order, resolved_order_id, with_removed=True)
     # D82: the unique return-slot indexes ARE the guarantee that one returned
     # piece becomes one stock record (D45a) -- for this press as for the Retry
     # stock step. Missing or unreadable: refuse BEFORE anything is written
@@ -6246,16 +6412,31 @@ async def _create_return(body: "ReturnCreate", current_user: dict, idempotency_k
             "Returns are paused: the database check that keeps one returned piece to one stock record "
             "is not installed. Nothing was changed. Tell head office."))
 
+    removed = [rl for rl in resolved_lines if rl["orig_line"].get("removed_from_bill")]
+    if removed and len(removed) != len(resolved_lines):
+        raise HTTPException(
+            status_code=400,
+            detail=("A piece taken off this invoice is returned on its own: nothing is refunded "
+                    "for it, so return the billed items separately. Nothing was recorded."),
+        )
+
     # 0b. SERIAL-MISMATCH HARD-BLOCK (E3 acceptance #8, return half). Runs after
-    #     the quantity guard and BEFORE any money math / atomic claim, so a
-    #     mismatched return rejects with nothing reserved. Permissive: skipped
-    #     when either the scanned or the recorded serial is absent. A consumed
-    #     manager override (E4) lets it proceed; `serial_override_by` is stamped
-    #     on the return doc below.
+    #     the quantity guard and BEFORE any money math / atomic claim -- and
+    #     before EITHER door (billed goods, or goods taken off the bill) moves a
+    #     unit -- so a mismatched return rejects with nothing reserved.
+    #     Permissive: skipped when either the scanned or the recorded serial is
+    #     absent. A consumed manager override (E4) lets it proceed;
+    #     `serial_override_by` is stamped on the return doc. A removed line's
+    #     own unit is found through the bill's removed lines.
     serial_override_by = _guard_return_serial_mismatch(
         resolved_lines, body, resolved_order_id, store_id, current_user,
-        order=order,
+        order=_with_removed_lines(order) if removed else order,
     )
+    if removed:
+        return await _return_removed_goods(
+            body, order, resolved_order_id, store_id, removed, current_user, idem_key, idem_fingerprint,
+            held, serial_override_by=serial_override_by,
+        )
 
     # 1. Money math (pure engine; validates negatives). returned_value is the
     #    GST-INCLUSIVE gross the customer paid: the original order line's
@@ -7084,7 +7265,8 @@ async def _finish_press(coll, doc: Dict[str, Any], active_lines: List[ReturnLine
     # customer -> skip (walk-ins never earn loyalty).
     loyalty_reversal_failed = False
     points_waived = False  # D28: an admin closed this bill's points; none go back
-    if customer_id and customer_id != "walk-in" and not str(customer_id).startswith("walkin-"):
+    if (customer_id and customer_id != "walk-in" and not str(customer_id).startswith("walkin-")
+            and not doc.get("goods_only")):  # nothing refunded: the edit already re-gated its points
         try:
             from .loyalty import reverse_for_return as _reverse_loyalty
 
@@ -7277,6 +7459,8 @@ def _press_answer(rec: Dict[str, Any], *, points_waived: bool, stock_note: Optio
         "CREDIT_NOTE": f"Store credit of Rs {pays} issued{fee_note}{points_note}",
         "EXCHANGE": "Exchange recorded",
     }.get(rec.get("return_type"), "Return recorded")
+    if rec.get("goods_only"):
+        message = "Goods back. Nothing refunded: this piece was already taken off the invoice"
     if stock_note:
         message += ". " + stock_note
 
@@ -7316,6 +7500,7 @@ def _press_answer(rec: Dict[str, Any], *, points_waived: bool, stock_note: Optio
         # the counter". The persisted doc and the retry response both carry it.
         "restock_store_reason": rec.get("restock_store_reason"),
         "stock_note": stock_note or "",
+        "goods_only": bool(rec.get("goods_only")),
         "message": message,
     }
 
@@ -7643,8 +7828,9 @@ async def complete_return_record(
     if existing is not None:
         existing = dict(existing)
         existing.pop("_id", None)
+        released = None
         if existing.get("status") == "NOTHING_PAID":
-            _nothing_paid_steps(return_id, line, existing, current_user)
+            released = _nothing_paid_steps(return_id, line, existing, current_user)
         if (existing.get("recovered") and float(existing.get("owed_amount") or 0) > 0
                 and not existing.get("owed_paid_at")):
             # A lost answer may have left OWED without its task: deduped.
@@ -7657,7 +7843,9 @@ async def complete_return_record(
             _audit_complete_or_503(existing)
         # D95(4): the counter's own record (or an earlier answer here) owns
         # the return: nothing is written, nothing is asked again.
-        return _replayed(existing)
+        if released is False:
+            return {**_replayed(existing), "hold_released": False, "message": NOTHING_PAID_PENDING}
+        return {**_replayed(existing), **({"hold_released": True} if released else {})}
     if line is not None and line.get("type") == "ISSUING":
         raise HTTPException(status_code=409, detail=(
             "This return's store credit is still being confirmed - it settles by itself within 10 "
@@ -7769,13 +7957,16 @@ async def complete_return_record(
             "restock_applied": False,
             "restock_stock_ids": [],
             "created_by": current_user.get("user_id"),
+            # A goods-only press (a piece already taken off the invoice) stays
+            # one: Rs 0, never read as a refund, no points to reverse.
+            **({"goods_only": True} if facts.get("goods_only") else {}),
             "idempotency_key": facts.get("idempotency_key"),
             "idempotency_fingerprint": facts.get("idempotency_fingerprint"),
             # Nothing kept says whether the press reached its loyalty reversal,
             # so the sweep (reconcile_loyalty_reversals) settles it: the engine
             # is idempotent on the return, and a reversal already made moves
             # nothing and clears this. A kept doc already holds the press's answer.
-            "loyalty_reversal_failed": True,
+            "loyalty_reversal_failed": not facts.get("goods_only"),
         }
         source = "credit line" if credit_landed else "held refund"
     if owed:
@@ -7993,7 +8184,8 @@ def settle_owed_for_task(return_id: str, current_user: dict) -> None:
         settle_owed_paid(coll, doc, actor=current_user)
 
 
-def _close_task(dedupe_ref: str, current_user: dict, note: str) -> None:
+def _close_task(dedupe_ref: str, current_user: dict, note: str, match: Optional[dict] = None) -> None:
+    """Close the active tasks on `dedupe_ref` (only those also matching `match`). Never raises."""
     try:
         from ..dependencies import get_task_repository
         from ..services.task_triggers import _ACTIVE
@@ -8001,7 +8193,7 @@ def _close_task(dedupe_ref: str, current_user: dict, note: str) -> None:
         repo = get_task_repository()
         tasks = getattr(repo, "collection", None)
         if tasks is not None:
-            tasks.update_many({"source_ref": dedupe_ref, "status": {"$in": sorted(_ACTIVE)}},
+            tasks.update_many({**(match or {}), "source_ref": dedupe_ref, "status": {"$in": sorted(_ACTIVE)}},
                               {"$set": {"status": "COMPLETED", "completed_at": utc_now_iso(),
                                         "completed_by": current_user.get("user_id"), "completion_notes": note}})
     except Exception as exc:  # noqa: BLE001
@@ -8176,19 +8368,32 @@ def _complete_nothing_paid(return_id, line, order, hold, store_id, recovered, cu
         raise HTTPException(status_code=503, detail="The record could not be saved - nothing changed. Try again.") from exc
     if stored is not None and not _own_recovered(stored, recovered):
         return _replayed(stored)
-    _nothing_paid_steps(return_id, line, tomb, current_user)
+    released = _nothing_paid_steps(return_id, line, tomb, current_user)
     _audit_complete_or_503(tomb)
-    return {**tomb, "message": "Nothing was paid on this return: its units and the bill were released, "
-                               "and its credit-note number was written off."}
+    if not released:
+        return {**tomb, "hold_released": False, "message": NOTHING_PAID_PENDING}
+    return {**tomb, "hold_released": True,
+            "message": "Nothing was paid on this return: its units and the bill were released, "
+                       "and its credit-note number was written off."}
+
+
+# D59: said only while the hold is still kept (a step another pass claimed is
+# younger than the reconciler's timeout, or a step did not finish): never
+# "released" before it is.
+NOTHING_PAID_PENDING = (
+    "Nothing was paid on this return, and that is recorded. Its release is PENDING: a step is still "
+    "being finished, so its units and the bill stay held for now. IMS finishes it by itself; press "
+    "Complete record again later to check.")
 
 
 def _nothing_paid_steps(return_id: str, line: Optional[Dict[str, Any]], tomb: Dict[str, Any],
-                        current_user) -> None:
+                        current_user) -> bool:
     """The give-backs of a nothing-paid return on THE one set of marks
     (_give_back): a step the counter or the reconciler already did is not done
     again; one they claimed but lost is finished here, once. The hold is
     released only when every step is done (the release is idempotent, so a
-    replay finishes a lost one); then the VOID line settles."""
+    replay finishes a lost one); then the VOID line settles. True only when
+    the hold is released (or there was no bill to hold)."""
     order_id, store_id = tomb.get("order_id"), tomb.get("store_id")
     acts: Dict[str, Any] = {"claims_released": lambda: _release_lines(order_id, tomb.get("items") or [])}
     number = tomb.get("credit_note_number")
@@ -8197,7 +8402,7 @@ def _nothing_paid_steps(return_id: str, line: Optional[Dict[str, Any]], tomb: Di
             number, {"order_id": order_id, "store_id": store_id}, return_id, current_user,
             "return finished with nothing paid")
     if not _give_back(order_id, return_id, store_id, acts, finisher=True, sole_owner=False):
-        return  # the hold stays: the return stays in Needs completing
+        return False  # the hold stays: the return stays in Needs completing
     store = _step_store(order_id, return_id)
     if order_id:
         if _release_order_refund(order_id, return_id):
@@ -8206,7 +8411,7 @@ def _nothing_paid_steps(return_id: str, line: Optional[Dict[str, Any]], tomb: Di
                 _step_done(store, "hold_released")
         else:
             _step_lost(store, return_id, "hold_released", {"order_id": order_id}, store_id)
-            return
+            return False
     if line is not None:
         try:
             # Settled only while no step is claimed-but-unstamped (the same
@@ -8216,6 +8421,7 @@ def _nothing_paid_steps(return_id: str, line: Optional[Dict[str, Any]], tomb: Di
                 {"$set": {"void_settled": True}})
         except Exception as exc:  # noqa: BLE001
             logger.error("[RETURNS] void %s not marked settled: %s", line.get("entry_id"), exc)
+    return True
 
 
 GIVE_BACK_STEPS = ("claims_released", "hold_released", "number_written_off")

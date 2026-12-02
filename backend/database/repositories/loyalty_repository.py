@@ -131,6 +131,7 @@ class LoyaltyAccountRepository(BaseRepository):
         keep_points: int = 0,
         actor: Optional[str] = None,
         seen: Optional[Dict[str, Any]] = None,
+        ceiling_points: Optional[int] = None,
     ) -> int:
         """Take an expired lot's unspent points off the balance, once per lot,
         and return how many points this call ASKED to take (all of ``points``).
@@ -151,6 +152,12 @@ class LoyaltyAccountRepository(BaseRepository):
         stale, and the debit would take the fresh lot's points. On success it
         is moved to the value this debit wrote, so the customer's next due lot
         in the same sweep is not refused by the sweep's own write.
+
+        ``ceiling_points`` (what the ledger says the balance holds: the valid
+        share plus the due lots not debited yet) is a ceiling IN the same
+        guarded write: a balance ABOVE it (a credit whose ledger row never
+        landed) RAISES too, so the lot waits instead of being priced from a
+        ledger that does not explain the balance (F-1438-B).
         """
         # ponytail: one small marker per expired lot stays on the account
         # document (money_ledger); archive old markers if a customer ever
@@ -172,9 +179,15 @@ class LoyaltyAccountRepository(BaseRepository):
             raise RuntimeError(
                 f"balance does not cover lot {lot_id} above the valid lots' share"
             )
+        if ceiling_points is not None and int(doc.get("balance_points") or 0) > int(ceiling_points):
+            raise RuntimeError(
+                f"balance is above what the ledger explains; lot {lot_id} waits"
+            )
         now = utc_now_naive()
         now = now.replace(microsecond=now.microsecond // 1000 * 1000)  # BSON keeps ms
         guard: Dict[str, Any] = {"balance_points": {"$gte": take + keep}}
+        if ceiling_points is not None:
+            guard["balance_points"]["$lte"] = int(ceiling_points)
         if seen is not None:
             guard["updated_at"] = seen.get("updated_at")
         res = money_guard.debit(
@@ -192,11 +205,13 @@ class LoyaltyAccountRepository(BaseRepository):
         """The account's last-write stamp, read BEFORE the expiry sweep reads
         the ledger (every balance writer sets updated_at). RAISES on a read
         failure. Also returns applied_reversals (the reversals whose balance
-        move has landed), read in the same document."""
+        move has landed) and the money_ledger markers (bill-redeem debits,
+        expiry debits), read in the same document."""
         doc = self.collection.find_one({"customer_id": customer_id}) or {}
         return {
             "updated_at": doc.get("updated_at"),
             "applied_reversals": list(doc.get("applied_reversals") or []),
+            "money_ledger": list(doc.get("money_ledger") or []),
         }
 
     def try_debit(

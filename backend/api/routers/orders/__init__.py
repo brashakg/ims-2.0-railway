@@ -25,6 +25,7 @@ from . import numbering
 from . import stock
 from . import workshop
 from . import release
+from . import edit_ops
 
 # ROUTE REGISTRATION ORDER == the original file's order. DO NOT REORDER.
 from . import lists
@@ -135,7 +136,8 @@ from .lists import (  # noqa: F401
     get_pending_deliveries,
     get_unpaid_orders,
     get_overdue_orders,
-    _query_names_one_customer,
+    _named_customer_id,
+    _search_orders_in_horizon,
     search_orders,
     get_sales_summary,
     get_status_counts,
@@ -246,6 +248,7 @@ _SUBMODULES = (
     payments,
     delivery,
     release,
+    edit_ops,
     cancel,
     invoices,
     bopis,

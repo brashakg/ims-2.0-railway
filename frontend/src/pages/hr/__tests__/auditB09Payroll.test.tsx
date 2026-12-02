@@ -148,7 +148,7 @@ describe('Payroll Run: a list that could not be loaded says so', () => {
   it('the salary setups read failed: no "No salary configs in scope"', async () => {
     payrollApi.listConfigs.mockRejectedValue(new Error('Payroll operation failed. Please try again.'));
     render(<PayrollRunPage />);
-    expect(await screen.findByText(/The salary setups could not be loaded/)).toBeInTheDocument();
+    expect(await screen.findByText(/Salary setup could not be loaded/)).toBeInTheDocument();
     expect(screen.queryByText(/No salary configs in scope/)).not.toBeInTheDocument();
   });
 

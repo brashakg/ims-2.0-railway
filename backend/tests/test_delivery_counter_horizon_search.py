@@ -162,7 +162,7 @@ def test_a_store_manager_is_still_clamped(client, counter):
 
 
 def test_naming_the_customer_lifts_the_window(client, counter):
-    """The named-lookup exemption, decided by the SAME _query_names_one_customer
+    """The named-lookup exemption, decided by the SAME _named_customer_id
     GET /orders/search uses. The 40-day pair is exactly the one the customer
     standing at the counter has come for."""
     _seed_customer(counter["customers"])

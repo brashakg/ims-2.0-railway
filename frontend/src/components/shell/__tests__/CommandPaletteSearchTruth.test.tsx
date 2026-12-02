@@ -17,7 +17,7 @@ let roles: string[] = ['STORE_MANAGER'];
 const api = vi.hoisted(() => ({
   searchByPhone: vi.fn(),
   getCustomers: vi.fn(),
-  getOrders: vi.fn(),
+  searchOrders: vi.fn(),
   searchProducts: vi.fn(),
 }));
 
@@ -30,7 +30,8 @@ vi.mock('../../../context/AuthContext', () => ({
 vi.mock('../../../services/api/customers', () => ({
   customerApi: { searchByPhone: api.searchByPhone, getCustomers: api.getCustomers },
 }));
-vi.mock('../../../services/api/sales', () => ({ orderApi: { getOrders: api.getOrders } }));
+// Orders search through GET /orders/search (PR #1448).
+vi.mock('../../../services/api/sales', () => ({ orderApi: { searchOrders: api.searchOrders } }));
 vi.mock('../../../services/api/products', () => ({
   productApi: { getProducts: vi.fn().mockResolvedValue([]), searchProducts: api.searchProducts },
 }));
@@ -53,7 +54,7 @@ beforeEach(() => {
   for (const fn of Object.values(api)) fn.mockReset();
   api.searchByPhone.mockResolvedValue([]);
   api.getCustomers.mockResolvedValue({ customers: [] });
-  api.getOrders.mockResolvedValue({ orders: [] });
+  api.searchOrders.mockResolvedValue({ orders: [] });
   api.searchProducts.mockResolvedValue({ products: [] });
 });
 
@@ -72,7 +73,7 @@ async function search(query: string, role = 'STORE_MANAGER') {
 describe('a failed search is never shown as "no match" (R16)', () => {
   it('all three searches down: each says it could not search, no "No results"', async () => {
     api.getCustomers.mockImplementation(outage);
-    api.getOrders.mockImplementation(outage);
+    api.searchOrders.mockImplementation(outage);
     api.searchProducts.mockImplementation(outage);
     await search('ramesh');
     const alerts = await screen.findAllByRole('alert');

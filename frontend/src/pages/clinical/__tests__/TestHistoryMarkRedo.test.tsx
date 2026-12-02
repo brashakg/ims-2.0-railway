@@ -76,6 +76,7 @@ beforeEach(() => {
   H.recordRedo.mockReset();
   H.recordRedo.mockResolvedValue({ message: 'Redo recorded' });
   vi.restoreAllMocks();
+  sessionStorage.clear();
 });
 
 describe('Mark redo on the Test History detail modal', () => {
@@ -87,7 +88,7 @@ describe('Mark redo on the Test History detail modal', () => {
 
     await waitFor(() => expect(H.recordRedo).toHaveBeenCalledTimes(1), { timeout: SLOW });
     // The Rx id, NOT the eye-test id — a redo against TEST-77 would 404.
-    expect(H.recordRedo).toHaveBeenCalledWith('RX-9', 'wrong axis');
+    expect(H.recordRedo).toHaveBeenCalledWith('RX-9', 'wrong axis', expect.any(String));
     expect(promptSpy).toHaveBeenCalled();
   }, SLOW);
 
@@ -121,5 +122,49 @@ describe('Mark redo on the Test History detail modal', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(promptSpy).not.toHaveBeenCalled();
     expect(H.recordRedo).not.toHaveBeenCalled();
+  }, SLOW);
+
+  // F-1430-R (D147): a press whose reply was lost is resent with the SAME
+  // Idempotency-Key and reason, so the server stores one redo.
+  it('resends an unconfirmed press with the same key and reason, then a new press gets a new key', async () => {
+    const promptSpy = vi.spyOn(window, 'prompt').mockReturnValue('wrong axis');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    H.recordRedo
+      .mockRejectedValueOnce(Object.assign(new Error('Redo could not be confirmed'), { status: 503 }))
+      .mockResolvedValueOnce({ message: 'Redo already recorded', replayed: true })
+      .mockResolvedValueOnce({ message: 'Redo recorded' });
+    const redoBtn = await openDetailAndFindRedo(testRow());
+
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(H.recordRedo).toHaveBeenCalledTimes(1), { timeout: SLOW });
+    const firstKey = H.recordRedo.mock.calls[0][2];
+    expect(firstKey).toBeTruthy();
+
+    promptSpy.mockReturnValue('something else');
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(H.recordRedo).toHaveBeenCalledTimes(2), { timeout: SLOW });
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(H.recordRedo.mock.calls[1]).toEqual(['RX-9', 'wrong axis', firstKey]);
+
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(H.recordRedo).toHaveBeenCalledTimes(3), { timeout: SLOW });
+    expect(H.recordRedo.mock.calls[2][1]).toBe('something else');
+    expect(H.recordRedo.mock.calls[2][2]).not.toBe(firstKey);
+  }, SLOW);
+
+  it('a definite refusal drops the kept press', async () => {
+    vi.spyOn(window, 'prompt').mockReturnValue('wrong axis');
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    H.recordRedo
+      .mockRejectedValueOnce(Object.assign(new Error('Prescription not found'), { status: 404 }))
+      .mockResolvedValueOnce({ message: 'Redo recorded' });
+    const redoBtn = await openDetailAndFindRedo(testRow());
+
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(H.recordRedo).toHaveBeenCalledTimes(1), { timeout: SLOW });
+    fireEvent.click(redoBtn);
+    await waitFor(() => expect(H.recordRedo).toHaveBeenCalledTimes(2), { timeout: SLOW });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(H.recordRedo.mock.calls[1][2]).not.toBe(H.recordRedo.mock.calls[0][2]);
   }, SLOW);
 });

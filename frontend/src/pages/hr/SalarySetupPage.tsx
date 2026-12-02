@@ -33,6 +33,7 @@ const EMPTY_FORM: SalaryConfig = {
   pf_wage_ceiling_cap: true,
   esi_applicable: null,
   pt_applicable: true,
+  gender: '',
   tds_monthly: 0,
   uan: '',
   esi_ip_number: '',
@@ -41,6 +42,14 @@ const EMPTY_FORM: SalaryConfig = {
   bank_ifsc: '',
   bank_name: '',
 };
+
+// Owner ruling 2026-11-11 (audit L3-17): the admin fills the employee's gender
+// here and Payroll Run uses it for the Professional Tax slab. Leaving it
+// unset keeps what Payroll Run did before the field existed, and the screen
+// says so in these words wherever the field or the slabs are shown.
+const GENDER_LABEL: Record<string, string> = { MALE: 'Male', FEMALE: 'Female', '': 'Not set' };
+const GENDER_NOT_SET_NOTE =
+  'While gender is not set, Payroll Run charges Professional Tax on the general (male) slab, as before.';
 
 // esi_applicable is tri-state: null = auto (by gross), true = yes, false = no
 function esiToSelect(v: boolean | null | undefined): string {
@@ -65,6 +74,9 @@ export function SalarySetupPage() {
   const [entities, setEntities] = useState<Entity[]>([]);
   const [stores, setStores] = useState<StoreOption[]>([]);
   const [ptSlabs, setPtSlabs] = useState<PtSlab[]>([]);
+  // A read that failed is never shown as "none configured" (b27 hunt).
+  const [configsFailed, setConfigsFailed] = useState(false);
+  const [ptSlabsFailed, setPtSlabsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -83,16 +95,19 @@ export function SalarySetupPage() {
       const [cfg, ents, pt, st] = await Promise.all([
         payrollApi.listConfigs(),
         entitiesApi.list().catch(() => ({ entities: [] as Entity[], total: 0 })),
-        payrollApi.listPtSlabs().catch(() => ({ pt_slabs: [] as PtSlab[], total: 0, source: '' })),
+        payrollApi.listPtSlabs().catch(() => null),
         storeApi.getStores().catch(() => ({ stores: [] as StoreOption[] })),
       ]);
       setConfigs(cfg.configs || []);
       setEntities(ents.entities || []);
-      setPtSlabs(pt.pt_slabs || []);
+      setPtSlabsFailed(pt === null);
+      setPtSlabs(pt?.pt_slabs || []);
       setStores((st?.stores || st || []) as StoreOption[]);
       setNoAccess(null);
+      setConfigsFailed(false);
     } catch (e) {
       setConfigs([]);
+      setConfigsFailed(!isForbiddenError(e));
       // Owner ruling 2026-08-09: the salary-config list is ADMIN-only. Without
       // this branch the page shows "No salary configs yet", which reads as
       // "payroll was never set up" -- a lie for a manager who simply cannot see it.
@@ -222,7 +237,11 @@ export function SalarySetupPage() {
       {/* PT slabs strip */}
       <div className="card p-4">
         <div className="text-sm font-medium text-gray-700 mb-2">Professional Tax slabs</div>
-        {ptSlabs.length === 0 ? (
+        {ptSlabsFailed ? (
+          <p role="alert" className="text-sm text-red-700">
+            Professional Tax slabs could not be loaded. Reload the page to try again.
+          </p>
+        ) : ptSlabs.length === 0 ? (
           <p className="text-sm text-gray-500">
             No PT slabs configured. {canEdit && 'Click "Seed PT slabs" to load Jharkhand + Maharashtra defaults.'}
           </p>
@@ -235,6 +254,12 @@ export function SalarySetupPage() {
             ))}
           </div>
         )}
+        {ptSlabs.some((s) => s.gender_aware) && (
+          <p className="text-xs text-gray-500 mt-2">
+            {ptSlabs.filter((s) => s.gender_aware).map((s) => s.state_name || s.state_code).join(', ')}
+            {' '}has a separate slab for women. {GENDER_NOT_SET_NOTE}
+          </p>
+        )}
       </div>
 
       {/* Configs table */}
@@ -243,6 +268,11 @@ export function SalarySetupPage() {
           <div className="p-6 text-center text-gray-500">Loading…</div>
         ) : noAccess ? (
           <PayrollAccessNotice message={noAccess} what="salary setup" />
+        ) : configsFailed ? (
+          <div role="alert" className="p-6 text-center text-red-700">
+            Salary setups could not be loaded.{' '}
+            <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          </div>
         ) : configs.length === 0 ? (
           <div className="p-6 text-center text-gray-500">
             No salary configs yet. {canEdit && 'Add one or bulk-import via CSV.'}
@@ -257,6 +287,7 @@ export function SalarySetupPage() {
                 <th className="px-3 py-2 text-right">Basic</th>
                 <th className="px-3 py-2 text-right">Gross</th>
                 <th className="px-3 py-2 text-center">PF/ESI/PT</th>
+                <th className="px-3 py-2 text-left">Gender</th>
                 {canEdit && <th className="px-3 py-2"></th>}
               </tr>
             </thead>
@@ -276,6 +307,7 @@ export function SalarySetupPage() {
                   <td className="px-3 py-2 text-center text-xs text-gray-500">
                     {c.pf_applicable ? 'PF' : '—'} / {c.esi_applicable === false ? '—' : 'ESI'} / {c.pt_applicable ? 'PT' : '—'}
                   </td>
+                  <td className="px-3 py-2 text-xs text-gray-500">{GENDER_LABEL[c.gender || '']}</td>
                   {canEdit && (
                     <td className="px-3 py-2 text-right">
                       <button className="text-bv-red-600 hover:underline" onClick={() => openEdit(c)}>Edit</button>
@@ -379,6 +411,15 @@ export function SalarySetupPage() {
                   <option value="no">No</option>
                 </select>
               </Field>
+              <Field label="Gender (for Professional Tax)">
+                <select className="input-field" value={form.gender || ''}
+                  onChange={(e) => setField('gender', e.target.value)}>
+                  <option value="">Not set</option>
+                  <option value="MALE">Male</option>
+                  <option value="FEMALE">Female</option>
+                </select>
+                <span className="block text-xs text-gray-500 mt-1">{GENDER_NOT_SET_NOTE}</span>
+              </Field>
               <Field label="TDS / month (manual)">
                 <input type="number" className="input-field" value={form.tds_monthly || 0}
                   onChange={(e) => setField('tds_monthly', num(e.target.value))} />
@@ -421,8 +462,9 @@ export function SalarySetupPage() {
             <h2 className="text-lg font-semibold mb-2">Bulk import (CSV)</h2>
             <p className="text-sm text-gray-500 mb-3">
               First line is the header. Supported columns: <code>employee_id, basic, hra, conveyance,
-              medical, special_allowance, designation, entity_id, store_id, pan, uan, tds_monthly</code>.
-              <code>employee_id</code> and <code>basic</code> are required.
+              medical, special_allowance, designation, entity_id, store_id, pan, uan, tds_monthly, gender</code>.
+              <code>employee_id</code> and <code>basic</code> are required. <code>gender</code> is MALE or FEMALE;
+              leave the column out to keep what is already saved.
             </p>
             <textarea
               className="input-field h-48 font-mono text-xs"
@@ -509,6 +551,11 @@ export function parseSalaryCsv(text: string): { rows: SalaryConfig[]; skipped: S
       if (!Number.isFinite(n)) reason = `${h} "${raw}" is not a number`;
       else if (n < 0) reason = `${h} cannot be negative`;
     });
+    if ('gender' in row) {
+      // The server knows MALE, FEMALE or empty (not set), nothing else.
+      row.gender = String(row.gender).toUpperCase();
+      if (!reason && !(row.gender in GENDER_LABEL)) reason = 'gender must be MALE or FEMALE (or empty)';
+    }
     if (!row.employee_id) reason = 'employee_id is missing';
     else if (!reason && !(Number(row.basic) > 0)) reason = 'basic must be greater than 0';
     if (reason) {

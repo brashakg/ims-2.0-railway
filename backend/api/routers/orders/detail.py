@@ -22,7 +22,11 @@ async def get_order(order_id: str, current_user: dict = Depends(get_current_user
     repo = get_order_repository()
 
     if repo is not None:
-        order = repo.find_by_id(order_id)
+        try:
+            # read_or_raise: a failed read is 503, never a false "Order not found".
+            order = repo.read_or_raise(order_id)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail="Could not load this order - try again.") from exc
         if order is not None:
             # Store-scope: only view an order in a store the user can access
             # (raises 403 otherwise; SUPERADMIN/ADMIN pass through).

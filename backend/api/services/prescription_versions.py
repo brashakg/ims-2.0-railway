@@ -20,7 +20,10 @@ Pure functions live here; the router (`prescriptions.py`) handles I/O.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+
+from ..utils.event_time import parse_event_utc
 
 # Allowed version slot names (must match the doc shape)
 VALID_VERSION_NAMES = ("before_testing", "after_testing", "manual", "final")
@@ -213,10 +216,16 @@ def progression_diffs(rx_history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     if not rx_history or len(rx_history) < 2:
         return []
-    # Ensure chronological order — caller may pass desc; we sort asc
+    # Ensure chronological order — caller may pass desc; we sort asc.
+    # F-1430-T: one customer's rows can mix a BSON datetime, an ISO string and
+    # an offset-aware value; comparing them raw raised TypeError (a 500).
+    # Normalise at read through the shared event-instant reader (stored
+    # history is never rewritten); an undated row sorts first.
+    _undated = datetime.min.replace(tzinfo=timezone.utc)
     sorted_rx = sorted(
         rx_history,
-        key=lambda d: d.get("visit_at") or d.get("created_at") or "",
+        key=lambda d: parse_event_utc(d.get("visit_at") or d.get("created_at"))
+        or _undated,
     )
     out: List[Dict[str, Any]] = []
     for prev, curr in zip(sorted_rx[:-1], sorted_rx[1:]):

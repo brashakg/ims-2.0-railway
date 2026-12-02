@@ -2090,6 +2090,7 @@ def test_the_cancel_never_names_a_receipt_by_its_placeholder(monkeypatch):
     number. The cancel waits for both, numbers the stranded one first (as the
     receipts list does) and names it by that number; the fresh one is 'a
     delivery logged just now'. No placeholder is ever handed out."""
+    from api.utils.event_time import utc_now_naive
     from datetime import timedelta
 
     import mongomock
@@ -2100,7 +2101,7 @@ def test_the_cancel_never_names_a_receipt_by_its_placeholder(monkeypatch):
         db.grns.insert_one({
             "grn_id": gid, "grn_number": f"PENDING/{gid}", "po_id": "PO1",
             "store_id": "S1", "status": "PENDING", "grn_subtype": "STANDARD",
-            "created_at": datetime.now() - timedelta(minutes=minutes),
+            "created_at": utc_now_naive() - timedelta(minutes=minutes),
         })
     repo, audit = _wire(monkeypatch, _po(status="SENT"))
     monkeypatch.setattr(v, "get_grn_repository", lambda: GRNRepository(db.grns))

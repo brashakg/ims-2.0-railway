@@ -1,8 +1,9 @@
 """A08 physical rejection custody and nonfinancial draft handoff, no live DB."""
-from datetime import datetime, timedelta
+from datetime import timedelta
 import pytest
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
+from api.utils.event_time import utc_now_naive
 
 from tests.test_receipt_without_po import (
     world, MANAGER, ACCOUNTANT, ADMIN, STORE, FRAME, DEALER, _seed_receipt, _walk_in_body,
@@ -250,7 +251,7 @@ def test_stolen_claim_stops_rejected_handoff_then_stale_takeover_repairs_it(app_
         ticks.append(token)
         if len(ticks) == 2:
             db.grns.update_one({"grn_id": gid}, {"$set": {"accept_lock_token": "new-holder"}})
-            state["at"] = datetime.now() - timedelta(minutes=1)
+            state["at"] = utc_now_naive() - timedelta(minutes=1)
         return real(repo, gid, token, state)
 
     monkeypatch.setattr(rejects, "_grn_accept_heartbeat_tick", steal_on_second_tick)
@@ -259,7 +260,7 @@ def test_stolen_claim_stops_rejected_handoff_then_stale_takeover_repairs_it(app_
     assert db.stock_units.count_documents({}) == 1 and db.vendor_returns.count_documents({}) == 0
     assert db.grns.find_one({"grn_id": "GRN-A08"})["accept_lock_token"] == "new-holder"
     db.grns.update_one({"grn_id": "GRN-A08"}, {"$set": {
-        "accept_lock_at": (datetime.now() - timedelta(days=1)).isoformat()}})
+        "accept_lock_at": (utc_now_naive() - timedelta(days=1)).isoformat()}})
     repaired = post(app_world)
     assert repaired.status_code == 200, repaired.text
     assert db.stock_units.count_documents({}) == 3 and db.vendor_returns.count_documents({}) == 1

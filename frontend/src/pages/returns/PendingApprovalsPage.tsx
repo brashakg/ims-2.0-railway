@@ -96,7 +96,9 @@ export function PendingApprovalsPage() {
         <TabButton
           active={tab === 'pending'}
           onClick={() => setTab('pending')}
-          label={`Pending${pending.length ? ` (${pending.length})` : ''}`}
+          // F-1411-D: a count that could not be read shows no number, never
+          // the last one (or 0): the list behind it is unknown.
+          label={`Pending${!loadFailed && pending.length ? ` (${pending.length})` : ''}`}
         />
         <TabButton
           active={tab === 'history'}
@@ -113,6 +115,11 @@ export function PendingApprovalsPage() {
       ) : loadFailed ? (
         <div role="alert" className="py-16 text-center text-sm text-red-700">
           The refund approvals could not be read just now. Please try again.
+          <div className="mt-3">
+            <button type="button" onClick={load} className="btn-secondary text-sm">
+              Try again
+            </button>
+          </div>
         </div>
       ) : rows.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-gray-400">

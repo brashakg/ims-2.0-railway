@@ -94,23 +94,44 @@ def read_by_id_strict(repo, doc_id: str, detail: Optional[str] = None) -> Option
         raise err from exc
 
 
-def read_rx_for_customer_strict(repo, customer_id: str, detail: Optional[str] = None) -> List[Dict[str, Any]]:
-    """PrescriptionRepository.find_by_customer that RAISES 503 on a read error.
+def read_rx_list_strict(repo, flt: Dict[str, Any], fallback, limit: int = 100, detail: Optional[str] = None) -> List[Dict[str, Any]]:
+    """A prescription list read (newest prescription_date first) that RAISES
+    503 on a read error.
 
     The repository's own find_many returns [] on any exception -- a false
-    "this family has no prescriptions". Same filter, order and cap."""
+    "no prescriptions on file" (PR-1430 r2, F-1430-E). ``fallback`` is the
+    repository helper with the same filter, used when the repository has no
+    raw collection (test doubles); a raise there is a 503 too."""
     err = _unavailable(detail) if detail else _unavailable()
     if repo is None:
         raise err
     try:
         coll = getattr(repo, "collection", None)
         if coll is not None and callable(getattr(coll, "find", None)):
-            cur = coll.find({"customer_id": customer_id}).sort([("prescription_date", -1)]).limit(100)
+            cur = coll.find(flt).sort([("prescription_date", -1)]).limit(limit)
             clean = getattr(repo, "_clean_id", None)
             return [clean(d) if callable(clean) else d for d in cur]
-        return list(repo.find_by_customer(customer_id) or [])
+        return list(fallback() or [])
     except Exception as exc:  # noqa: BLE001 - any read failure = try again
         raise err from exc
+
+
+def read_rx_for_customer_strict(repo, customer_id: str, detail: Optional[str] = None) -> List[Dict[str, Any]]:
+    """PrescriptionRepository.find_by_customer that RAISES 503 on a read error
+    (same filter, order and cap)."""
+    return read_rx_list_strict(
+        repo, {"customer_id": customer_id},
+        lambda: repo.find_by_customer(customer_id), detail=detail,
+    )
+
+
+def read_rx_for_patient_strict(repo, patient_id: str, detail: Optional[str] = None) -> List[Dict[str, Any]]:
+    """PrescriptionRepository.find_by_patient that RAISES 503 on a read error
+    (same filter, order and its cap of 10)."""
+    return read_rx_list_strict(
+        repo, {"patient_id": patient_id},
+        lambda: repo.find_by_patient(patient_id), limit=10, detail=detail,
+    )
 
 
 def load_rx_patient(rx: Dict[str, Any]) -> Dict[str, Any]:

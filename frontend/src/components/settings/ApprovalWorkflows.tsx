@@ -12,7 +12,6 @@ import {
   ChevronDown,
   ChevronUp,
   Check,
-  X,
   Clock,
   Bell,
   BellOff,
@@ -29,6 +28,7 @@ import {
   ToggleRight,
   Info,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { useToast } from '../../context/ToastContext';
 import { settingsApi } from '../../services/api/settings';
 import { useAuth } from '../../context/AuthContext';
@@ -57,16 +57,6 @@ interface ApprovalWorkflow {
   notifyOnApproval: boolean;
 }
 
-interface PendingApproval {
-  id: string;
-  workflowType: string;
-  description: string;
-  requestedBy: string;
-  requestedAt: string;
-  details: string;
-  urgency: 'LOW' | 'MEDIUM' | 'HIGH';
-}
-
 // ============================================================================
 // Constants
 // ============================================================================
@@ -84,12 +74,6 @@ const WORKFLOW_ICONS: Record<string, typeof Shield> = {
   REFUND_APPROVAL: RotateCcw,
   STOCK_ADJUSTMENT: PackageMinus,
   CREDIT_SALE: CreditCard,
-};
-
-const URGENCY_STYLES: Record<string, string> = {
-  LOW: 'bg-blue-50 text-blue-700 border-blue-200',
-  MEDIUM: 'bg-yellow-50 text-yellow-700 border-yellow-200',
-  HIGH: 'bg-red-50 text-red-700 border-red-200',
 };
 
 // ============================================================================
@@ -113,100 +97,9 @@ function formatRoles(roles: string[]): string {
     .join(', ');
 }
 
-function formatTimeAgo(isoString: string): string {
-  const now = new Date();
-  const then = new Date(isoString);
-  const diffMs = now.getTime() - then.getTime();
-  const diffMins = Math.floor(diffMs / 60000);
-  if (diffMins < 60) return `${diffMins}m ago`;
-  const diffHours = Math.floor(diffMins / 60);
-  if (diffHours < 24) return `${diffHours}h ago`;
-  const diffDays = Math.floor(diffHours / 24);
-  return `${diffDays}d ago`;
-}
-
 // ============================================================================
 // Sub-Components
 // ============================================================================
-
-function PendingApprovalCard({
-  item,
-  onApprove,
-  onReject,
-}: {
-  item: PendingApproval;
-  onApprove: (id: string) => void;
-  onReject: (id: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const Icon = WORKFLOW_ICONS[item.workflowType] ?? Shield;
-
-  return (
-    <div className="border border-gray-200 rounded-lg bg-white shadow-sm">
-      <div className="p-4">
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 p-2 rounded-lg bg-orange-50 text-orange-600 shrink-0">
-            <Icon className="w-4 h-4" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h4 className="text-sm font-semibold text-gray-900 truncate">
-                {item.description}
-              </h4>
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border ${URGENCY_STYLES[item.urgency]}`}
-              >
-                {item.urgency}
-              </span>
-            </div>
-            <div className="mt-1 flex items-center gap-3 text-xs text-gray-500">
-              <span className="inline-flex items-center gap-1">
-                <User className="w-3 h-3" />
-                {item.requestedBy}
-              </span>
-              <span className="inline-flex items-center gap-1">
-                <Clock className="w-3 h-3" />
-                {formatTimeAgo(item.requestedAt)}
-              </span>
-            </div>
-            {expanded && (
-              <div className="mt-3 p-3 bg-gray-50 rounded-md text-sm text-gray-700 leading-relaxed">
-                {item.details}
-              </div>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              onClick={() => setExpanded(!expanded)}
-              className="p-1.5 text-gray-500 hover:text-gray-600 hover:bg-gray-100 rounded-md transition-colors"
-              title={expanded ? 'Collapse' : 'View details'}
-            >
-              {expanded ? (
-                <ChevronUp className="w-4 h-4" />
-              ) : (
-                <ChevronDown className="w-4 h-4" />
-              )}
-            </button>
-            <button
-              onClick={() => onApprove(item.id)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 bg-green-600 text-white text-xs font-medium rounded-md hover:bg-green-700 transition-colors"
-            >
-              <Check className="w-3.5 h-3.5" />
-              Approve
-            </button>
-            <button
-              onClick={() => onReject(item.id)}
-              className="inline-flex items-center gap-1 px-3 py-1.5 bg-white text-red-600 text-xs font-medium rounded-md border border-red-300 hover:bg-red-50 transition-colors"
-            >
-              <X className="w-3.5 h-3.5" />
-              Reject
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function WorkflowCard({
   workflow,
@@ -549,7 +442,6 @@ export function ApprovalWorkflows() {
   const { user } = useAuth();
   const [workflows, setWorkflows] = useState<ApprovalWorkflow[]>([]);
   const [loadingWorkflows, setLoadingWorkflows] = useState(true);
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
 
   // The workflow-config UI (thresholds, approver roles) is HQ-only; the PIN
   // section below is available to every approver who reaches this tab.
@@ -584,7 +476,6 @@ export function ApprovalWorkflows() {
   }, [canConfigureWorkflows]);
 
   const activeCount = workflows.filter((w) => w.isEnabled).length;
-  const pendingCount = pendingApprovals.length;
 
   const handleToggle = useCallback(
     async (id: string) => {
@@ -615,24 +506,6 @@ export function ApprovalWorkflows() {
     [workflows]
   );
 
-  const handleApprove = useCallback(
-    (id: string) => {
-      const item = pendingApprovals.find((p) => p.id === id);
-      setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
-      toast.success(`Approved: ${item?.description ?? 'Request'}`);
-    },
-    [pendingApprovals, toast]
-  );
-
-  const handleReject = useCallback(
-    (id: string) => {
-      const item = pendingApprovals.find((p) => p.id === id);
-      setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
-      toast.warning(`Rejected: ${item?.description ?? 'Request'}`);
-    },
-    [pendingApprovals, toast]
-  );
-
   return (
     <div className="space-y-6">
       {/* Your approval PIN — available to every approver who reaches this tab. */}
@@ -653,44 +526,21 @@ export function ApprovalWorkflows() {
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3 p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+        {/* F-1411-D: this tab never read the pending requests, so it states no
+            count of its own (a "0" here was a false zero); they live in the inbox. */}
+        <Link
+          to="/approvals"
+          className="flex items-center gap-3 p-4 bg-white border border-gray-200 rounded-lg shadow-sm hover:bg-gray-50"
+        >
           <div className="p-2.5 bg-orange-50 rounded-lg">
             <Clock className="w-5 h-5 text-orange-600" />
           </div>
           <div>
-            <p className="text-2xl font-bold text-gray-900">{pendingCount}</p>
-            <p className="text-xs text-gray-500">
-              Pending Approval{pendingCount !== 1 ? 's' : ''}
-            </p>
+            <p className="text-sm font-semibold text-gray-900">Open the approvals inbox</p>
+            <p className="text-xs text-gray-500">Requests waiting for approval are listed there</p>
           </div>
-        </div>
+        </Link>
       </div>
-
-      {/* Pending Approvals Section */}
-      {pendingApprovals.length > 0 && (
-        <div>
-          <div className="flex items-center gap-2 mb-3">
-            <Clock className="w-4 h-4 text-orange-600" />
-            <h2 className="text-sm font-semibold text-gray-900">
-              Pending Approvals ({pendingApprovals.length})
-            </h2>
-          </div>
-          <div className="space-y-3">
-            {pendingApprovals.map((item) => (
-              <PendingApprovalCard
-                key={item.id}
-                item={item}
-                onApprove={handleApprove}
-                onReject={handleReject}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {pendingApprovals.length === 0 && (
-        <div className="text-center text-gray-500 py-8 text-sm">No pending approvals.</div>
-      )}
 
       {/* Workflow Rules Section */}
       <div>

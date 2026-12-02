@@ -61,3 +61,22 @@ def test_a_manager_still_closes_an_ordinary_task(world):
     db.tasks.insert_one(_task("ORD-TASK", "u-mgr", S1))
     r = as_role("STORE_MANAGER").patch("/api/v1/tasks/ORD-TASK/complete", json={"completion_notes": "done"})
     assert r.status_code == 200, r.text
+
+
+def test_one_checker_covers_both_kinds_of_points_exception():
+    """#1393 merged with #1397 (owner: one shared loyalty-exception checker for
+    both prefixes, one shared task-close restriction): a reversal's exception
+    and an edit's 'points not yet taken back' task are both admin-only to close;
+    nothing else is. A second copy of the rule, or a checker that dropped either
+    prefix, fails here."""
+    import inspect
+
+    from api.routers import loyalty, tasks
+
+    assert loyalty.is_loyalty_exception({"source_ref": "loyalty_reversal:ORD-9"})
+    assert loyalty.is_loyalty_exception({"source_ref": "order_points_unclawed:ORD-9"})
+    for ref in ("order_stock_unsettled:ORD-9", "", None, "x-loyalty_reversal:ORD-9"):
+        assert not loyalty.is_loyalty_exception({"source_ref": ref}), ref
+    src = inspect.getsource(loyalty)
+    assert src.count("def is_loyalty_exception(") == 1
+    assert inspect.getsource(tasks).count("is_loyalty_exception(task)") == 1

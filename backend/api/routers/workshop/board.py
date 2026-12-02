@@ -22,6 +22,7 @@ from .helpers import (
 )
 from ...services.cost_mask import mask_cost
 from ...utils.ist import ist_date_str_from_stored, ist_today
+from ...utils.event_time import utc_now_naive
 
 
 # ============================================================================
@@ -164,7 +165,7 @@ async def get_dashboard_kpis(
         "spoilage_cost_mtd_paise": 0,
         "remake_rate_pct": 0.0,
         "store_id": active_store,
-        "as_of": datetime.now().isoformat(),
+        "as_of": utc_now_naive().isoformat(),
     }
 
     if repo is None:
@@ -325,5 +326,5 @@ async def get_dashboard_kpis(
         "spoilage_cost_mtd_paise": spoilage_cost_mtd_paise,
         "remake_rate_pct": remake_rate_pct,
         "store_id": active_store,
-        "as_of": datetime.now().isoformat(),
+        "as_of": utc_now_naive().isoformat(),
     }, current_user, "product")

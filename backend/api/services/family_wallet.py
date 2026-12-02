@@ -52,6 +52,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from . import money_guard as mg
+from api.utils.event_time import utc_now_naive
 
 logger = logging.getLogger(__name__)
 
@@ -538,7 +539,10 @@ def _loyalty_txn(
                 "reason": reason,
                 "expires_at": None,
                 "created_by": actor,
-                "created_at": _now_iso(),
+                # The ledger's own frame (naive UTC datetime), as loyalty.py
+                # writes it: IST text here crashed the expiry run's sort
+                # (F-1438-B). Rows already stored stay as written.
+                "created_at": utc_now_naive(),
             }
         )
     except Exception:  # noqa: BLE001

@@ -39,6 +39,11 @@ const SPINE = {
 };
 const getProduct = vi.fn(async (): Promise<Record<string, unknown>> => SPINE);
 const updateProduct = vi.fn(async (..._args: unknown[]) => ({}));
+// F-FLAKE-1: review mode calls useSimilarProducts directly (useQuickAddForm),
+// whose debounced lookup fires late under a slow run. Without this key the
+// timer threw "productApi.getSimilarProducts is not a function" as an
+// unhandled error and failed the whole run although every test passed.
+const getSimilarProducts = vi.fn(async (..._args: unknown[]) => null);
 vi.mock('../../../services/api/products', () => ({
   DuplicateProductError: class DuplicateProductError extends Error {},
   productApi: {
@@ -48,6 +53,7 @@ vi.mock('../../../services/api/products', () => ({
     getBrandOptions: vi.fn(async () => ({ brands: [] })),
     getProduct: (...a: unknown[]) => getProduct(...(a as [])),
     updateProduct: (...a: unknown[]) => updateProduct(...a),
+    getSimilarProducts: (...a: unknown[]) => getSimilarProducts(...a),
     previewSku: vi.fn(async () => ({ category: 'FRAME', sku: 'FR-BOSS-BOSS1700-C2-52' })),
     getWebsiteVerdict: vi.fn(async (brand: string) => ({ brand, online: true, reason: null })),
   },
@@ -113,6 +119,7 @@ beforeEach(() => {
   updateProduct.mockClear();
   hintSizes.length = 0;
   list.mockClear();
+  getSimilarProducts.mockClear();
   window.sessionStorage.clear();
   window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
   Element.prototype.scrollIntoView = vi.fn() as unknown as typeof Element.prototype.scrollIntoView;
@@ -150,6 +157,15 @@ describe('an ordered draft in Needs review', () => {
     await user.click(skip);
     await waitFor(() => expect(list).toHaveBeenCalled());
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ ordered_draft: false }));
+  });
+
+  it("review mode's late similar-products lookup is answered, never an unhandled error", async () => {
+    renderAt('/catalog/add?review=CAT-IMPORT');
+    await screen.findByRole('button', { name: /Skip/ });
+    // Wait the debounce out inside the test, so the call is deterministic
+    // rather than landing after the test on a slow run.
+    await waitFor(() => expect(getSimilarProducts).toHaveBeenCalled(), { timeout: 3000 });
+    expect(getSimilarProducts.mock.calls[0][0]).toEqual(expect.objectContaining({ brand_name: 'Vogue' }));
   });
 
   it('a review item that vanished falls forward to the next import, never an ordered draft', async () => {

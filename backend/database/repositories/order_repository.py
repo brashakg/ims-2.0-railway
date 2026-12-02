@@ -376,6 +376,10 @@ def derive_bill_type(payment_status: str) -> str:
 
 class OrderRepository(BaseRepository):
     """Repository for Order operations"""
+
+    # A typed word may start ANY word of the customer's name, so a surname
+    # ("Sharma") or a full name finds the order (PR #1448 review).
+    WORD_SEARCH_FIELDS = ("customer_name",)
     
     @property
     def entity_name(self) -> str:
@@ -438,25 +442,40 @@ class OrderRepository(BaseRepository):
         Now each branch ANDs onto the two store-shape arms (mirrors
         find_by_salesperson) and the bound stays a datetime.
         """
-        snake: Dict = {"store_id": store_id}
-        camel: Dict = {"storeId": store_id}
+        return self.find_many(
+            self.list_filter(store_id, from_date, to_date, status),
+            sort=self.LIST_SORT,
+            limit=500,
+            strict=strict,
+        )
+
+    # Newest first, _id breaking created_at ties, so skip/limit pages are
+    # stable and disjoint (audit R30).
+    LIST_SORT = [("created_at", -1), ("_id", -1)]
+
+    @staticmethod
+    def list_filter(store_id: Optional[str] = None, from_date: date = None,
+                    to_date: date = None, status: str = None) -> Dict:
+        """THE order-list filter: GET /orders counts and pages on it, and
+        find_by_store reads it. store_id None = no shop clause."""
+        snake: Dict = {"store_id": store_id} if store_id else {}
+        camel: Dict = {"storeId": store_id} if store_id else {}
 
         if from_date:
             start = ist_day_start_utc(from_date)
             snake["created_at"] = {"$gte": start}
             camel["createdAt"] = {"$gte": start}
         if to_date:
+            # The next IST midnight belongs to the NEXT day: $lt, never $lte
+            # (F-1427-D: an order at 00:00:00.000 was listed as the day before).
             end = ist_day_start_utc(to_date + timedelta(days=1))
-            snake.setdefault("created_at", {})["$lte"] = end
-            camel.setdefault("createdAt", {})["$lte"] = end
+            snake.setdefault("created_at", {})["$lt"] = end
+            camel.setdefault("createdAt", {})["$lt"] = end
         if status:
             snake["status"] = status
             camel["orderStatus"] = status
 
-        filter = {"$or": [snake, camel]}
-        return self.find_many(
-            filter, sort=[("created_at", -1)], limit=500, strict=strict
-        )
+        return {"$or": [snake, camel]}
     
     def find_by_salesperson(self, user_id: str, from_date: date = None, 
                             to_date: date = None) -> List[Dict]:
@@ -466,7 +485,7 @@ class OrderRepository(BaseRepository):
         if from_date:
             filter["created_at"] = {"$gte": ist_day_start_utc(from_date)}
         if to_date:
-            filter.setdefault("created_at", {})["$lte"] = ist_day_start_utc(to_date + timedelta(days=1))
+            filter.setdefault("created_at", {})["$lt"] = ist_day_start_utc(to_date + timedelta(days=1))
         
         return self.find_many(filter, sort=[("created_at", -1)])
     
@@ -488,7 +507,8 @@ class OrderRepository(BaseRepository):
         filter = {"status": {"$in": list(statuses)}}
         if store_id:
             filter["store_id"] = store_id
-        return self.find_many(filter, sort=[("created_at", 1)])
+        # strict: an unreadable queue RAISES, never reads as an empty shelf.
+        return self.find_many(filter, sort=[("created_at", 1)], strict=True)
     
     def find_unpaid(self, store_id: str = None) -> List[Dict]:
         """Find unpaid orders"""
@@ -830,7 +850,7 @@ class OrderRepository(BaseRepository):
                 "store_id": store_id,
                 "created_at": {
                     "$gte": ist_day_start_utc(from_date),
-                    "$lte": ist_day_start_utc(to_date + timedelta(days=1))
+                    "$lt": ist_day_start_utc(to_date + timedelta(days=1))
                 },
                 "status": {"$nin": EXCLUDED_ORDER_STATUSES}
             }},
@@ -862,7 +882,7 @@ class OrderRepository(BaseRepository):
                 "store_id": store_id,
                 "created_at": {
                     "$gte": ist_day_start_utc(from_date),
-                    "$lte": ist_day_start_utc(to_date + timedelta(days=1))
+                    "$lt": ist_day_start_utc(to_date + timedelta(days=1))
                 },
                 "status": {"$nin": EXCLUDED_ORDER_STATUSES}
             }},
@@ -914,7 +934,34 @@ class OrderRepository(BaseRepository):
     # Search
     # =========================================================================
     
-    def search_orders(self, query: str, store_id: str = None) -> List[Dict]:
-        """Search orders by number, customer name, or phone"""
-        return self.search(query, ["order_number", "customer_name", "customer_phone"],
-                          {"store_id": store_id} if store_id else None)
+    def search_orders(
+        self,
+        query: str,
+        store_id: str = None,
+        since: Optional[datetime] = None,
+        statuses: Optional[Iterable[str]] = None,
+        own_customer_id: Optional[str] = None,
+    ) -> List[Dict]:
+        """Search orders by number, customer name, or phone: NEWEST first, one
+        page of 100. ``since`` (the caller's browse horizon) and ``statuses``
+        are part of the query, so the page is cut AFTER them -- 100 older
+        namesakes can never push today's order off it (PR #1448 review). An
+        order with no real date stays findable (drop_rows_before_horizon's
+        rule: narrow browsing, never lose an order). ``own_customer_id``
+        (D152): that ONE customer's orders are exempt from ``since``; every
+        other matching order stays inside it."""
+        flt: List[Dict] = []
+        if store_id:
+            flt.append({"store_id": store_id})
+        if since is not None:
+            # "not before since": a missing or non-date created_at is kept.
+            in_window = {"created_at": {"$not": {"$lt": since}}}
+            if own_customer_id:
+                in_window = {"$or": [in_window, {"customer_id": own_customer_id}]}
+            flt.append(in_window)
+        if statuses is not None:
+            flt.append({"status": {"$in": list(statuses)}})
+        q = self._search_query(query, ["order_number", "customer_name", "customer_phone"],
+                               {"$and": flt} if flt else None)
+        # strict: a failed read RAISES -- never a false "no order matches".
+        return self.find_many(q, sort=[("created_at", -1)], limit=100, strict=True)

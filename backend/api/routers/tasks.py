@@ -7,13 +7,19 @@ Complete task management with auto-escalation and SOP templates
 import io
 import logging
 
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
 from fastapi import APIRouter, HTTPException, Depends, Query, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import AliasChoices, BaseModel, Field, model_validator
 from typing import Optional, List, Dict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 from api.utils.event_time import parse_event_utc_naive, utc_now_naive
 import uuid
+
+from database.repositories.base_repository import BaseRepository
 
 from .auth import get_current_user, require_roles
 from ..dependencies import store_in_view
@@ -61,10 +67,12 @@ from ..services.user_roles import VALID_ROLES
 from ..services.task_requirements import requires_cashier
 from ..services.sop_checklist import (
     apply_item_toggle,
+    assign_step_ids,
     completion_status,
     default_template_steps,
     merge_checklist,
     progress_of,
+    steps_revision,
 )
 
 logger = logging.getLogger(__name__)
@@ -101,16 +109,10 @@ def _named_target(user_id: str, task: dict, *, any_shop: bool = False) -> dict:
     stranger from another shop, or a name nobody signs in as. ``any_shop``: a
     chain-wide SOP (only an admin edits one) may name any active colleague;
     the generator issues it only at a shop that person works at."""
-    user_repo = get_user_repository()
-    if user_repo is None:
-        raise HTTPException(
-            status_code=503,
-            detail="Staff records are not available right now. Try again in a minute.",
-        )
-    try:
-        target = user_repo.find_by_id(user_id)
-    except Exception:
-        target = None
+    target = _strict(
+        get_user_repository(), "find_by_id", user_id,
+        detail="Staff records are not available right now. Try again in a minute.",
+    )
     if (
         not target
         or target.get("is_active", True) is False
@@ -123,13 +125,46 @@ def _named_target(user_id: str, task: dict, *, any_shop: bool = False) -> dict:
     return target
 
 
+_TASKS_DOWN = "Task records are not available right now. Try again."
+# The repository cannot tell "never written" from "written, reply lost", so
+# the message never claims nothing changed (a re-press would then store a note
+# twice): staff look at the task first (D147 wording; no money/stock effect).
+_NOT_SAVED = "The change could not be confirmed. Open the task to check it before trying again."
+
+
+def _saved(ok) -> None:
+    """A task write that was not confirmed is a 503, never a 200 the screen
+    reads as saved (a note, start, reassignment or escalation)."""
+    if not ok:
+        raise HTTPException(status_code=503, detail=_NOT_SAVED)
+_SOPS_DOWN = "Checklists and SOPs could not be loaded right now. Try again."
+
+
+def _strict(repo, op: str, *args, detail: str = _TASKS_DOWN, **kwargs):
+    """One repository read that fails HONESTLY (R26/R27/R44): a database error
+    is a 503, never the None / [] / 0 BaseRepository's fail-soft reads turn it
+    into -- an outage must not read as "no tasks", "no such colleague" or "no
+    earlier create". A missing repository is the same 503. Stand-ins that are
+    not a BaseRepository are called as they are."""
+    if repo is None:
+        raise HTTPException(status_code=503, detail=detail)
+    if isinstance(repo, BaseRepository):
+        kwargs["strict"] = True
+    try:
+        return getattr(repo, op)(*args, **kwargs)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- any driver error is "unavailable"
+        raise HTTPException(status_code=503, detail=detail) from exc
+
+
 def _visible_task(repo, task_id: str, current_user: dict) -> dict:
     """THE single-task door: the task, if the caller may see it (owner ruling
     2026-10-12, services/task_visibility.py), else 404 -- never 403, so a
     task id that exists but is not yours reads exactly like one that does not.
     Seeing a task is what lets a person act on it: every read and every
     lifecycle action opens the task through here."""
-    task = repo.find_one(visible({"task_id": task_id}, current_user))
+    task = _strict(repo, "find_one", visible({"task_id": task_id}, current_user))
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     return task
@@ -199,9 +234,10 @@ def _ensure_may_close(task: dict, current_user: dict) -> None:
             status_code=403,
             detail="Only a catalogue manager or an admin can close a catalogue flag task",
         )
-    # Closing a loyalty points exception stops its automatic retry for good
-    # (owner 2026-11-08: once an ADMIN closes it), a points waiver only an
-    # admin may make; a manager who reaches the shop still sees it.
+    # Closing a loyalty points exception waives points (owner ruling 15 of
+    # 11-09; D81) or stops its automatic retry for good (owner 2026-11-08:
+    # once an ADMIN closes it), a call only an admin may make; a manager who
+    # reaches the shop still sees it. One checker covers both kinds.
     from .loyalty import is_loyalty_exception
 
     if is_loyalty_exception(task) and not {"ADMIN", "SUPERADMIN"} & set(task_roles(current_user)):
@@ -255,6 +291,9 @@ class TaskCreate(BaseModel):
     attachment_file_id: Optional[str] = Field(default=None, max_length=128)
     attachment_filename: Optional[str] = Field(default=None, max_length=255)
     attachment_mime: Optional[str] = Field(default=None, max_length=128)
+    # R44: the screen's key for ONE create. A retry with the same key (a lost
+    # reply, a second key press) returns the task already made.
+    client_request_id: Optional[str] = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _validate_fields(self) -> "TaskCreate":
@@ -437,9 +476,9 @@ def _escalate_and_reassign(
     merged = merge_into_twin(repo.find_one, task, target, by=by, now=now)
     if merged:
         fields, entry = merged
-        repo.update(
+        _saved(repo.update(
             task.get("task_id"), {**fields, "history": (task.get("history") or []) + [entry]}
-        )
+        ))
         return None
 
     new_level = task.get("escalation_level", 0) + 1
@@ -464,7 +503,8 @@ def _escalate_and_reassign(
         update["escalated_to"] = target["user_id"]
         history_entry["to"] = target["user_id"]
     update["history"] = (task.get("history") or []) + [history_entry]
-    repo.update(task.get("task_id"), update)
+    # Not confirmed -> 503 BEFORE anyone is told "Escalated to you".
+    _saved(repo.update(task.get("task_id"), update))
     return target
 
 
@@ -513,9 +553,6 @@ async def list_tasks(
     """List tasks with filters (status, priority, assigned_to, type)"""
     repo = get_task_repository()
 
-    if repo is None:
-        return {"tasks": [], "total": 0}
-
     filters: dict = {}
 
     if status:
@@ -539,11 +576,12 @@ async def list_tasks(
     # would 404 on opening. An explicit ?store_id narrows to that shop.
     filters = visible({**filters, **_shop_filter(store_id, current_user)}, current_user)
 
+    # A read that fails is a 503 (R26): "0 tasks" must mean none were found.
     tasks = [
-        _canon_task_out(t) for t in repo.find_many(filters, skip=skip, limit=limit)
+        _canon_task_out(t) for t in _strict(repo, "find_many", filters, skip=skip, limit=limit)
     ]
     _enrich_assignee_names(tasks)
-    total = repo.count(filters)
+    total = _strict(repo, "count", filters)
 
     return {"tasks": tasks, "total": total}
 
@@ -561,12 +599,36 @@ async def create_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": generate_task_id(), "message": "Task created"}
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     due_at = task.due_at or task.due_date
     if due_at is None:
         raise HTTPException(status_code=422, detail="due_at (or due_date) is required")
     now = utc_now_naive()
+
+    user_id = current_user.get("user_id")
+    store_id = current_user.get("active_store_id")
+    # A role name ("cashier") is stored as the role ("CASHIER"); anyone else
+    # named must pass the SAME rule the edit / reassign / escalate doors use
+    # (R27) -- checked below, before anything is written, so no orphan task.
+    assignee = task.assigned_to.strip()
+    is_role = assignee.upper() in VALID_ROLES
+    if is_role:
+        assignee = assignee.upper()
+
+    # R44 / D49: one request key is ONE task. The key fixes the task id, and
+    # the task id is the document _id -- unique in every Mongo collection --
+    # so two overlapping submits cannot both insert (no new index needed).
+    # The same key with the same content returns the task already made; the
+    # same key with CHANGED content is refused (409), never acknowledged as
+    # if the edited form had been saved.
+    request_key = (task.client_request_id or "").strip() or None
+    fingerprint = _create_fingerprint(task, assignee, due_at, store_id) if request_key else None
+    task_id = _keyed_task_id(user_id, request_key) if request_key else generate_task_id()
+    if request_key:
+        existing = _keyed_existing(repo, task_id, user_id, request_key)
+        if existing:
+            return _replay_or_conflict(existing, fingerprint)
 
     # Optional attachment: validate the referenced file actually exists in the
     # store BEFORE persisting (a forged/missing id -> 400, not a later 404 at
@@ -581,27 +643,27 @@ async def create_task(
             "mime_type": task.attachment_mime,
         }
 
+    if not is_role:
+        _named_target(assignee, {"store_id": store_id})
+
     task_data = {
-        "task_id": generate_task_id(),
+        "task_id": task_id,
         "title": task.title,
         "description": task.description,
         "category": task.category or "General",
         "priority": task.priority,  # P0-P4
         "status": "OPEN",
         "source": canon_source(task.source or task.type),  # SYSTEM | USER | SOP
-        # A role name ("cashier") is stored as the role ("CASHIER").
-        "assigned_to": (
-            task.assigned_to.strip().upper()
-            if task.assigned_to.strip().upper() in VALID_ROLES
-            else task.assigned_to
-        ),
+        "assigned_to": assignee,
         "assigned_by": current_user.get("user_id"),
         # Raised by hand: the one marker that makes assigned_by the task's
         # creator, who keeps seeing it (services/task_visibility.py).
         "created_via": MANUAL,
-        "store_id": current_user.get("active_store_id"),
+        "store_id": store_id,
         "due_at": due_at,
         "attachment": attachment,
+        "client_request_id": request_key,
+        "request_fingerprint": fingerprint,
         "created_at": now,
         "updated_at": now,
         "escalation_level": 0,
@@ -615,7 +677,14 @@ async def create_task(
         ],
     }
 
-    result = repo.create(task_data)
+    try:
+        result = repo.create(task_data, raise_on_duplicate=True) if request_key else repo.create(task_data)
+    except Exception as exc:  # noqa: BLE001 -- only DuplicateKeyError is re-raised
+        # The overlapping submit that lost the insert: answer from the winner.
+        existing = _keyed_existing(repo, task_id, user_id, request_key) if request_key else None
+        if existing:
+            return _replay_or_conflict(existing, fingerprint)
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN) from exc
 
     if result:
         return {
@@ -623,7 +692,91 @@ async def create_task(
             "message": "Task created successfully",
         }
 
-    raise HTTPException(status_code=500, detail="Failed to create task")
+    # The write may or may not have landed: a retry with the same key returns
+    # the task if it did, and creates it once if it did not.
+    raise HTTPException(status_code=503, detail="Could not confirm the task was saved. Try again.")
+
+
+def _keyed_task_id(user_id, request_key: str) -> str:
+    """The task id one person's one request key always gives. Longer than a
+    generate_task_id() id (8 hex), so it never collides with one."""
+    digest = hashlib.sha256(f"{user_id}\x00{request_key}".encode("utf-8")).hexdigest()
+    return f"TASK-R{digest[:12].upper()}"
+
+
+def _keyed_existing(repo, task_id: str, user_id, request_key: str):
+    """The task one person's one request key already made: the keyed id, OR a
+    row saved before keyed ids existed (a random id carrying the same
+    (assigned_by, client_request_id)) -- so a form whose reply was lost
+    across the upgrade still gets ONE task (Codex #1431 round 2)."""
+    return _strict(repo, "find_one", {
+        "$or": [
+            {"task_id": task_id},
+            {"assigned_by": user_id, "client_request_id": request_key},
+        ]
+    })
+
+
+def _fingerprint(material: dict) -> str:
+    due = material["due_at"]
+    if isinstance(due, datetime):
+        # Mongo keeps naive UTC to the millisecond: compare at that precision.
+        due = due.astimezone(timezone.utc).replace(tzinfo=None) if due.tzinfo else due
+        due = due.replace(microsecond=due.microsecond // 1000 * 1000).isoformat()
+    material = {**material, "due_at": due}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _create_fingerprint(task: "TaskCreate", assignee: str, due_at: datetime, store_id) -> str:
+    """What the person asked for in one create, so a retry can be told apart
+    from an edited form sent under the same key."""
+    return _fingerprint({
+        "title": task.title,
+        "description": task.description,
+        "category": task.category or "General",
+        "priority": task.priority,
+        "assigned_to": assignee,
+        "due_at": due_at,
+        "source": canon_source(task.source or task.type),
+        "attachment_file_id": (task.attachment_file_id or "").strip() or None,
+        "store_id": store_id,
+    })
+
+
+def _row_fingerprint(row: dict) -> str:
+    """The same fingerprint worked out from a stored task -- for a keyed row
+    saved before fingerprints were stored."""
+    assignee = str(row.get("assigned_to") or "").strip()
+    return _fingerprint({
+        "title": row.get("title"),
+        "description": row.get("description"),
+        "category": row.get("category") or "General",
+        "priority": row.get("priority"),
+        "assigned_to": assignee.upper() if assignee.upper() in VALID_ROLES else assignee,
+        "due_at": row.get("due_at"),
+        "source": canon_source(row.get("source")),
+        "attachment_file_id": ((row.get("attachment") or {}).get("file_id") or None),
+        "store_id": row.get("store_id"),
+    })
+
+
+def _replay_or_conflict(existing: dict, fingerprint) -> dict:
+    task_id = existing.get("task_id")
+    # The ORIGINAL request's stored fingerprint is the only intent a retry is
+    # compared with: a later edit to the task never becomes an "original"
+    # (Codex #1431 R3-B). Only a row saved before fingerprints were stored
+    # falls back to the one its saved content gives.
+    original = existing.get("request_fingerprint") or _row_fingerprint(existing)
+    if fingerprint == original:
+        return {"task_id": task_id, "message": "Task already created", "replayed": True}
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"This form was already saved as task {task_id} "
+            f"(\"{existing.get('title')}\"). Your later changes were NOT saved. "
+            f"Open {task_id} to change it, or close this form and start a new task."
+        ),
+    )
 
 
 # ============================================================================
@@ -738,9 +891,6 @@ async def get_my_tasks(
     """Get current user's assigned tasks"""
     repo = get_task_repository()
 
-    if repo is None:
-        return {"tasks": []}
-
     filters: dict = {"assigned_to": current_user.get("user_id")}
 
     if status:
@@ -763,7 +913,9 @@ async def get_my_tasks(
     # silently dropped tasks past the first 100 from the user's work list.
     tasks = [
         _canon_task_out(t)
-        for t in repo.find_many(
+        for t in _strict(
+            repo,
+            "find_many",
             visible(filters, current_user),
             sort=[("priority", 1), ("due_at", 1)],
             limit=0,
@@ -782,9 +934,6 @@ async def get_overdue_tasks(
     """Get overdue tasks for escalation"""
     repo = get_task_repository()
 
-    if repo is None:
-        return {"tasks": []}
-
     # Same scope as GET /tasks and GET /tasks/summary (counts equal lists).
     filters = visible(
         {**overdue_filter(), **_shop_filter(store_id, current_user)}, current_user
@@ -794,7 +943,7 @@ async def get_overdue_tasks(
     # overdue tasks past the first 100 from the escalation view.
     tasks = [
         _canon_task_out(t)
-        for t in repo.find_many(filters, sort=[("due_at", 1)], limit=0)
+        for t in _strict(repo, "find_many", filters, sort=[("due_at", 1)], limit=0)
     ]
     _enrich_assignee_names(tasks)
 
@@ -816,7 +965,9 @@ async def get_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     return _canon_task_out(_visible_task(repo, task_id, current_user))
 
@@ -837,7 +988,9 @@ async def update_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "message": "Task updated"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     existing = _visible_task(repo, task_id, current_user)
     if "due_at" in update.model_fields_set:
@@ -896,7 +1049,23 @@ async def update_task(
                 "at": utc_now_naive(),
             }
         ]
+    note_push = None
     if update.notes:
+        # R05: a note is ADDED to an attributed trail, never written over the
+        # last one. `notes` keeps the latest text for older readers; a note
+        # stored before the trail existed is carried into it first.
+        entry = {
+            "text": update.notes,
+            "by": current_user.get("user_id"),
+            "by_name": current_user.get("full_name") or current_user.get("name")
+            or current_user.get("username"),
+            "at": utc_now_naive(),
+        }
+        entries = [entry]
+        if existing.get("notes") and not existing.get("notes_log"):
+            entries.insert(0, {"text": existing["notes"], "by": None, "at": existing.get("updated_at"),
+                               "legacy": True})
+        note_push = {"notes_log": {"$each": entries}}
         update_data["notes"] = update.notes
     if update.assigned_to:
         update_data["assigned_to"] = update.assigned_to
@@ -923,14 +1092,15 @@ async def update_task(
 
     if update_data:
         update_data["updated_at"] = utc_now_naive()
-        if repo.update(task_id, update_data):
-            if update_data.get("status") == "CANCELLED":
-                # A catalogue-flag task: cancelling it withdraws its open flags
-                # (services/catalog_flags, the one rule; fail-soft).
-                from ..services.catalog_flags import on_task_closed
+        # push only when there is a note: other repository doubles take (id, data).
+        _saved(repo.update(task_id, update_data, **({"push": note_push} if note_push else {})))
+        if update_data.get("status") == "CANCELLED":
+            # A catalogue-flag task: cancelling it withdraws its open flags
+            # (services/catalog_flags, the one rule; fail-soft).
+            from ..services.catalog_flags import on_task_closed
 
-                on_task_closed(existing, current_user, "CANCELLED")
-            return {"task_id": task_id, "message": "Task updated"}
+            on_task_closed(existing, current_user, "CANCELLED")
+        return {"task_id": task_id, "message": "Task updated"}
 
     return {"task_id": task_id, "message": "No changes made"}
 
@@ -964,7 +1134,9 @@ async def complete_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "status": "COMPLETED"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     task = _visible_task(repo, task_id, current_user)
     _ensure_may_close(task, current_user)
@@ -1029,12 +1201,9 @@ async def get_daily_checklists(
     repo = get_task_repository()
 
     if repo is None:
-        return {
-            "type": checklist_type,
-            "items": [],
-            "completed_items": [],
-            "progress": 0,
-        }
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     active_store = store_in_view(store_id, current_user, one_shop=True)
 
@@ -1092,7 +1261,9 @@ async def auto_generate_daily_tasks(
     active_store = store_in_view(store_id, current_user, writing=True)
 
     if repo is None:
-        return {"generated": 0, "message": "Auto-generate failed"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     # Persisted DAILY templates assigned to this store (or global).
     templates: list = []
@@ -1290,7 +1461,9 @@ async def acknowledge_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "message": "Task acknowledged"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     task = _visible_task(repo, task_id, current_user)
 
@@ -1343,7 +1516,9 @@ async def escalate_task(
     repo = get_task_repository()
 
     if repo is None:
-        return {"task_id": task_id, "status": "ESCALATED"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     task = _visible_task(repo, task_id, current_user)
 
@@ -1394,7 +1569,7 @@ async def escalate_task(
             "by": by,
             "at": now,
         }
-        repo.update(
+        _saved(repo.update(
             task_id,
             {
                 "status": "ESCALATED",
@@ -1406,7 +1581,7 @@ async def escalate_task(
                 "escalated_by": by,
                 "history": (task.get("history") or []) + [history_entry],
             },
-        )
+        ))
         # Alert the explicit target (in-app + WhatsApp).
         await notify_escalation(
             _notifications_coll(),
@@ -1518,7 +1693,9 @@ async def auto_escalate_overdue_tasks(
     repo = get_task_repository()
 
     if repo is None:
-        return {"escalated": 0, "message": "Auto-escalation failed"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     # A write (it escalates and reassigns): the shop it acts on, never the
     # reserved no-shop id -- an admin's top-bar shop when none is named.
@@ -1566,9 +1743,18 @@ async def auto_escalate_overdue_tasks(
 
     escalated_count = 0
     merged_count = 0
+    failed_count = 0
     for task, reason in breached:
-        # Resolve the next owner up the role ladder + reassign + notify.
-        await _escalate_reassign_notify(repo, task, reason=reason, by="system", now=now)
+        # Resolve the next owner up the role ladder + reassign + notify. A
+        # write that was not confirmed alerts nobody and is counted as failed,
+        # never as escalated; the rest of the pass carries on.
+        try:
+            await _escalate_reassign_notify(repo, task, reason=reason, by="system", now=now)
+        except HTTPException as exc:
+            if exc.status_code != 503:
+                raise
+            failed_count += 1
+            continue
         # The person above already held its twin: it was closed into that one
         # (merge_into_twin) -- counted as such, never as an escalation (R1-50).
         after = repo.find_by_id(task.get("task_id")) or {}
@@ -1580,10 +1766,12 @@ async def auto_escalate_overdue_tasks(
     return {
         "escalated": escalated_count,
         "merged": merged_count,
+        "failed": failed_count,
         "scanned": scanned,
         "truncated": truncated,
         "message": f"Auto-escalated {escalated_count} overdue tasks"
-        + (f"; {merged_count} closed into the one already above them" if merged_count else ""),
+        + (f"; {merged_count} closed into the one already above them" if merged_count else "")
+        + (f"; {failed_count} could not be confirmed, run it again" if failed_count else ""),
     }
 
 
@@ -1607,7 +1795,9 @@ async def scan_payment_variance(
     order_repo = get_order_repository()
     task_repo = get_task_repository()
     if order_repo is None:
-        return {"scanned": 0, "anomalies": 0, "tasks_created": 0}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
     active_store = store_in_view(store_id, current_user, one_shop=True)
     # BUG-031 dual window. `orders.created_at` is a BSON Date on every live
@@ -1663,6 +1853,15 @@ async def scan_payment_variance(
     }
 
 
+def _integrity_candidates(repo, filters: dict) -> list:
+    """The tasks an integrity check reads (R45). A read that fails is a 503,
+    never an empty list: "0 suspect tasks" must mean none were found."""
+    return _strict(
+        repo, "find_many", filters, limit=1000,
+        detail="Could not read tasks for this check. Try again.",
+    ) or []
+
+
 @router.get("/integrity/fake-closures")
 async def list_fake_closures(
     days: int = Query(30, ge=1, le=180),
@@ -1672,9 +1871,6 @@ async def list_fake_closures(
 ):
     """Tasks marked complete implausibly fast (possible box-ticking). Read-only."""
     repo = get_task_repository()
-    if repo is None:
-        return {"flagged": [], "count": 0}
-
     active_store = store_in_view(store_id, current_user)
     cutoff = utc_now_naive() - timedelta(days=days)
     filters: dict = {
@@ -1693,10 +1889,7 @@ async def list_fake_closures(
     if active_store:
         filters["store_id"] = active_store
 
-    try:
-        candidates = repo.find_many(visible(filters, current_user), limit=1000) or []
-    except Exception:  # noqa: BLE001
-        candidates = []
+    candidates = _integrity_candidates(repo, visible(filters, current_user))
 
     flagged = []
     for t in candidates:
@@ -1717,18 +1910,12 @@ async def list_silent_tasks(
     """OPEN tasks never acknowledged within their ack-SLA window. Read-only;
     the auto-escalator acts on these, this just surfaces them for a manager."""
     repo = get_task_repository()
-    if repo is None:
-        return {"silent": [], "count": 0}
-
     active_store = store_in_view(store_id, current_user)
     filters: dict = {"status": {"$in": ["OPEN", "open"]}}
     if active_store:
         filters["store_id"] = active_store
 
-    try:
-        candidates = repo.find_many(visible(filters, current_user), limit=1000) or []
-    except Exception:  # noqa: BLE001
-        candidates = []
+    candidates = _integrity_candidates(repo, visible(filters, current_user))
 
     silent = silent_tasks(candidates, now=utc_now_naive(), sla_config=_load_sla_config())
     return {"silent": [_canon_task_out(t) for t in silent], "count": len(silent)}
@@ -1747,11 +1934,16 @@ async def get_task_summary(
     """Status + overdue counts of the tasks the caller can see -- the same
     scope as GET /tasks and GET /tasks/overdue, so every count equals its list."""
     repo = get_task_repository()
-
     if repo is None:
-        return {"summary": {}, "overdue_count": 0, "escalated_count": 0}
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
-    return task_counts(repo, current_user, _shop_filter(store_id, current_user))
+    # Every count reads strictly (R26): an outage is a 503, never all zeros.
+    class _StrictCounts:
+        @staticmethod
+        def count(filters):
+            return _strict(repo, "count", filters)
+
+    return task_counts(_StrictCounts, current_user, _shop_filter(store_id, current_user))
 
 
 # ============================================================================
@@ -1847,6 +2039,9 @@ VALID_SOP_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY", "AD_HOC"}
 
 
 class SopStep(BaseModel):
+    # The step's stable identity (audit R28). Optional on input: the server
+    # keeps a known id, matches an unchanged instruction, or mints a new one.
+    step_id: Optional[str] = Field(default=None, max_length=40)
     step_number: int = Field(..., ge=1)
     instruction: str = Field(..., min_length=1, max_length=1000)
     warning: Optional[str] = Field(default=None, max_length=500)
@@ -2004,7 +2199,7 @@ async def list_sop_templates(
     """List SOP templates. Filter by category, store, active state."""
     col = _sop_collection()
     if col is None:
-        return {"templates": [], "total": 0}
+        raise HTTPException(status_code=503, detail=_SOPS_DOWN)
 
     filter_dict: dict = {}
     if category:
@@ -2020,12 +2215,12 @@ async def list_sop_templates(
     if active_only:
         filter_dict["is_active"] = {"$ne": False}
 
+    # R26: a failed read is a 503 -- "no checklist is set up" must mean none is.
     try:
         templates = list(col.find(filter_dict, {"_id": 0}).sort("updated_at", -1))
-    except Exception as e:
-        logger = __import__("logging").getLogger(__name__)
-        logger.warning(f"[SOP] list failed: {e}")
-        templates = []
+    except Exception as exc:  # noqa: BLE001 -- any driver error is "unavailable"
+        logger.warning("[SOP] list failed: %s", exc)
+        raise HTTPException(status_code=503, detail=_SOPS_DOWN) from exc
     return {"templates": templates, "total": len(templates)}
 
 
@@ -2061,7 +2256,7 @@ async def create_sop_template(
         "category": payload.category,
         "frequency": payload.frequency,
         "estimated_time": payload.estimated_time,
-        "steps": [s.model_dump() for s in payload.steps],
+        "steps": assign_step_ids([s.model_dump() for s in payload.steps], None),
         "assigned_roles": payload.assigned_roles,
         "assigned_users": payload.assigned_users,
         "store_id": store,
@@ -2106,9 +2301,12 @@ async def update_sop_template(
 
     col, tpl = _sop_in_reach(template_id, current_user, editing=True)
 
-    update_data = {
-        k: v for k, v in updates.model_dump(exclude_unset=True).items() if v is not None
-    }
+    sent = updates.model_dump(exclude_unset=True)
+    update_data = {k: v for k, v in sent.items() if v is not None}
+    # Audit R12: a description the editor deliberately cleared is saved as
+    # cleared. Only a field the request leaves out is left unchanged.
+    if "description" in sent:
+        update_data["description"] = (sent["description"] or "").strip()
     # Archiving is admin-only on DELETE; is_active here is the same switch.
     if "is_active" in update_data and not user_store_scope(current_user)[0]:
         raise HTTPException(
@@ -2118,10 +2316,12 @@ async def update_sop_template(
     _sop_people(update_data.get("assigned_users"), tpl)
     # Serialize nested steps
     if "steps" in update_data and update_data["steps"] is not None:
-        update_data["steps"] = [
-            s.model_dump() if hasattr(s, "model_dump") else s
-            for s in update_data["steps"]
-        ]
+        # Audit R28: steps keep their identity across reorder / renumber so a
+        # stored tick can never move onto a different instruction.
+        update_data["steps"] = assign_step_ids(
+            [s.model_dump() if hasattr(s, "model_dump") else s for s in update_data["steps"]],
+            tpl.get("steps"),
+        )
     update_data["updated_at"] = utc_now_naive()
     update_data["updated_by"] = current_user.get("user_id")
 
@@ -2222,6 +2422,18 @@ class SopChecklistItemToggle(BaseModel):
     completed: bool
     date: Optional[str] = None  # YYYY-MM-DD; defaults to today
     store_id: Optional[str] = None
+    # Decision D47 / audit R28: the step the page showed and the checklist
+    # revision it was opened on. A submission without them, or against an
+    # older revision, is refused rather than signing a different instruction.
+    step_id: Optional[str] = Field(default=None, max_length=40)
+    revision: Optional[str] = Field(default=None, max_length=64)
+
+
+SOP_STALE_DETAIL = "This checklist was changed by an editor; refresh to continue"
+SOP_TICK_UNCONFIRMED = "Could not confirm this tick was saved. Refresh the checklist and tick again if needed."
+SOP_TICK_BUSY = "Others are ticking this checklist right now; refresh and tick again"
+_SOP_TICK_TRIES = 8
+SOP_CHECKLIST_UNAVAILABLE = "The checklist could not be loaded right now; try again"
 
 
 @router.get("/sop-checklist")
@@ -2238,16 +2450,20 @@ async def get_sop_checklist(
     # day (datetime.now() on Railway) put late-night reads on yesterday's doc.
     day = date or ist_today().isoformat()
 
+    # An unreadable completion record is a 503 (R26), never "nothing ticked":
+    # the merge below would show saved ticks as undone.
     ccol = _sop_completions_collection()
-    completion = None
-    if ccol is not None:
-        try:
-            completion = ccol.find_one(
-                {"template_id": template_id, "store_id": active_store, "date": day},
-                {"_id": 0},
-            )
-        except Exception:
-            completion = None
+    if ccol is None:
+        raise HTTPException(status_code=503, detail=SOP_CHECKLIST_UNAVAILABLE)
+    try:
+        completion = ccol.find_one(
+            {"template_id": template_id, "store_id": active_store, "date": day},
+            {"_id": 0},
+        )
+    except Exception:
+        # Never show signed steps as unticked because the read failed.
+        logger.exception("[SOP] checklist completion read failed")
+        raise HTTPException(status_code=503, detail=SOP_CHECKLIST_UNAVAILABLE)
 
     items, progress = merge_checklist(
         tpl.get("steps") or [], (completion or {}).get("items")
@@ -2260,6 +2476,7 @@ async def get_sop_checklist(
         "items": items,
         "progress": progress,
         "status": (completion or {}).get("status") or completion_status(progress),
+        "revision": steps_revision(tpl.get("steps")),
     }
 
 
@@ -2288,6 +2505,13 @@ async def toggle_sop_checklist_item(
     now = utc_now_naive()
     steps = tpl.get("steps") or []
 
+    # Decision D47 / audit R28: the tick must be for the instruction the
+    # page showed. A page opened on an older revision (a colleague reordered,
+    # renumbered or reworded the SOP meanwhile) is refused; it never signs
+    # whatever now holds that step number. Signed history stays as signed.
+    if payload.revision != steps_revision(steps):
+        raise HTTPException(status_code=409, detail=SOP_STALE_DETAIL)
+
     # Validate that the requested step_number actually exists in this template.
     valid_step_numbers = {s.get("step_number") for s in steps}
     if payload.step_number not in valid_step_numbers:
@@ -2298,47 +2522,67 @@ async def toggle_sop_checklist_item(
                 f"'{payload.template_id}'. Valid steps: {sorted(valid_step_numbers)}"
             ),
         )
+    if payload.step_id is not None and payload.step_id != next(
+        (s.get("step_id") for s in steps if s.get("step_number") == payload.step_number), None
+    ):
+        raise HTTPException(status_code=409, detail=SOP_STALE_DETAIL)
 
-    existing = ccol.find_one(
-        {"template_id": payload.template_id, "store_id": active_store, "date": day}
-    )
-    items = apply_item_toggle(
-        (existing or {}).get("items") or [],
-        steps,
-        payload.step_number,
-        payload.completed,
-        by=current_user.get("user_id"),
-        at=now,
-    )
-    merged, progress = merge_checklist(steps, items)
-    status = completion_status(progress)
-
-    doc_set = {
-        "template_id": payload.template_id,
-        "store_id": active_store,
-        "date": day,
-        "title": tpl.get("title"),
-        "items": items,
-        "progress": progress,
-        "status": status,
-        "updated_at": now,
-        "updated_by": current_user.get("user_id"),
-    }
-    if status == "COMPLETED":
-        doc_set["completed_at"] = now
-        doc_set["completed_by"] = current_user.get("user_id")
-
-    ccol.update_one(
-        {"template_id": payload.template_id, "store_id": active_store, "date": day},
-        {
-            "$set": doc_set,
-            "$setOnInsert": {
-                "completion_id": f"SOPC-{uuid.uuid4().hex[:8].upper()}",
-                "created_at": now,
-            },
-        },
-        upsert=True,
-    )
+    key = {"template_id": payload.template_id, "store_id": active_store, "date": day}
+    # Codex PR-1436 round 3: two staff ticking different steps at once both
+    # got 200 while one signature vanished (each saved the whole items array
+    # built from the same old read). The save is now compare-and-set on the
+    # doc's `rev`: a write that lost the race re-reads and re-applies its own
+    # tick on top of the winner's, so no signed tick is ever dropped. A first
+    # tick inserts under a fixed _id, so two first ticks cannot make two docs.
+    for _attempt in range(_SOP_TICK_TRIES):
+        try:
+            existing = ccol.find_one(key)
+        except PyMongoError:
+            raise HTTPException(status_code=503, detail=SOP_TICK_UNCONFIRMED)
+        items = apply_item_toggle(
+            (existing or {}).get("items") or [],
+            steps,
+            payload.step_number,
+            payload.completed,
+            by=current_user.get("user_id"),
+            at=now,
+        )
+        merged, progress = merge_checklist(steps, items)
+        status = completion_status(progress)
+        rev = (existing or {}).get("rev")
+        doc_set = {
+            **key,
+            "title": tpl.get("title"),
+            "items": items,
+            "progress": progress,
+            "status": status,
+            "updated_at": now,
+            "updated_by": current_user.get("user_id"),
+            "rev": (rev or 0) + 1,
+        }
+        if status == "COMPLETED":
+            doc_set["completed_at"] = now
+            doc_set["completed_by"] = current_user.get("user_id")
+        try:
+            if existing is None:
+                ccol.insert_one({
+                    "_id": "SOPC:" + "|".join([payload.template_id, str(active_store), day]),
+                    "completion_id": f"SOPC-{uuid.uuid4().hex[:8].upper()}",
+                    "created_at": now,
+                    **doc_set,
+                })
+                break
+            # rev None also matches a doc saved before `rev` existed.
+            if ccol.update_one({"_id": existing["_id"], "rev": rev}, {"$set": doc_set}).matched_count:
+                break
+        except DuplicateKeyError:
+            continue  # another first tick created the doc: re-read, re-apply
+        except PyMongoError:
+            # The save may or may not have landed; ticking again is safe (it
+            # sets the same step to the same state).
+            raise HTTPException(status_code=503, detail=SOP_TICK_UNCONFIRMED)
+    else:
+        raise HTTPException(status_code=409, detail=SOP_TICK_BUSY)
     return {
         "template_id": payload.template_id,
         "title": tpl.get("title"),
@@ -2347,6 +2591,7 @@ async def toggle_sop_checklist_item(
         "items": merged,
         "progress": progress,
         "status": status,
+        "revision": steps_revision(steps),
     }
 
 
@@ -2401,7 +2646,9 @@ async def start_task(
     """Transition a task from open → in_progress."""
     repo = get_task_repository()
     if repo is None:
-        return {"task_id": task_id, "status": "IN_PROGRESS"}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
     task = _visible_task(repo, task_id, current_user)
     existing = canon_status(task.get("status"))
     if existing == "IN_PROGRESS":
@@ -2417,7 +2664,7 @@ async def start_task(
             detail=f"Cannot start a task in '{existing}' status.",
         )
     now = utc_now_naive()
-    repo.update(
+    _saved(repo.update(
         task_id,
         {
             "status": "IN_PROGRESS",
@@ -2425,7 +2672,7 @@ async def start_task(
             "updated_at": now,
             "started_by": current_user.get("user_id"),
         },
-    )
+    ))
     return {"task_id": task_id, "status": "IN_PROGRESS", "message": "Task started"}
 
 
@@ -2438,7 +2685,9 @@ async def reassign_task(
     """Reassign an open/in-progress task to another user. Audit-logged via task history."""
     repo = get_task_repository()
     if repo is None:
-        return {"task_id": task_id, "assigned_to": body.assigned_to}
+        # A missing repository is "unavailable" (503), never a fabricated
+        # success, empty list or zero (R3-A): nothing was read or saved.
+        raise HTTPException(status_code=503, detail=_TASKS_DOWN)
     task = _visible_task(repo, task_id, current_user)
     task_status = canon_status(task.get("status"))
     if task_status in TERMINAL_STATUSES:
@@ -2455,7 +2704,7 @@ async def reassign_task(
         "by": current_user.get("user_id"),
         "at": utc_now_naive(),
     }
-    repo.update(
+    _saved(repo.update(
         task_id,
         {
             "assigned_to": body.assigned_to,
@@ -2463,7 +2712,7 @@ async def reassign_task(
             "reassigned_by": current_user.get("user_id"),
             "history": (task.get("history") or []) + [history_entry],
         },
-    )
+    ))
     return {
         "task_id": task_id,
         "assigned_to": body.assigned_to,

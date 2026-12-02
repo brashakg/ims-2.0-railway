@@ -44,29 +44,6 @@ def _order_shop(store_id: Optional[str], current_user: dict) -> Optional[str]:
     )
 
 
-
-def _list_orders_strict(
-    repo, customer_id, active_store, from_date, to_date, status, horizon, skip, limit
-):
-    """GET /orders' read. RAISES on a database error (strict reads)."""
-    if customer_id:
-        return repo.find_by_customer(customer_id, limit=limit, strict=True)
-    if active_store:
-        return repo.find_by_store(
-            active_store,
-            from_date=from_date,
-            to_date=to_date,
-            status=status.value if status else None,
-            strict=True,
-        )
-    filter_dict = {}
-    if status:
-        filter_dict["status"] = status.value
-    # This branch takes no from_date, so the horizon goes on the query.
-    if horizon is not None:
-        filter_dict["created_at"] = {"$gte": horizon}
-    return repo.find_many(filter_dict, skip=skip, limit=limit, strict=True)
-
 # ============================================================================
 # ENDPOINTS
 # ============================================================================
@@ -104,25 +81,42 @@ async def list_orders(
         from_date = max(from_date, _floor) if from_date else _floor
 
     if repo is not None:
-        try:
-            orders = _list_orders_strict(
-                repo, customer_id, active_store, from_date, to_date, status,
-                _horizon, skip, limit,
-            )
-        except Exception as exc:
-            # R16 / R2-A: a failed read is a 503 the screen shows with Retry,
-            # never a 200 "no orders".
-            raise HTTPException(
-                status_code=503,
-                detail=ORDERS_UNAVAILABLE,
-            ) from exc
+        # ONE query for every branch (audit R30): scope, filters, sort, count
+        # and skip/limit all run on the same filter, so the total is the true
+        # eligible count and page N is rows N*limit.. -- not the same capped
+        # 500 every time.
+        filt = repo.list_filter(
+            None if customer_id else active_store,
+            from_date=from_date,
+            to_date=to_date,
+            status=status.value if status else None,
+        )
+        clauses = [filt]
         if customer_id:
+            clauses.append({"customer_id": customer_id})
             # Store-scope: a store-level role must not enumerate a customer's
             # orders from OTHER stores via ?customer_id (cross-store IDOR).
             # Cross-store roles (ADMIN/AREA_MANAGER/SUPERADMIN) are unaffected.
-            from ...dependencies import filter_docs_by_store
+            from ...dependencies import user_store_scope
 
-            orders = filter_docs_by_store(orders, current_user)
+            is_cross, stores = user_store_scope(current_user)
+            if not is_cross:
+                clauses.append({"store_id": {"$in": sorted(stores or [])}})
+        if _horizon is not None:
+            # The exact instant, on both field shapes (the from_date clamp
+            # above is whole IST days; this keeps the window to the second).
+            clauses.append(
+                {"$or": [{"created_at": {"$gte": _horizon}}, {"createdAt": {"$gte": _horizon}}]}
+            )
+        query = {"$and": clauses}
+        # strict reads: a failed read is a 503, never an empty list / total 0.
+        try:
+            total = repo.count(query, strict=True)
+            orders = repo.find_many(
+                query, sort=repo.LIST_SORT, skip=skip, limit=limit, strict=True
+            )
+        except Exception as exc:  # noqa: BLE001 -- any read fault
+            raise HTTPException(status_code=503, detail=ORDERS_UNAVAILABLE) from exc
 
         # Convert to frontend format (camelCase)
         from ...utils.pagination import paginate
@@ -130,7 +124,7 @@ async def list_orders(
         _stamp_status_actor_names(orders)
         orders_formatted = [order_to_frontend(o, current_user) for o in orders]
         page = (skip // limit) + 1 if limit > 0 else 1
-        result = paginate(orders_formatted, page=page, page_size=limit)
+        result = paginate(orders_formatted, page=page, page_size=limit, total=total)
         result["orders"] = result["data"]  # backward compat
         return result
 
@@ -169,8 +163,8 @@ async def get_pending_deliveries(
     40 days is the row staff most need, and both ways of reaching it stay open.
     Scanning the job card reads GET /orders/{order_id}, a single-record lookup
     with no window at all; typing the customer's name or number here resolves to
-    ONE customer and lifts the window entirely through the SAME
-    ``_query_names_one_customer`` exemption GET /orders/search uses. What the
+    ONE customer and lifts the window for THAT customer's own orders (D152)
+    through the SAME ``_search_orders_in_horizon`` GET /orders/search uses. What the
     horizon removes is the unbounded BROWSE -- scrolling the whole shelf's
     history -- which is the exfiltration surface the rule exists for. ADMIN and
     SUPERADMIN keep the full queue (is_unrestricted).
@@ -182,24 +176,21 @@ async def get_pending_deliveries(
         from ...services.data_horizon import drop_rows_before_horizon
 
         needle = (q or "").strip()
-        if needle:
-            orders = [
-                o
-                for o in (repo.search_orders(needle, active_store) or [])
-                if o.get("status") in DELIVERABLE_STATUSES
-            ]
-            # A fuzzy fragment ("ra", "ORD") is still BROWSING and stays
-            # clamped. Resolving the query to one customer -- rather than
-            # trusting the shape of the string -- is what stops a one-character
-            # search from becoming the way out of the window.
-            customer_scoped = _query_names_one_customer(needle, active_store)
-        else:
-            orders = repo.find_ready_for_delivery(DELIVERABLE_STATUSES, active_store)
-            customer_scoped = False
+        try:  # every read is strict: an unreadable queue is never an empty one
+            if needle:
+                # The same search, horizon and named-customer exemption as
+                # GET /orders/search (_search_orders_in_horizon), on the queue.
+                orders = _search_orders_in_horizon(
+                    repo, needle, active_store, current_user, statuses=DELIVERABLE_STATUSES
+                )
+            else:
+                orders = drop_rows_before_horizon(
+                    repo.find_ready_for_delivery(DELIVERABLE_STATUSES, active_store),
+                    current_user,
+                )
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail="Could not read the delivery queue - try again.") from exc
 
-        orders = drop_rows_before_horizon(
-            orders, current_user, customer_scoped=customer_scoped
-        )
         _stamp_status_actor_names(orders)
         orders_formatted = [order_to_frontend(o, current_user) for o in orders]
         return {"orders": orders_formatted}
@@ -243,9 +234,9 @@ async def get_overdue_orders(
     return {"orders": []}
 
 
-def _query_names_one_customer(q: str, store_id: Optional[str]) -> bool:
-    """True when this search string identifies ONE customer -- the owner's
-    named-lookup exemption to the 30-day browse horizon.
+def _named_customer_id(q: str, store_id: Optional[str]) -> Optional[str]:
+    """The customer_id of the ONE customer this search string names, else
+    None -- the owner's named-lookup exemption to the 30-day browse horizon.
 
     Two conditions, both required:
       1. the customer search resolves to exactly ONE record, and
@@ -257,44 +248,76 @@ def _query_names_one_customer(q: str, store_id: Optional[str]) -> bool:
     match against the returned record makes the exemption depend on the query
     naming a person rather than on the size of the customer book.
 
-    Fail-CLOSED: any error means "not a named lookup". An exemption that opens
-    on an exception is not an exemption.
+    The customer read is STRICT and a missing repository raises too (PR #1448
+    review X1): a read that FAILED is not "this names nobody", which would
+    quietly clamp the person at the counter to 30 days and answer 200 [].
+    The caller turns the raise into the same 503 its order read gives. No
+    match, an ambiguous match, or a record without a customer_id is None
+    (fail-CLOSED: no exemption).
     """
-    try:
-        needle = (q or "").strip().lower()
-        if len(needle) < 2:
-            return False
-        repo = get_customer_repository()
-        if repo is None:
-            return False
-        hits = repo.search_customers(q, store_id) or []
-        if len(hits) != 1:
-            return False
-        c = hits[0]
-        digits = "".join(ch for ch in needle if ch.isdigit())
-        for key in ("name", "mobile", "phone", "email"):
-            v = str(c.get(key) or "").lower()
-            if not v:
-                continue
-            if needle in v:
-                return True
-            if (
-                digits
-                and len(digits) >= 6
-                and digits in "".join(ch for ch in v if ch.isdigit())
-            ):
-                return True
-        # A family member (patients[].name / .mobile) names the account too.
-        for p in c.get("patients") or []:
-            if not isinstance(p, dict):
-                continue
-            for key in ("name", "mobile"):
-                v = str(p.get(key) or "").lower()
-                if v and needle in v:
-                    return True
-        return False
-    except Exception:  # noqa: BLE001 -- never let the exemption fail OPEN
-        return False
+    needle = (q or "").strip().lower()
+    if len(needle) < 2:
+        return None
+    repo = get_customer_repository()
+    if repo is None:
+        raise RuntimeError("customer repository unavailable")
+    # Two rows are enough to tell "exactly one" from "more than one".
+    hits = repo.search_customers(q, store_id, limit=2, strict=True)
+    if len(hits) != 1:
+        return None
+    c = hits[0]
+    cid = c.get("customer_id")
+    if not cid:
+        return None
+    digits = "".join(ch for ch in needle if ch.isdigit())
+    for key in ("name", "mobile", "phone", "email"):
+        v = str(c.get(key) or "").lower()
+        if not v:
+            continue
+        if needle in v:
+            return cid
+        if (
+            digits
+            and len(digits) >= 6
+            and digits in "".join(ch for ch in v if ch.isdigit())
+        ):
+            return cid
+    # A family member (patients[].name / .mobile) names the account too.
+    for p in c.get("patients") or []:
+        if not isinstance(p, dict):
+            continue
+        for key in ("name", "mobile"):
+            v = str(p.get(key) or "").lower()
+            if v and needle in v:
+                return cid
+    return None
+
+
+def _search_orders_in_horizon(repo, q, store_id, current_user, statuses=None):
+    """THE order search under the 30-day browse horizon (owner ruling
+    2026-09-01), for GET /orders/search and the delivery counter's ?q=.
+
+    Searching "ORD" or a two-letter fragment is BROWSING and is clamped. A
+    query that resolves to exactly ONE customer (_named_customer_id) lifts the
+    window for THAT customer's own orders only (lead decision D152): the word
+    matcher also finds other people's orders ("kumar" -> "Ravi Kumar" when it
+    names "Kumar Opticals"), and those stay inside the window. ADMIN and
+    SUPERADMIN have no window, so their search never reads the customer book.
+    The horizon is IN the query (newest first, before the 100-row page); the
+    row filter after it is the same rule again, kept as the guard. Every read
+    raises on failure; the caller answers 503.
+    """
+    from ...services.data_horizon import drop_rows_before_horizon, horizon_start
+
+    since = horizon_start(current_user)
+    own = _named_customer_id(q, store_id) if since is not None else None
+    rows = repo.search_orders(
+        q, store_id, since=since, statuses=statuses, own_customer_id=own
+    ) or []
+    return [
+        r for r in rows
+        if (own and r.get("customer_id") == own) or drop_rows_before_horizon([r], current_user)
+    ]
 
 
 @router.get("/search")
@@ -308,21 +331,10 @@ async def search_orders(
     active_store = _order_shop(store_id, current_user)
 
     if repo is not None:
-        from ...services.data_horizon import drop_rows_before_horizon
-
-        orders = repo.search_orders(q, active_store)
-        # 30-day browse horizon (owner ruling 2026-09-01), with the owner's
-        # named-lookup exemption. Searching "ORD" or a two-letter fragment is
-        # BROWSING and is clamped; a query that resolves to exactly ONE customer
-        # is the person the staff member is serving, and their whole history is
-        # exactly what the exemption is for. Resolving it -- rather than
-        # trusting the shape of the string -- is what stops a one-character
-        # search from becoming the way out of the window.
-        orders = drop_rows_before_horizon(
-            orders,
-            current_user,
-            customer_scoped=_query_names_one_customer(q, active_store),
-        )
+        try:
+            orders = _search_orders_in_horizon(repo, q, active_store, current_user)
+        except Exception as exc:  # noqa: BLE001 -- a failed read is not "no match"
+            raise HTTPException(status_code=503, detail="Could not search orders - try again.") from exc
         _stamp_status_actor_names(orders)
         orders_formatted = [order_to_frontend(o, current_user) for o in orders]
         return {"orders": orders_formatted}

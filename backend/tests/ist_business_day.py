@@ -3,7 +3,7 @@
 THE TRAP THIS EXISTS TO CLOSE
 =============================
 The box (laptop, Railway, the CI runner) runs on UTC. Almost everything IMS
-STORES is stamped in that frame -- ``datetime.now()`` / ``datetime.utcnow()``,
+STORES is stamped in that frame -- ``utc_now_naive()`` (RUN-02),
 naive, UTC wall clock. Almost everything IMS ASKS FOR is an IST BUSINESS DAY:
 a till session's expense window, a /sales report's from_date/to_date, the date
 a courier is told an order was placed, a vendor's month-to-date spend.
@@ -15,8 +15,10 @@ back is asking for a day its own row is not in. It passes all day and fails
 every night, which is exactly how CI went red from 00:00 to 05:30 IST while the
 production code was correct.
 
-Seed with ``datetime.now()`` -- that IS the stored frame, and changing it would
-make the fixture lie about production. Then convert with the helpers here to
+Seed with ``api.utils.event_time.utc_now_naive()`` -- that IS the stored frame
+(RUN-02). Plain ``datetime.now()`` only equals it on a UTC host; on the IST
+office PC it is 5h30m ahead and a fixture seeded with it lands on the wrong
+IST day or month after 18:30 IST (F-TZ-1). Then convert with the helpers here to
 say which BUSINESS day you mean.
 
 WHY THIS DOES NOT IMPORT ``api.utils.ist``
@@ -41,7 +43,7 @@ def business_now() -> datetime:
 
     Use for the year/month a report windows on (``?year=&month=``), or any
     "what day is it, in the shop" question. NOT for seeding ``created_at`` --
-    that is stored in the naive-UTC frame, so seed it with ``datetime.now()``.
+    that is stored in the naive-UTC frame, so seed it with ``utc_now_naive()``.
     """
     return datetime.now(timezone.utc).replace(tzinfo=None) + IST_OFFSET
 
