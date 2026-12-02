@@ -2229,7 +2229,12 @@ def _settle_discard(db, op: dict, audit_repo, delete: bool = False) -> Optional[
     stays PENDING and the next call carries on from where this one stopped.
 
     * ``delete``: remove the draft -- only the exact version the operation
-      recorded, and only while it is a DRAFT.
+      recorded, and only while it is a DRAFT. The caller is then told of a
+      removal only when ITS delete removed the draft (F-1415-S): a draft
+      already gone was removed by another request -- whose record this one
+      may still finish and log, under that request's actor -- so this one
+      answers None (the reply says discarded: 0), never counting a removal it
+      did not make while a newer draft of the employee is still there.
     * the draft is still there unchanged: not removed yet (None, PENDING).
     * the same row was approved or rewritten by a rerun: this discard never
       happened (CANCELLED, no audit row).
@@ -2241,8 +2246,14 @@ def _settle_discard(db, op: dict, audit_repo, delete: bool = False) -> Optional[
     ops = db.get_collection(DISCARDS)
     snap = op.get("snapshot") or {}
     key = _row_key(op)
+    removed_here = True
     if delete:
-        payroll.delete_one({**key, "status": "DRAFT", "updated_at": op.get("version")})
+        removed_here = bool(
+            payroll.delete_one(
+                {**key, "status": "DRAFT", "updated_at": op.get("version")}
+            ).deleted_count
+        )
+    gone = {"employee_id": op.get("employee_id"), "employee_name": op.get("employee_name")}
     now = payroll.find_one(key)
     # A row with another payroll_id is a NEW draft run after this one was
     # removed; this discard's draft is gone all the same.
@@ -2262,8 +2273,8 @@ def _settle_discard(db, op: dict, audit_repo, delete: bool = False) -> Optional[
     if ops.find_one(
         {"_id": op["_id"], "audit_id": op["audit_id"], "state": {"$ne": "CANCELLED"}}
     ) is None:
-        if _audit_written(audit_repo, op["audit_id"]):
-            return {"employee_id": op.get("employee_id"), "employee_name": op.get("employee_name")}
+        if removed_here and _audit_written(audit_repo, op["audit_id"]):
+            return gone
         return None
 
     month, year = op.get("month"), op.get("year")
@@ -2315,7 +2326,7 @@ def _settle_discard(db, op: dict, audit_repo, delete: bool = False) -> Optional[
         {"_id": op["_id"], "audit_id": op["audit_id"], "state": "PENDING"},
         {"$set": {"state": "DONE", "settled_at": datetime.utcnow()}},
     )
-    return {"employee_id": op.get("employee_id"), "employee_name": op.get("employee_name")}
+    return gone if removed_here else None
 
 
 def _audit_written(audit_repo, log_id: str) -> bool:
