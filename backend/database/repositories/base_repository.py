@@ -153,12 +153,14 @@ class BaseRepository(ABC, Generic[T]):
             print(f"Error creating {self.entity_name}: {e}")
             return None
 
-    def find_by_id(self, id: str) -> Optional[Dict]:
+    def find_by_id(self, id: str, *, strict: bool = False) -> Optional[Dict]:
         """
         Find document by ID
 
         Args:
             id: Document ID
+            strict: a read error RAISES instead of reading as "not found"
+                (the default keeps the historical fail-soft None)
 
         Returns:
             Document or None
@@ -166,6 +168,8 @@ class BaseRepository(ABC, Generic[T]):
         try:
             return self._clean_id(self.collection.find_one({self.id_field: id}))
         except Exception as e:
+            if strict:
+                raise
             print(f"Error finding {self.entity_name}: {e}")
             return None
 
@@ -188,6 +192,7 @@ class BaseRepository(ABC, Generic[T]):
 
         Args:
             filter: MongoDB filter
+            strict: a read error RAISES instead of reading as "no match"
 
         Returns:
             Document or None
@@ -220,6 +225,7 @@ class BaseRepository(ABC, Generic[T]):
             sort: Sort specification [(field, direction)]
             skip: Number to skip
             limit: Maximum to return
+            strict: a read error RAISES instead of reading as an empty list
 
         Returns:
             List of documents
@@ -332,6 +338,7 @@ class BaseRepository(ABC, Generic[T]):
 
         Args:
             filter: MongoDB filter
+            strict: a read error RAISES instead of counting as zero
 
         Returns:
             Count

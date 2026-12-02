@@ -139,7 +139,8 @@ export function TasksChecklistPage() {
           <Loader2 className="w-8 h-8 animate-spin text-bv-red-600" />
         </div>
       ) : checklistQ.isError ? (
-        // A failed read must never look like a checklist nobody has ticked.
+        // R26: a failed read must never look like a checklist nobody has ticked
+        // (nor like "nothing selected").
         <div role="alert" className="s-section flex items-center gap-2" style={{ padding: 12, background: 'var(--err-50)' }}>
           <AlertTriangle className="w-5 h-5" style={{ color: 'var(--err)' }} />
           <span style={{ color: 'var(--err)' }}>This checklist could not be loaded. Nothing was changed.</span>
