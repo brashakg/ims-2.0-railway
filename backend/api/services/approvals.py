@@ -1227,11 +1227,12 @@ class ApprovalEngine:
                 raise
             return None
 
-    def _unread(self, exc: Exception) -> List[Dict[str, Any]]:
+    def _unread(self, exc: Exception, strict: Optional[bool] = None) -> List[Dict[str, Any]]:
         """A list of requests that could not be read: a strict engine raises
         (the routes answer 503 -- an empty inbox would say nothing waits); a
-        lenient one answers no rows, as before."""
-        if self._strict:
+        lenient one answers no rows, as before. ``strict`` overrides the
+        engine's setting for one call (pending_count)."""
+        if self._strict if strict is None else strict:
             raise exc
         return []
 
@@ -1256,6 +1257,8 @@ class ApprovalEngine:
         store_ids: Optional[List[str]] = None,
         status: Optional[str] = None,
         limit: int = 100,
+        *,
+        strict: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """Pending/history inbox for an approver. HQ roles (ADMIN/SUPERADMIN) see
         every store; STORE/AREA managers are scoped to ``store_ids``. A
@@ -1265,7 +1268,7 @@ class ApprovalEngine:
         answers no rows."""
         coll = self._coll()
         if coll is None:
-            return self._unread(RuntimeError("approval store unavailable"))
+            return self._unread(RuntimeError("approval store unavailable"), strict)
         q: Dict[str, Any] = {}
         if status and status.upper() != "ALL":
             q["status"] = status.upper()
@@ -1283,7 +1286,7 @@ class ApprovalEngine:
         try:
             rows = list(coll.find(q, {"_id": 0}).sort("created_at", -1).limit(int(limit)))
         except Exception as e:  # noqa: BLE001
-            return self._unread(e)
+            return self._unread(e, strict)
         self._record_trail(rows)
         return [_jsonable(r) for r in rows]
 
@@ -1302,8 +1305,21 @@ class ApprovalEngine:
         self._record_trail(rows)
         return [_jsonable(r) for r in rows]
 
-    def pending_count(self, approver_roles: List[str], store_ids: Optional[List[str]] = None) -> int:
-        rows = self.list_inbox(approver_roles, store_ids, status="REQUESTED", limit=500)
+    def pending_count(
+        self, approver_roles: List[str], store_ids: Optional[List[str]] = None
+    ) -> Optional[int]:
+        """How many requests wait for this approver, or None when the list
+        could not be read (F-1411-D): a failed read is UNKNOWN, never 0 -- a
+        badge showing 0 says nothing waits. A strict engine raises, as its
+        list does. Counts at most 500 (the inbox read's cap)."""
+        try:
+            rows = self.list_inbox(
+                approver_roles, store_ids, status="REQUESTED", limit=500, strict=True
+            )
+        except Exception:  # noqa: BLE001
+            if self._strict:
+                raise
+            return None
         return len(rows)
 
     # --- expiry ------------------------------------------------------------

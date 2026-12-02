@@ -126,12 +126,19 @@ class _DuplicateKeyError(Exception):
     pass
 
 
+def _get(doc, key):
+    """A dotted path, as Mongo reads it (missing -> None)."""
+    for part in key.split("."):
+        doc = doc.get(part) if isinstance(doc, dict) else None
+    return doc
+
+
 def _match(doc, filter_) -> bool:
     if not filter_:
         return True
     for k, expected in filter_.items():
         if isinstance(expected, dict):
-            actual = doc.get(k)
+            actual = _get(doc, k)
             for op, op_val in expected.items():
                 if op == "$type":
                     if actual is None:
@@ -145,7 +152,7 @@ def _match(doc, filter_) -> bool:
                 else:
                     return False
         else:
-            if doc.get(k) != expected:
+            if _get(doc, k) != expected:
                 return False
     return True
 
@@ -830,14 +837,28 @@ class _FakeStockRepoPerStore:
         return None
 
 
+class DuplicateKeyError(Exception):
+    """Matched by class name, as BaseRepository.create does."""
+
+
 class _FakeTaskRepo:
+    """No active task is ever reported (as after an admin closed it); a fixed
+    task_id is the _id, so a second insert of it is refused, as in Mongo."""
+
     def __init__(self):
         self.created = []
 
     def find_many(self, q):
         return []
 
-    def create(self, task):
+    def find_by_id(self, task_id):
+        return next((t for t in self.created if t["task_id"] == task_id), None)
+
+    def create(self, task, raise_on_duplicate=False):
+        if self.find_by_id(task["task_id"]) is not None:
+            if raise_on_duplicate:
+                raise DuplicateKeyError("E11000 duplicate key")
+            return None
         self.created.append(task)
         return task
 
@@ -1469,6 +1490,34 @@ def test_mismatch_task_raised_again_when_the_first_attempt_was_lost(wired, monke
     assert len(task_repo.created) == 1
 
 
+def test_two_sweeps_at_once_raise_one_mismatch_task_and_both_stamp(wired, monkeypatch):
+    """F-1444-A: two raisers that both read the order before either stamped
+    it (a SUPERADMIN run-now over the hourly tick, a deploy rollover) and both
+    passed the read-then-write dedupe. The fixed per-episode id makes the
+    database refuse the copy; the refused raiser still stamps task_raised
+    (the task exists), so the sweep stops feeding."""
+    import api.dependencies as deps
+
+    payload = _charged(7111, total="950.00")
+    real_raise = shopify_ingest._raise_total_mismatch_task
+    monkeypatch.setattr(shopify_ingest, "_raise_total_mismatch_task", lambda *a, **k: None)
+    _book(wired, payload)
+    monkeypatch.setattr(shopify_ingest, "_raise_total_mismatch_task", real_raise)
+    task_repo = _FakeTaskRepo()
+    monkeypatch.setattr(deps, "get_task_repository", lambda: task_repo)
+    doc = wired["orders"].find_one({"shopify_order_id": "7111"})
+    assert not doc["shopify_totals_check"].get("task_raised")
+
+    shopify_ingest._raise_total_mismatch_task(wired["db"], dict(doc))  # sweep 1
+    wired["orders"].update_one({"order_id": doc["order_id"]},
+                               {"$unset": {"shopify_totals_check.task_raised": ""}})
+    shopify_ingest._raise_total_mismatch_task(wired["db"], dict(doc))  # sweep 2, same read
+    assert [t["task_id"] for t in task_repo.created] == [
+        f"TSK-TMM-{doc['order_id']}-E0-95000-99900"]
+    after = wired["orders"].find_one({"order_id": doc["order_id"]})
+    assert after["shopify_totals_check"]["task_raised"] is True
+
+
 # ---------------------------------------------------------------------------
 # A Shopify order edit before dispatch (orders/updated) re-reads the check
 # from current_total_price, which follows the edit, and the COD courier gate
@@ -1536,14 +1585,48 @@ def test_more_edits_keep_one_task_and_an_edit_back_clears_the_gate(wired, monkey
     _edit(wired, payload, "600.00", minute=1)
     order = _edit(wired, payload, "650.00", minute=2)
     assert order["shopify_totals_check"]["shopify_total"] == 650.0
-    # The existing dedupe: one task per order (the fake repo reports no
-    # active task, as after an admin closed it).
-    assert len(_mismatch_tasks(task_repo, order)) == 1
+    # F-1444-A: one task per mismatch EPISODE. The Rs 600 task was closed
+    # (the fake repo reports no active task), so the different Rs 650
+    # mismatch raises its own task under its own id: a lost alert is worse
+    # than a duplicate.
+    tasks = _mismatch_tasks(task_repo, order)
+    oid = order["order_id"]
+    assert [t["task_id"] for t in tasks] == [
+        f"TSK-TMM-{oid}-E1-60000-109800", f"TSK-TMM-{oid}-E2-65000-109800"]
+    assert order["shopify_totals_check"]["task_raised"] is True
+    # The same Rs 650 body delivered again is the same episode: no third.
+    _edit(wired, payload, "650.00", minute=3)
+    assert len(_mismatch_tasks(task_repo, order)) == 2
 
-    order = _edit(wired, payload, "1098.00", minute=3)
+    order = _edit(wired, payload, "1098.00", minute=4)
     assert order["shopify_totals_check"]["status"] == "MATCH"
     assert cod_collectable(order) == 1098.0
-    assert len(_mismatch_tasks(task_repo, order)) == 1
+    assert len(_mismatch_tasks(task_repo, order)) == 2
+
+
+def test_a_pair_seen_before_is_a_new_episode_after_another_state(wired, monkeypatch):
+    """1397-P1 of PR #1444's review: a mismatch pair that comes BACK after a
+    different pair (or a MATCH) in between, its first task closed, is a new
+    episode with its own task; a fixed id per pair alone met the closed old
+    task and stamped task_raised with no open task (the alert lost). The
+    fake repo reports no active task, as after an admin closed each one."""
+    payload, order, task_repo = _cod_booked(wired, monkeypatch, 7122)
+    oid = order["order_id"]
+    _edit(wired, payload, "600.00", minute=1)  # episode 1 (closed)
+    _edit(wired, payload, "650.00", minute=2)  # episode 2 (closed)
+    order = _edit(wired, payload, "600.00", minute=3)  # Rs 600 again
+    assert [t["task_id"] for t in _mismatch_tasks(task_repo, order)] == [
+        f"TSK-TMM-{oid}-E1-60000-109800", f"TSK-TMM-{oid}-E2-65000-109800",
+        f"TSK-TMM-{oid}-E3-60000-109800"]
+    assert order["shopify_totals_check"]["task_raised"] is True
+
+    _edit(wired, payload, "1098.00", minute=4)  # MATCH keeps the count
+    order = _edit(wired, payload, "600.00", minute=5)  # and Rs 600 once more
+    assert order["shopify_totals_check"]["episode"] == 4
+    assert len(_mismatch_tasks(task_repo, order)) == 4
+    # The same body again is the same run: no fifth.
+    _edit(wired, payload, "600.00", minute=6)
+    assert len(_mismatch_tasks(task_repo, order)) == 4
 
 
 @pytest.mark.parametrize("status,over", [

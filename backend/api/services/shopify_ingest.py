@@ -438,12 +438,23 @@ def _raise_total_mismatch_task(db, order: Dict[str, Any]) -> None:
     order_ref = order.get("order_number") or order.get("shopify_order_id")
     try:
         from ..dependencies import get_task_repository
-        from .task_triggers import _person_holding, active_tasks, create_system_task
+        from .task_triggers import _person_holding, create_system_task, task_on_worklist
 
         repo = get_task_repository()
         ref = f"online_total_mismatch:{order_id}"
+        # ONE id per mismatch EPISODE (this order, the episode number the
+        # re-check gives an unbroken run of one pair of totals, that pair),
+        # the insert-once rule (D128(1)): two sweeps at once raise it once,
+        # the database refusing the copy. A later mismatch is a new episode
+        # with its own id, even a pair seen before, so it is never swallowed
+        # by a closed old task (online_order_mapper._edit_recheck).
+        task_id = (
+            f"TSK-TMM-{order_id}-E{int(check.get('episode') or 0)}"
+            f"-{_paise(check.get('shopify_total'))}-{_paise(check.get('ims_total'))}"
+        )
         created = create_system_task(
             repo,
+            task_id=task_id,
             title=f"Online order {order_ref}: IMS total differs from what Shopify charged",
             description=(
                 f"Shopify charged Rs {check['shopify_total']:.2f}; the IMS invoice is "
@@ -460,9 +471,22 @@ def _raise_total_mismatch_task(db, order: Dict[str, Any]) -> None:
             assigned_to=_person_holding("ADMIN", None, any_store=True),
             extra={"link": "/online-store/orders", "payload": {"order_id": order_id}},
         )
-        if created or active_tasks(repo, ref):
+        # Refused as a duplicate = the task exists: stamp it all the same so
+        # the sweep stops feeding (never an endless retry). Stamped ONLY on
+        # the episode handled here: a raiser working from an old read must
+        # not mark a newer episode (written meanwhile, its own raise failed)
+        # as alerted -- that stamp matches nothing and the sweep raises it.
+        if task_on_worklist(repo, created, ref, task_id):
+            episode = int(check.get("episode") or 0)
             db.get_collection("orders").update_one(
-                {"order_id": order_id}, {"$set": {"shopify_totals_check.task_raised": True}}
+                {
+                    "order_id": order_id,
+                    "shopify_totals_check.status": "MISMATCH",
+                    "shopify_totals_check.episode": episode if episode else {"$in": [None, 0]},
+                    "shopify_totals_check.shopify_total": check.get("shopify_total"),
+                    "shopify_totals_check.ims_total": check.get("ims_total"),
+                },
+                {"$set": {"shopify_totals_check.task_raised": True}},
             )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
