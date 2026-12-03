@@ -1314,7 +1314,7 @@ export function CatalogManagerPage({
                           <button
                             type="button"
                             onClick={() => setPurgeIds(ids)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-600 bg-white px-2.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-red-600 bg-white px-2.5 text-xs font-medium text-red-700 hover:bg-red-50"
                           >
                             <Trash2 className="h-3.5 w-3.5" /> Delete permanently
                           </button>
@@ -1323,7 +1323,7 @@ export function CatalogManagerPage({
                           <button
                             type="button"
                             onClick={() => openEditor(it, '#images')}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-800 hover:bg-gray-50"
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-800 hover:bg-gray-50"
                           >
                             <ImagePlus className="h-3.5 w-3.5" /> Add photo
                           </button>
@@ -1331,7 +1331,7 @@ export function CatalogManagerPage({
                           <button
                             type="button"
                             onClick={() => openEditor(it)}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-800 hover:bg-gray-50"
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-gray-300 px-2.5 text-xs font-medium text-gray-800 hover:bg-gray-50"
                           >
                             <Pencil className="h-3.5 w-3.5" /> Edit
                           </button>
