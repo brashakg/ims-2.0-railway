@@ -2206,6 +2206,11 @@ def _guard_catalog_pricing(product: "ProductCreateInput") -> tuple:
         raise HTTPException(status_code=400, detail=problem)
 
     category_code = product.category.value
+    # A clip-on set / loose clip (D156): the forced HSN and its rate, whatever
+    # was typed -- the same rule the spine's door applies.
+    clip = _pm.clip_hsn_on_edit(category_code, {}, attrs)
+    if clip:
+        return clip.get("gst_rate", product.gst_rate), clip["hsn_code"]
     if product.gst_rate is not None:
         gst_rate = product.gst_rate
     else:
@@ -2698,6 +2703,15 @@ async def update_catalog_product(
         existing["hsn_code"] = product.hsn_code
     if product.gst_rate is not None:
         existing["gst_rate"] = product.gst_rate
+    # The clip-on HSN rule (D156) on what the twin ends up with; it travels
+    # to the spine below like a typed HSN.
+    clip_hsn = _pm.clip_hsn_on_edit(
+        existing.get("category"),
+        pre_edit.get("attributes"),
+        existing.get("attributes"),
+        product.hsn_code,
+    )
+    existing.update(clip_hsn)
     if product.pricing:
         # Merge the incoming pricing onto the existing block, then enforce the
         # non-negotiable MRP >= offer_price rule on the EFFECTIVE post-merge
@@ -3031,9 +3045,9 @@ async def update_catalog_product(
             if "discount_category" in _sent:
                 _tier = _pricing.get("discount_category")
                 _patch["discount_category"] = _tier.upper() if isinstance(_tier, str) else _tier
-            if product.hsn_code is not None or category_changed:
+            if product.hsn_code is not None or category_changed or clip_hsn:
                 _patch["hsn_code"] = existing.get("hsn_code")
-            if product.gst_rate is not None or category_changed:
+            if product.gst_rate is not None or category_changed or clip_hsn:
                 _patch["gst_rate"] = existing.get("gst_rate")
             if product.is_active is not None:
                 _patch["is_active"] = existing.get("is_active")

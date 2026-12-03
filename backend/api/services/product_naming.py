@@ -33,6 +33,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional
 
+from .gst_rates import is_clip_on_frame
+
 # Google truncates a page <title> around 60-70 chars; a display name on a bill
 # stays readable well under that. 70 is the shared hard ceiling.
 MAX_NAME_LEN = 70
@@ -634,6 +636,10 @@ def build_model_title(product: Dict[str, Any]) -> str:
     core = model_number_line(product)
     if not core:
         core = resolve_category_word(product.get("category"))
+    # A frame sold with its clip(s) in the box says so (D156); no other title
+    # changes.
+    if is_clip_on_frame(product.get("category"), _attrs(product)) and not _words_inside("Clip-On", core):
+        core = f"{core} Clip-On"
     return _clamp(_smart_title(core), MAX_NAME_LEN)
 
 

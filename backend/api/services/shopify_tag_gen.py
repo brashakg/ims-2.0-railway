@@ -55,6 +55,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .gst_rates import CLIP_ON_IN_BOX
+
 # ---------------------------------------------------------------------------
 # Value slugifier -- a byte-for-byte port of BVI slugifyTagValue()
 # (ecommerce/src/lib/categoryAttributes.ts): lower-case, collapse every run of
@@ -134,6 +136,15 @@ _EYEWEAR_FRAME: Tuple[Tuple[str, str], ...] = _UNIVERSAL + (
     ("lens_size", "framesize"),         # generateTags framesize_ fallback (frameSize)
     ("bridge_width", "bridge"),         # generateTags bridge_ fallback
     ("temple_length", "templelength"),  # generateTags templelength_ fallback
+)
+
+# A FRAME (not readers) adds its clip-on set (D156): clipon_yes for a boxed
+# set (only -- 'Clip-ready' emits nothing) and one clip_<type> per clip.
+_FRAME: Tuple[Tuple[str, str], ...] = _EYEWEAR_FRAME + (
+    ("clip_on", "clipon"),
+    ("clip_1", "clip"),
+    ("clip_2", "clip"),
+    ("clip_3", "clip"),
 )
 
 # Eyewear SUNGLASS = frame base + the sunglass lens split (BVI SUNGLASSES adds
@@ -219,7 +230,7 @@ _MINIMAL: Tuple[Tuple[str, str], ...] = _UNIVERSAL
 # (that still resolves to a known IMS category) falls back to _MINIMAL;
 # SERVICES intentionally emits no tags.
 _CATEGORY_TAG_MAP: Dict[str, Tuple[Tuple[str, str], ...]] = {
-    "FRAME": _EYEWEAR_FRAME,
+    "FRAME": _FRAME,
     "SUNGLASS": _EYEWEAR_SUN,
     "READING_GLASSES": _EYEWEAR_FRAME,
     "SMARTGLASSES": _EYEWEAR_SUN,
@@ -310,6 +321,8 @@ def generate_attribute_tags(
                 if prefix == "brand"
                 else slugify_tag_value(raw)
             )
+            if prefix == "clipon":
+                value = "yes" if value == slugify_tag_value(CLIP_ON_IN_BOX) else ""
             if not value:
                 continue
             if prefix == "polarization":
@@ -370,19 +383,23 @@ def merge_tag_lists(
 # ---------------------------------------------------------------------------
 
 POLARIZED_TAG = "polarization_yes"
+CLIPON_TAG = "clipon_yes"
+# Tags a listing keeps only when EVERY colour carries them (listing_tags).
+EVERY_COLOUR_TAGS = (POLARIZED_TAG, CLIPON_TAG)
 ARRIVAL_PREFIX = "arrived_"
 
 
 def listing_tags(tag_lists: Sequence[Sequence[Any]]) -> List[str]:
     """The tags of ONE listing made of several products (a model's colours /
-    sizes): their union, except ``polarization_yes``, which stays only when
-    EVERY one of them carries it -- a listing is in 'Polarized ...' only when
-    all its colours are polarized. The per-colour truth rides each variant's
-    own polarization metafield. Pure."""
+    sizes): their union, except EVERY_COLOUR_TAGS (``polarization_yes``,
+    ``clipon_yes``), each kept only when EVERY one of them carries it -- a
+    listing is in 'Polarized ...' / 'Clip-On ...' only when all its colours
+    are. The per-colour truth rides each variant's own metafields. Pure."""
     lists = [merge_tag_lists(t, []) for t in tag_lists]
     out = merge_tag_lists([t for ts in lists for t in ts], [])
-    if lists and not all(POLARIZED_TAG in ts for ts in lists):
-        out = [t for t in out if t != POLARIZED_TAG]
+    for tag in EVERY_COLOUR_TAGS:
+        if lists and not all(tag in ts for ts in lists):
+            out = [t for t in out if t != tag]
     return out
 
 

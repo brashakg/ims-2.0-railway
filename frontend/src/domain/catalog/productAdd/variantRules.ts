@@ -39,6 +39,9 @@ const VARIANT_COPY_SILENT = new Set<string>([
   'brand_name', 'subbrand', 'label', 'model_no', 'model_name',
   'shape', 'frame_type', 'gender', 'warranty', 'country_of_origin',
   'usp_1', 'usp_2', 'blue_cut_lens', 'uv_protection',
+  // clip-on set or not (D156); the clip colours (clip_1..3) differ per frame
+  // colour, so they stay unclassified = cleared.
+  'clip_on',
   'lens_material', 'frame_material', 'temple_material',
   // optical lens (LS) model identity
   'index', 'coating', 'lens_category', 'add_on_1', 'add_on_2', 'add_on_3',

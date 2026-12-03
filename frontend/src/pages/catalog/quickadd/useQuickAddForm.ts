@@ -39,6 +39,7 @@ import {
   catalogDocToFormValues,
   dictionaryErrorField,
   fieldLabelFor,
+  forcedHsn,
   formValuesToCatalogUpdate,
   hsnImpliesCategoryRate,
   loadCategoryRegistry,
@@ -74,6 +75,7 @@ import { useProductImages } from './useProductImages';
 import { ApiError } from '../../../services/api/client';
 import { copyableSpecs, softWarnings as buildSoftWarnings } from './formHelpers';
 import { reorderApi } from '../../../services/api/inventory';
+import { resolveGstRate } from '../../../constants/gstRuntime';
 import { REORDER_LEVEL_ROLES } from '../../inventory/inventoryRoles';
 import { PURCHASE_ROLES } from '../../purchase/purchaseRoles';
 import { typedLevel, levelText, isLevelInputValid, LEVEL_INPUT_ERROR } from '../../../utils/reorderLevel';
@@ -404,6 +406,25 @@ export function useQuickAddForm() {
       setGstRate(gr);
     }
   }, [selectedCategory, isReviewMode]);
+
+  // Clip-on sets (D156): the server forces HSN 900410 on a frame with its
+  // clip(s) in the box or a Clip-On accessory whatever is typed, so the form
+  // shows it (and its rate); switching it off puts the category's back.
+  const clipHsn = forcedHsn(selectedCategory, attributes);
+  const clipHsnRef = useRef(clipHsn);
+  useEffect(() => {
+    const was = clipHsnRef.current;
+    clipHsnRef.current = clipHsn;
+    if (isReviewMode || clipHsn === was) return;
+    if (clipHsn) {
+      setHsnCode(clipHsn);
+      setGstRate(String(resolveGstRate(selectedCategory, clipHsn)));
+    } else if (selectedCategory) {
+      const { hsnCode: hc, gstRate: gr } = resolveHsnGst(selectedCategory);
+      if (hc) setHsnCode(hc);
+      setGstRate(gr);
+    }
+  }, [clipHsn, selectedCategory, isReviewMode]);
 
   // Does the HSN on the form still imply the rate the form is showing?
   // The rule itself lives in domain/catalog/productAdd/formModel.ts

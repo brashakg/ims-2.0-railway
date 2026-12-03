@@ -54,6 +54,11 @@ TECH_SPEC_ROWS: List[Tuple[str, str]] = [
     ("uv_protection", "UV Protection"),
     ("tint", "Tint"),
     ("blue_cut_lens", "Blue Cut Lens"),
+    # Clip-on sets (D156): per colour in the 'Colours and Sizes' table when
+    # the colours differ, a shared row when they do not.
+    ("clip_1", "Clip"),
+    ("clip_2", "Clip 2"),
+    ("clip_3", "Clip 3"),
     ("power", "Power"),
     ("base_curve", "Base Curve"),
     ("diameter", "Diameter"),
@@ -69,7 +74,7 @@ GENERAL_INFO_ROWS: List[Tuple[str, str]] = [
     ("model_no", "Model No"),
     ("model_name", "Model Name"),
     ("shape", "Shape"),
-    ("colour_code", "Frame Code"),
+    ("colour_code", "Colour Code"),
     ("frame_colour", "Frame Colour"),
     ("temple_colour", "Temple Colour"),
     ("lens_colour", "Lens Colour"),
