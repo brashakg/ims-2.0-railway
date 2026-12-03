@@ -254,15 +254,18 @@ def _self_signed(tmp_path, dns_name):
 
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, dns_name)])
-    now = datetime.datetime.now(datetime.timezone.utc)
+    # A FIXED validity window, never one read off the Python clock: OpenSSL
+    # checks it against the OS clock, so a window minted from a moved test
+    # clock (IMS_TEST_CLOCK, F-TZ-2) would be "not yet valid" to the server.
+    utc = datetime.timezone.utc
     cert = (
         x509.CertificateBuilder()
         .subject_name(name)
         .issuer_name(name)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(minutes=5))
-        .not_valid_after(now + datetime.timedelta(days=1))
+        .not_valid_before(datetime.datetime(2000, 1, 1, tzinfo=utc))
+        .not_valid_after(datetime.datetime(2099, 12, 31, tzinfo=utc))
         # The certificate names the HOSTNAME only - never the IP we dial.
         .add_extension(
             x509.SubjectAlternativeName([x509.DNSName(dns_name)]), critical=False
