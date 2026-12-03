@@ -51,7 +51,7 @@ export function ReviewQueueBar({
           type="button"
           onClick={onPrev}
           disabled={!canPrev || busy}
-          className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
+          className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
           aria-label="Previous review item"
           title="Previous (Alt+←)"
         >
@@ -64,7 +64,7 @@ export function ReviewQueueBar({
           type="button"
           onClick={onNext}
           disabled={busy}
-          className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
+          className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
           aria-label="Next review item"
           title="Next (Alt+→)"
         >

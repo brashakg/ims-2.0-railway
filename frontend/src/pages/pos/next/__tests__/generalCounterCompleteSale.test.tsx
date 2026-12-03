@@ -37,7 +37,7 @@
   Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true, writable: true });
 })();
 
-import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('../../../../context/AuthContext', () => ({
@@ -352,6 +352,32 @@ describe('the general counter browse grid', () => {
       MAX_PRODUCT_RESULTS,
     );
     expect(screen.getByText(new RegExp(`first ${MAX_PRODUCT_RESULTS}`))).toBeTruthy();
+  });
+});
+
+describe('F-1435-A: the counter grid controls are named and expose their state', () => {
+  it('category chips and handover choice say which is on; tiles lead with the product', () => {
+    productRows = [{ product_id: 'p-1', name: 'Titan Neo', sku: 'W1', mrp: 5000, offer_price: 4500 }];
+    sellableCounts = { 'p-1': 2 };
+    const { container } = renderCounter();
+
+    const group = screen.getByRole('group', { name: 'Browse by category' });
+    expect(within(group).getByRole('button', { name: 'All', pressed: true })).toBeTruthy();
+    const watches = within(group).getAllByRole('button', { pressed: false })[0];
+    fireEvent.click(watches);
+    expect(watches.getAttribute('aria-pressed')).toBe('true');
+    expect(within(group).getByRole('button', { name: 'All', pressed: false })).toBeTruthy();
+
+    expect(screen.getByRole('button', { name: 'Take away now', pressed: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Home delivery', pressed: false }));
+    expect(screen.getByRole('button', { name: 'Home delivery', pressed: true })).toBeTruthy();
+
+    expect(screen.getByRole('button', { name: 'Titan Neo, ₹4,500, 2 in stock' })).toBeTruthy();
+
+    const unnamed = ['button', 'textbox', 'spinbutton', 'combobox'].flatMap((role) =>
+      within(container).queryAllByRole(role, { name: (n: string) => !/[A-Za-z]/.test(n) }),
+    );
+    expect(unnamed.map((el) => el.outerHTML.slice(0, 100))).toEqual([]);
   });
 });
 

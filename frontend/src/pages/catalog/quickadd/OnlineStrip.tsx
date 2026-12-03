@@ -75,7 +75,7 @@ export function OnlineStrip({ form }: { form: QuickAddForm }) {
                       key={g}
                       type="button"
                       onClick={() => jumpToField(g)}
-                      className="inline-flex min-h-8 items-center rounded-full bg-amber-50 px-2.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                      className="inline-flex min-h-9 items-center rounded-full bg-amber-50 px-2.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
                     >
                       {label}
                     </button>

@@ -614,7 +614,7 @@ export function CatalogProductDrawer({
               type="button"
               onClick={onPrev}
               disabled={!onPrev}
-              className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
               aria-label="Previous product"
               title="Previous (←)"
             >
@@ -624,7 +624,7 @@ export function CatalogProductDrawer({
               type="button"
               onClick={onNext}
               disabled={!onNext}
-              className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100 disabled:opacity-30"
               aria-label="Next product"
               title="Next (→)"
             >
@@ -633,7 +633,7 @@ export function CatalogProductDrawer({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-gray-500 hover:bg-gray-100"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-lg text-gray-500 hover:bg-gray-100"
               aria-label="Close"
             >
               <X className="w-4 h-4" />

@@ -113,7 +113,7 @@ export function SaveBar({ form }: { form: QuickAddForm }) {
                 key={k}
                 type="button"
                 onClick={() => jumpToField(k)}
-                className="inline-flex min-h-8 items-center rounded-full bg-red-50 px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-100"
+                className="inline-flex min-h-9 items-center rounded-full bg-red-50 px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-100"
               >
                 {fieldLabelFor(selectedCategory, k)}
               </button>

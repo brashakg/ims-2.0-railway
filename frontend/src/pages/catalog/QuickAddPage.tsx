@@ -319,7 +319,7 @@ export function QuickAddPage() {
                   <button
                     type="button"
                     onClick={exitVariantMode}
-                    className="btn-secondary !py-1 !px-2.5 text-xs flex items-center gap-1.5"
+                    className="btn-secondary !py-1 !px-2.5 min-h-9 text-xs flex items-center gap-1.5"
                     title="Start a fresh blank form (Esc)"
                   >
                     <X className="w-3.5 h-3.5" />

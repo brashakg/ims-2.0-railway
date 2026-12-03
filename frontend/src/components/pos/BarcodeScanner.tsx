@@ -13,6 +13,8 @@ interface BarcodeScannerProps {
   placeholder?: string;
   className?: string;
   autoFocus?: boolean;
+  /** The box's accessible name (F-1435-A): a placeholder is not a label. */
+  label?: string;
 }
 
 export function BarcodeScanner({
@@ -21,6 +23,7 @@ export function BarcodeScanner({
   placeholder = 'Scan barcode or search product...',
   className,
   autoFocus = true,
+  label = 'Scan a barcode or search products',
 }: BarcodeScannerProps) {
   const [value, setValue] = useState('');
   const [isScanning, setIsScanning] = useState(false);
@@ -128,6 +131,7 @@ export function BarcodeScanner({
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={placeholder}
+          aria-label={label}
           className={clsx(
             'input-field pl-10 pr-20',
             isScanning && 'border-blue-500 ring-2 ring-blue-200'
@@ -143,6 +147,7 @@ export function BarcodeScanner({
               onClick={handleClear}
               className="p-1.5 text-gray-500 hover:text-gray-600 rounded transition-colors"
               title="Clear"
+              aria-label="Clear the scan box"
             >
               <X className="w-4 h-4" />
             </button>
@@ -153,6 +158,7 @@ export function BarcodeScanner({
               onClick={handleSubmit}
               className="p-1.5 text-gray-500 hover:text-bv-red-600 rounded transition-colors"
               title="Search"
+              aria-label="Search"
             >
               <Search className="w-4 h-4" />
             </button>

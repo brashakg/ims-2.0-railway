@@ -453,7 +453,7 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
             <button
               type="button"
               onClick={copyFromLast}
-              className="mb-3 inline-flex min-h-8 items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-800 hover:bg-amber-100"
+              className="mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-3 text-xs font-medium text-amber-800 hover:bg-amber-100"
               data-testid="qa-copy-last"
               title={Object.keys(copyFromLastFields).map((k) => k.replace(/_/g, ' ')).join(', ')}
             >
@@ -545,7 +545,7 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
                     ? 'Fill Brand and Model first'
                     : 'Draft a description from the filled fields'
                 }
-                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="inline-flex min-h-9 items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {generatingDesc ? (
                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -582,7 +582,7 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="flex items-center gap-1.5 text-sm font-medium text-gray-600 hover:text-gray-900"
+              className="flex min-h-9 items-center gap-1.5 text-sm font-medium text-gray-600 hover:text-gray-900"
             >
               <ChevronDown className={clsx('w-4 h-4 transition-transform', showAdvanced && 'rotate-180')} />
               {isEyewear ? 'Advanced — HSN & GST' : 'Advanced — HSN, GST & weight'}
