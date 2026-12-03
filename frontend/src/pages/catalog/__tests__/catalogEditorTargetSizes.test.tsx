@@ -76,9 +76,18 @@ describe('F-1435-B: icon-only chevrons are 44 x 44 px', () => {
 describe('F-1435-B: text pills and row actions are at least the 36 px control height', () => {
   const src = (f: string) => readFileSync(`${process.cwd()}/src/pages/catalog/${f}`, 'utf8');
   it('no editor pill or list row action is left at h-8 / min-h-8 / py-0.5-only', () => {
+    // Walks from `<button` to its className, stepping over `=>` in an
+    // arrow-function onClick (a bare [^>] stopped there and never reached the
+    // class). Icons with h-8 are not buttons, so they do not match.
+    const smallButton = /<button\b(?:=>|[^>])*?\bclassName="[^"]*\b(?:min-)?h-8\b/;
     for (const f of ['CatalogManagerPage.tsx', 'quickadd/SaveBar.tsx', 'quickadd/OnlineStrip.tsx', 'quickadd/IdentitySection.tsx']) {
-      expect(src(f), f).not.toMatch(/<button[^>]*?\b(?:min-)?h-8\b/s);
+      expect(src(f), f).not.toMatch(smallButton);
     }
+    // Positive pins for the raised classes, so a revert of any one file fails here too.
+    expect(src('CatalogManagerPage.tsx').match(/className="inline-flex h-9 items-center gap-1 rounded-lg border/g) ?? []).toHaveLength(3);
+    expect(src('quickadd/SaveBar.tsx')).toMatch(/className="inline-flex min-h-9 items-center rounded-full bg-red-50/);
+    expect(src('quickadd/OnlineStrip.tsx')).toMatch(/className="inline-flex min-h-9 items-center rounded-full bg-amber-50/);
+    expect(src('quickadd/IdentitySection.tsx')).toMatch(/className="mb-3 inline-flex min-h-9 items-center gap-1.5 rounded-full/);
     for (const f of ['quickadd/ColourNameSuggest.tsx', 'quickadd/IdentitySection.tsx']) {
       // The colour / suggestion apply buttons.
       expect(src(f), f).toMatch(/className="inline-flex min-h-9 items-center gap-1 rounded-md border border-blue-200/);
