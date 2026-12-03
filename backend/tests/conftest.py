@@ -578,6 +578,32 @@ def pytest_unconfigure(config):
         traveller.stop()
 
 
+@pytest.fixture
+def pin_clock():
+    """F-TZ-2: THE one way a test pins "today". A test whose FIXED calendar
+    dates only make sense on a given day (e.g. "January is filed, so the
+    top-up lands in the first open month from today's") calls
+    `pin_clock("2027-01-20T06:00:00Z")` and runs on that day whatever the real
+    date or IMS_TEST_CLOCK says. ISO string or datetime; no offset = UTC.
+    Ticks (orderings inside the test stay real); undone after the test."""
+    import time_machine
+
+    travellers = []
+
+    def _pin(when, tick=True):
+        if isinstance(when, str):
+            when = _dt.datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_dt.timezone.utc)
+        traveller = time_machine.travel(when, tick=tick)
+        traveller.start()
+        travellers.append(traveller)
+
+    yield _pin
+    for traveller in reversed(travellers):
+        traveller.stop()
+
+
 @pytest.fixture(autouse=True)
 def _shopify_identity_definition_in_place(monkeypatch):
     """The Shopify identity definition (ims.ims_product_id, unique values --
