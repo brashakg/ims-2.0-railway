@@ -174,6 +174,7 @@ export function DiscountModal({
           <div className="flex gap-2 mb-4">
             <button
               onClick={() => setDiscountType('percent')}
+              aria-pressed={discountType === 'percent'}
               className={clsx(
                 'flex-1 py-2 px-3 rounded-lg text-sm font-medium transition-colors',
                 discountType === 'percent'
@@ -185,6 +186,7 @@ export function DiscountModal({
             </button>
             <button
               onClick={() => setDiscountType('amount')}
+              aria-pressed={discountType === 'amount'}
               className={clsx(
                 'flex-1 py-2 px-3 rounded-lg text-sm font-medium transition-colors',
                 discountType === 'amount'
@@ -209,6 +211,7 @@ export function DiscountModal({
                 type="number"
                 value={inputValue}
                 onChange={e => setInputValue(e.target.value)}
+                aria-label={discountType === 'percent' ? 'Discount Percentage' : 'Discount Amount'}
                 className={clsx(
                   'input-field pl-8 text-lg font-bold',
                   calculations.exceedsLimit && 'border-red-500 focus:border-red-500 focus:ring-red-200'
@@ -239,6 +242,7 @@ export function DiscountModal({
                 <button
                   key={percent}
                   onClick={() => handleQuickDiscount(percent)}
+                  aria-label={`${percent}% discount`}
                   className={clsx(
                     'px-4 py-2 rounded-lg text-sm font-medium transition-colors',
                     discountType === 'percent' && parseFloat(inputValue) === percent
@@ -283,6 +287,7 @@ export function DiscountModal({
               type="text"
               value={reason}
               onChange={e => setReason(e.target.value)}
+              aria-label={calculations.discountPercent > 0 ? 'Reason for discount' : 'Reason / price-override note'}
               maxLength={200}
               placeholder={
                 calculations.discountPercent > 0

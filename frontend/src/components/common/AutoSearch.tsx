@@ -49,6 +49,8 @@ interface AutoSearchProps<T> {
   icon?: React.ReactNode;
   /** Whether to clear input on select */
   clearOnSelect?: boolean;
+  /** The box's accessible name; defaults to the placeholder (F-1435-A). */
+  label?: string;
 }
 
 export function AutoSearch<T>({
@@ -57,6 +59,7 @@ export function AutoSearch<T>({
   onSelect,
   getKey,
   placeholder = 'Search...',
+  label,
   minChars = 2,
   debounceMs = 300,
   autoFocus = false,
@@ -201,6 +204,7 @@ export function AutoSearch<T>({
           onKeyDown={handleKeyDown}
           onFocus={() => { if (results.length > 0 && query.length >= minChars) setIsOpen(true); }}
           placeholder={placeholder}
+          aria-label={label ?? placeholder}
           autoFocus={autoFocus}
           className="w-full pl-10 pr-8 py-2.5 bg-white border border-gray-300 rounded-lg text-sm text-gray-900 placeholder:text-gray-500 focus:ring-2 focus:ring-bv-red-500 focus:border-bv-red-600 transition-colors"
         />

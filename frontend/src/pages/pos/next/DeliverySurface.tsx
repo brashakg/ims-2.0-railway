@@ -425,6 +425,7 @@ export function DeliverySurface() {
               onScan={findOrder}
               onManualSearch={findOrder}
               placeholder="Scan job card, or type order no. / customer name / phone…"
+              label="Scan a job card or search orders"
               autoFocus
             />
           </div>

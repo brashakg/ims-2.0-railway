@@ -71,7 +71,7 @@ describe('POS discount wiring', () => {
   it('offers a per-line discount on the new surfaces and hands back the line', () => {
     const onOpen = vi.fn();
     render(<CartSidebar onOpenDiscount={onOpen} />);
-    fireEvent.click(screen.getByRole('button', { name: /^discount$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^discount on /i }));
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(onOpen.mock.calls[0][0].id).toBe('a');
   });

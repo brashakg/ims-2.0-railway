@@ -123,6 +123,14 @@ export function ProductCard({
     ) : null;
 
   const title = `${product.name || ''} ${product.sku ? `· ${product.sku}` : ''}`;
+  // F-1435-A: the name a screen reader / voice control reads leads with the
+  // product, not with the stock badge the card happens to draw first.
+  const cardName = [
+    product.name || product.model || 'Item',
+    money(offer),
+    counted ? (outOfStock ? 'Out of stock' : `${figure} in stock`) : '',
+    inCart && !outOfStock ? 'in cart' : '',
+  ].filter(Boolean).join(', ');
   const [model, colour] = nameParts(product.name || product.model || 'Item');
   const colourLine = colour ? (
     <span className="text-[11px] font-medium text-gray-700 break-words">{colour}</span>
@@ -136,6 +144,7 @@ export function ProductCard({
         onClick={onPick}
         disabled={inCart || outOfStock}
         title={title}
+        aria-label={cardName}
         className={
           'min-h-[44px] text-left rounded-xl border p-2 flex flex-col gap-1 disabled:cursor-not-allowed ' +
           (outOfStock
@@ -175,6 +184,7 @@ export function ProductCard({
       onClick={onPick}
       disabled={inCart || outOfStock}
       title={title}
+      aria-label={cardName}
       className={`w-[152px] min-h-[92px] shrink-0 rounded-xl border px-2.5 py-2 text-left flex flex-col gap-1 ${
         outOfStock
           ? 'border-red-200 bg-red-50 opacity-60 cursor-not-allowed'

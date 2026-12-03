@@ -142,6 +142,7 @@ function StoreCreditRedeemControl({
             onChange={(e) => { setAmount(e.target.value); setError(null); }}
             onFocus={(e) => e.target.select()}
             placeholder={cap > 0 ? `Amount (max ${fc(cap)})` : 'Amount'}
+            aria-label="Store credit amount"
             className="flex-1 px-3 py-2 min-h-[44px] border border-gray-300 rounded-lg text-sm text-gray-900"
           />
           <button
@@ -235,11 +236,12 @@ function CashChangeCalculator({
         <span className="text-gray-500 text-lg">{'₹'}</span>
         <input type="number" value={cashTendered} onChange={(e) => onTendered(e.target.value)}
           onFocus={(e) => e.target.select()} placeholder={String(Math.round(cashDue))}
+          aria-label="Cash tendered"
           className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-lg font-semibold text-center text-gray-900" />
       </div>
       <div className="flex gap-2">
         {quickAmounts.map(amt => (
-          <button key={amt} onClick={() => onTendered(String(amt))}
+          <button key={amt} onClick={() => onTendered(String(amt))} aria-label={`Cash tendered ${fc(amt)}`}
             className="px-3 py-1 bg-gray-50 border border-gray-200 rounded-lg text-xs font-medium text-gray-700 hover:bg-gray-100">{fc(amt)}</button>
         ))}
       </div>
@@ -250,7 +252,7 @@ function CashChangeCalculator({
       )}
       {/* Optional: WHICH notes came over the counter. Collapsed by default so
           the fast path costs nothing; skipping it never blocks the sale. */}
-      <button type="button" onClick={() => setShowNotes((v) => !v)}
+      <button type="button" onClick={() => setShowNotes((v) => !v)} aria-expanded={showNotes}
         className="flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-gray-700">
         {showNotes ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         Count the notes received (optional)
@@ -505,6 +507,7 @@ export function StepPayment({ target }: { target?: PaymentTarget } = {}) {
                   setPayAmount(String(Math.round(balance * 100) / 100));
                   setPayRef('');
                 }}
+                aria-pressed={m.id === 'EMI' ? showEMIForm : payMethod === m.id && !showEMIForm}
                 className={`px-3 py-2 rounded-lg text-xs font-medium min-h-[40px] ${
                   (m.id === 'EMI' ? showEMIForm : payMethod === m.id && !showEMIForm)
                     ? 'bg-bv-red-600 text-white'
@@ -519,8 +522,8 @@ export function StepPayment({ target }: { target?: PaymentTarget } = {}) {
             <input type="number" min="1" max={balance} step="0.01" value={payAmount}
               onChange={(e) => setPayAmount(e.target.value)}
               onFocus={(e) => e.target.select()}
-              placeholder={`Amount (max ₹${Math.round(balance).toLocaleString('en-IN')})`} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900" />
-            {payMethod !== 'CASH' && <input value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder={payMethod === 'UPI' ? 'UPI Txn ID *' : payMethod === 'CARD' ? 'Approval code' : 'Reference'} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900" />}
+              placeholder={`Amount (max ₹${Math.round(balance).toLocaleString('en-IN')})`} aria-label="Payment amount" className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900" />
+            {payMethod !== 'CASH' && <input value={payRef} onChange={(e) => setPayRef(e.target.value)} aria-label={payMethod === 'UPI' ? 'UPI transaction ID' : payMethod === 'CARD' ? 'Card approval code' : 'Payment reference'} placeholder={payMethod === 'UPI' ? 'UPI Txn ID *' : payMethod === 'CARD' ? 'Approval code' : 'Reference'} className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900" />}
             <button onClick={() => {
               const a = parseFloat(payAmount);
               if (!a || a <= 0) return;
@@ -557,7 +560,7 @@ export function StepPayment({ target }: { target?: PaymentTarget } = {}) {
             </div>
             <div>
               <label className="text-xs font-medium text-gray-700">Down Payment</label>
-              <input type="number" min="0" max={balance - 0.01} step="100" value={emiDownPayment} onChange={(e) => setEmiDownPayment(e.target.value)} placeholder={`Max ₹${Math.round(balance).toLocaleString('en-IN')}`} className="w-full mt-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900" onFocus={(e) => e.target.select()} />
+              <input type="number" min="0" max={balance - 0.01} step="100" value={emiDownPayment} onChange={(e) => setEmiDownPayment(e.target.value)} aria-label="Down Payment" placeholder={`Max ₹${Math.round(balance).toLocaleString('en-IN')}`} className="w-full mt-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900" onFocus={(e) => e.target.select()} />
             </div>
             {emiDownPayment && (
               <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 space-y-2 text-sm">
