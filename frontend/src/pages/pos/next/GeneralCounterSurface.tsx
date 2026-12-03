@@ -490,10 +490,11 @@ export function GeneralCounterSurface() {
 
               {/* Category chips — browse is how this counter sells; its stock is
                   picked off a shelf, not read off a job card. */}
-              <div className="shrink-0 flex gap-2 overflow-x-auto pb-0.5">
+              <div className="shrink-0 flex gap-2 overflow-x-auto pb-0.5" role="group" aria-label="Browse by category">
                 <button
                   type="button"
                   onClick={() => setCategory('')}
+                  aria-pressed={!category}
                   className={
                     'min-h-[44px] px-4 rounded-lg border text-sm font-medium whitespace-nowrap ' +
                     (category
@@ -508,6 +509,7 @@ export function GeneralCounterSurface() {
                     key={c.value}
                     type="button"
                     onClick={() => setCategory(category === c.value ? '' : c.value)}
+                    aria-pressed={category === c.value}
                     className={
                       'min-h-[44px] px-4 rounded-lg border text-sm font-medium whitespace-nowrap ' +
                       (category === c.value
@@ -603,6 +605,7 @@ export function GeneralCounterSurface() {
                   <button
                     type="button"
                     onClick={() => setHomeDelivery(false)}
+                    aria-pressed={!homeDelivery}
                     className={
                       'flex-1 min-h-[44px] rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 ' +
                       (homeDelivery
@@ -616,6 +619,7 @@ export function GeneralCounterSurface() {
                   <button
                     type="button"
                     onClick={() => setHomeDelivery(true)}
+                    aria-pressed={homeDelivery}
                     className={
                       'flex-1 min-h-[44px] rounded-lg border text-sm font-medium inline-flex items-center justify-center gap-2 ' +
                       (homeDelivery

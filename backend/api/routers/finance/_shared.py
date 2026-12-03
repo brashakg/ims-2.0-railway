@@ -914,7 +914,10 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
     amount-only refunds included), a goodwill or shipping refund, or a
     Shopify line not restocked unless Goods back brought it back -- that one
     dated when the goods landed, max(note, Goods back) (D64); a press taken
-    over while it ran is dated by its own goods_booked entry (F-1397-P). A live Shopify
+    over while it ran is dated by its own goods_booked entry (F-1397-P); a
+    booking whose press left the row no record (it died, its taker failed and
+    released the row, its late record was lost) is dated by its own stock-in
+    task, and a task only ever dates a booking earlier (F-1397-Q, D154). A live Shopify
     refund's cost comes back only for the units its order-line mark says it
     booked, so a piece the counter also took back gives its cost once,
     whichever door ran first (D65, D66).
@@ -931,6 +934,7 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
     out: Dict[str, dict] = {}
     try:
         from ...utils.event_time import parse_event_utc_naive
+        from ...services.shopify_refund import parse_booking_token
         from ...utils.real_sale import is_real_sale
 
         def _restocked_at(ret, when):
@@ -976,6 +980,25 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                 times = [t for t in [at] + [t for _s, t in landed] + [t for t, _b in late] if t is not None]
                 if times:
                     goods_at[row["shopify_refund_id"]] = min(times)
+        # F-1397-Q (D154(1), D140's second route): a historical order's
+        # booking raised ONE stock-in task (stock_in_ref of its run), and
+        # that task stands whatever happened to the press that booked it --
+        # it died, its taker failed and released the row, its own late record
+        # was lost. When was each run's booking made: its task's creation.
+        # The line's mark still caps the cost, so it comes back once.
+        # ponytail: scans tasks by payload.refund_id (no index); refunds are few.
+        tasked: Dict[tuple, datetime] = {}
+        if refund_ids:
+            for t in db.get_collection("tasks").find(
+                {"task_type": "historical_stock_in", "payload.refund_id": {"$in": refund_ids}},
+                {"_id": 0, "source_ref": 1, "created_at": 1, "payload": 1},
+            ):
+                rid = str((t.get("payload") or {}).get("refund_id") or "")
+                run = str(t.get("source_ref") or "")[len(f"historical_stock_in:{rid}:"):]
+                at = parse_event_utc_naive(t.get("created_at"))
+                if rid and run and at is not None and not ((rid, run) in tasked and tasked[(rid, run)] <= at):
+                    tasked[(rid, run)] = at
+        tasked_refunds = {rid for rid, _run in tasked}
         # When each piece a return's restock put back landed, whichever door
         # ran it (the return, its retry, Goods back): the per-unit audit row
         # the one restock writes once the unit is back on sale
@@ -1007,6 +1030,7 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
             # Each unit is range-tested on its own below.
             if (noted or ret.get("quarantined_stock_ids") or ret.get("restock_stock_ids")
                     or goods.get(ret.get("shopify_refund_id")) or ret.get("shopify_refund_id") in goods_at
+                    or str(ret.get("shopify_refund_id") or "") in tasked_refunds
                     or ret.get("restock_completed_at")
                     or audited.get(ret.get("return_id")) or audited.get(ret.get("shopify_refund_id"))):
                 picked.append((ret, when, taxable, tax, float(gb.get("gross") or (taxable + tax)), noted))
@@ -1137,6 +1161,10 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                     # only an applied retry's stamp is a booking time.
                     retried = parse_event_utc_naive(ret.get("restock_completed_at")) if ret.get("restock_applied") else None
                     late = [t for t in (retried, back_at) if t]
+                    # A later booking's own task can only date it EARLIER
+                    # (F-1397-Q): a press that records the row after the
+                    # booking never moves its cost to a later month.
+                    late += [t for (r, _run), t in tasked.items() if late and r == str(rid)]
                     booked_at = (max(when, min(late)) if late and (
                         ret.get("restock_completed_at") or ret.get("restock_applied") is False) else when)
                     # Each order line's mark, split by who booked it: the
@@ -1145,10 +1173,19 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                     # the rest at booked_at. A line the refund lists twice is
                     # never dated by the other listing's door.
                     mark: Dict[int, list] = {}
+                    # When Goods back first booked each line (D64 b): the
+                    # row's record, else -- or earlier -- the stock-in task
+                    # of a booking of this refund on that line (F-1397-Q).
+                    line_back: Dict[int, Optional[datetime]] = {}
                     for it in items:
                         line = _line(it)
                         if line is None or id(line) in mark:
                             continue
+                        runs = [parse_booking_token(t) for t in line.get("claim_tokens") or []]
+                        line_back[id(line)] = min(
+                            [t for t in [back_at] + [tasked.get((str(rid), g[0])) for g in runs
+                                                     if g and g[3] == str(rid)] if t is not None],
+                            default=None)
                         rest = float((line.get("restocked_refunds") or {}).get(str(rid)) or 0)
                         slots = []
                         for b, at in pressed.get(rid, []):
@@ -1162,7 +1199,8 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                             line = _line(it)
                             if line is None or (it.get("restock") is not False) is not restocked:
                                 continue
-                            if not restocked and back_at is None:
+                            back = line_back[id(line)]
+                            if not restocked and back is None:
                                 continue  # only Goods back books a line not restocked
                             want = float(it.get("return_qty") or 0)
                             for slot in mark[id(line)]:
@@ -1173,7 +1211,7 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                                 want -= qty
                                 if slot[1] is not None:
                                     give.append((it, qty, slot[1] if restocked
-                                                 else max(slot[1], when, back_at)))
+                                                 else max(slot[1], when, back)))
                 else:
                     give = [(it, float(it.get("return_qty") or 0), when) for it in items or ret.get("goods_lines") or []]
                 if taxable > 0 or tax > 0:

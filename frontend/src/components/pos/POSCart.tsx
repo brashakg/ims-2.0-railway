@@ -218,7 +218,7 @@ export function CartSidebar({
                       fontSize: 14,
                       cursor: 'pointer',
                     }}
-                    aria-label="Decrease quantity"
+                    aria-label={`Decrease quantity of ${item.name}`}
                   >
                     −
                   </button>
@@ -258,7 +258,7 @@ export function CartSidebar({
                       fontSize: 14,
                       cursor: 'pointer',
                     }}
-                    aria-label="Increase quantity"
+                    aria-label={`Increase quantity of ${item.name}`}
                   >
                     +
                   </button>
@@ -313,6 +313,7 @@ export function CartSidebar({
                   <button
                     type="button"
                     onClick={() => onOpenDiscount(item)}
+                    aria-label={`${item.discount_percent > 0 ? `Discount ${item.discount_percent}%` : 'Discount'} on ${item.name}`}
                     style={{
                       minHeight: 44,
                       padding: '0 10px',
@@ -346,6 +347,8 @@ export function CartSidebar({
                       key={pid}
                       type="button"
                       onClick={() => store.setLinePair(item.id, item.pair_id === pid ? null : pid)}
+                      aria-label={`${pid} for ${item.name}`}
+                      aria-pressed={item.pair_id === pid}
                       style={{
                         minHeight: 44,
                         padding: '0 10px',
@@ -364,6 +367,7 @@ export function CartSidebar({
                   <button
                     type="button"
                     onClick={() => store.setLinePair(item.id, nextPairId(store.cart || []))}
+                    aria-label={`New pair for ${item.name}`}
                     style={{
                       minHeight: 44,
                       padding: '0 10px',
@@ -382,6 +386,7 @@ export function CartSidebar({
               {item.is_optical && (
                 <input
                   placeholder="PD / Fitting / Tint notes…"
+                  aria-label={`Fitting notes for ${item.name}`}
                   value={item.item_note || ''}
                   onChange={(e) => store.updateItemNote(item.id, e.target.value)}
                   style={{

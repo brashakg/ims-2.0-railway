@@ -695,3 +695,94 @@ def test_a_stale_discard_of_a_draft_already_removed_logs_nothing_and_claims_noth
         [op] = _ops(rig)
         assert op["state"] == "DONE" and op["by"]["user_id"] == ADMIN["user_id"]
     assert c.json()["discarded"] == 0, c.text  # C removed nothing
+
+
+# ---------------------------------------------------------------------------
+# F-1415-S (D153 follow-up): a stale discard that meets ANOTHER request's
+# unfinished record for the same draft
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("a_answer", ["audit_failed", "stalled_after_delete"])
+def test_f1415s_a_stale_discard_finishing_another_removal_claims_nothing(
+        audited, monkeypatch, a_answer):
+    """C reads v1, then stalls. A removes v1 but its record stays PENDING
+    (``audit_failed``: A's audit write fails, A answers 500;
+    ``stalled_after_delete``: A is still alive, stalled after its delete).
+    Payroll is run again: a NEW draft p2. C resumes and finds A's open record
+    for the same v1 ('same' path); its delete matches nothing.
+    Before: C answered 'discarded: 1' while p2 was still a DRAFT. Now C says
+    discarded: 0, p2 is untouched, and v1 has exactly ONE audit row naming A."""
+    rig = audited
+    v1 = _row(rig)
+    original = rig.coll_cls.find
+    seen = {}
+
+    if a_answer == "audit_failed":
+        _fail_audit_once(monkeypatch)
+
+        def a_removes_v1():
+            seen["a"] = _discard(rig)
+    else:
+        # A deletes v1 and stalls right there (its record PENDING); C runs to
+        # its end meanwhile; A resumes after C.
+        real_create = AuditRepository.create
+        gate = {}
+
+        def create(self, doc):
+            # A's audit write is the first one: it stalls there until C is done.
+            if doc.get("action") == "PAYROLL_DRAFT_DISCARDED" and "a_thread" in gate \
+                    and not gate["stalled"].is_set():
+                gate["stalled"].set()
+                gate["go"].wait(30)
+            return real_create(self, doc)
+
+        monkeypatch.setattr(AuditRepository, "create", create)
+
+        def a_removes_v1():
+            import threading
+            gate.update(stalled=threading.Event(), go=threading.Event())
+
+            def a():
+                seen["a"] = _discard(rig)
+
+            gate["a_thread"] = threading.Thread(target=a)
+            gate["a_thread"].start()
+            assert gate["stalled"].wait(30), "A never reached its audit write"
+            assert _row(rig) is None  # A's delete has happened
+
+        seen["gate"] = gate
+
+    def find(self, *a, **k):
+        if self.name != "payroll" or seen.get("c_read"):
+            return original(self, *a, **k)
+        rows = list(original(self, *a, **k))  # C has read v1 ...
+        seen["c_read"] = True
+        a_removes_v1()  # ... A removes it, its record still PENDING
+        assert [o["state"] for o in _ops(rig)] == ["PENDING"]
+        assert rig.run().status_code == 200  # a NEW draft for the employee
+        seen["p2"] = _row(rig)
+        return rows
+
+    monkeypatch.setattr(rig.coll_cls, "find", find)
+    c = _discard(rig, user=THIRD_ADMIN)
+    if a_answer == "stalled_after_delete":
+        gate = seen["gate"]
+        gate["released"] = True
+        gate["go"].set()
+        gate["a_thread"].join(30)
+        assert seen["a"].status_code == 200 and seen["a"].json()["discarded"] == 1
+    else:
+        assert seen["a"].status_code == 500, seen["a"].text
+
+    p2 = seen["p2"]
+    assert p2["payroll_id"] != v1["payroll_id"] and p2["status"] == "DRAFT"
+    assert c.status_code == 200, c.text
+    assert c.json()["discarded"] == 0, c.text  # C removed nothing
+    assert _row(rig) == p2  # the new draft is untouched
+    logs = _audits(rig)
+    assert [l["user_id"] for l in logs] == [ADMIN["user_id"]]  # one row, A's
+    assert logs[0]["entity_id"] == v1["payroll_id"]
+    assert logs[0]["detail"]["net_salary"] == v1["net_salary"]
+    [op] = _ops(rig)
+    assert op["state"] == "DONE" and op["by"]["user_id"] == ADMIN["user_id"]

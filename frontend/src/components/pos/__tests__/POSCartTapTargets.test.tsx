@@ -25,7 +25,7 @@ beforeEach(() => {
 
 it('gives the quantity +/- and remove controls a 44px floor', () => {
   render(<CartSidebar />);
-  for (const name of ['Decrease quantity', 'Increase quantity', 'Remove Titan Neo']) {
+  for (const name of ['Decrease quantity of Titan Neo', 'Increase quantity of Titan Neo', 'Remove Titan Neo']) {
     const el = screen.getByLabelText(name) as HTMLElement;
     expect(parseInt(el.style.minHeight, 10), `${name} height`).toBeGreaterThanOrEqual(44);
     expect(parseInt(el.style.minWidth, 10), `${name} width`).toBeGreaterThanOrEqual(44);

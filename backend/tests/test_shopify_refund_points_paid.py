@@ -1136,7 +1136,8 @@ def test_a_claim_ims_cannot_read_back_tells_staff_not_to_book_it_by_hand(env, po
     """(D) The claim insert lands with its acknowledgement lost AND the read-back
     fails: IMS cannot tell whether the claim was saved. Nothing is booked by
     this press, and the answer and the row say not to give the credit by hand,
-    because IMS may still complete it (it does: the claim is there)."""
+    and that a later Confirm completes it -- never that IMS completes it by
+    itself (D154(3), F-1397-Q: in default mode nothing re-drives it)."""
     from api.services import shopify_refund as S
 
     reviews, review_id = _queued(env)
@@ -1162,7 +1163,8 @@ def test_a_claim_ims_cannot_read_back_tells_staff_not_to_book_it_by_hand(env, po
     monkeypatch.setattr(coll, "insert_one", real_insert)
     monkeypatch.setattr(coll, "find_one", real_find)
     assert (code, detail) == (422, S.CLAIM_UNKNOWN_NOTE), (code, detail)
-    assert "do not give the credit by hand" in detail.lower() and "may still complete" in detail.lower()
+    assert "do not give the credit by hand" in detail.lower() and "a later confirm completes it" in detail.lower()
+    assert "by itself" not in detail.lower() and "may still complete" not in detail.lower()
     first = _stored(env, points)
     assert first["credit_rows"] == [] and first["points"] == (50, 100, 50), first  # nothing booked by this press
     assert first["returns"] == [("PENDING", None, True)], first  # ... but the claim did land

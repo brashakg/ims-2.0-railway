@@ -114,6 +114,7 @@ export function CustomerSearchBar({ store }: { store: any }) {
       onSelect={(hit) => selectCustomerHit(store, hit)}
       getKey={(hit) => hit.key}
       placeholder="Search customer by phone or name…"
+      label="Search customer by phone or name"
       clearOnSelect
       emptyMessage="No customers found"
     />

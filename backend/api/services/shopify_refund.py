@@ -108,11 +108,15 @@ NOT_FINISHED_NOTE = (
     "hour; you can also confirm it again here after 15 minutes. The row stays open until then."
 )
 # ... and when IMS cannot tell whether the refund's record (its claim) was
-# saved at all: nothing was booked by this press, but IMS may still finish it.
+# saved at all: nothing was booked by this press. Only the review door shows
+# it (the default, non-AUTO mode), where nothing re-drives a refund that was
+# never claimed, so it never promises IMS finishes it by itself (D154(3),
+# F-1397-Q): a later Confirm does, once the refund index can be read again.
 CLAIM_UNKNOWN_NOTE = (
-    "Not finished yet: IMS could not tell whether this refund's record was saved. Do not give "
-    "the credit by hand: IMS may still complete it by itself. Nothing will be booked twice. "
-    "Confirm it again here after 15 minutes if the row is still open."
+    "Not finished yet: IMS could not tell whether this refund's record was saved, so nothing "
+    "was booked by this press. Do not give the credit by hand: a later Confirm completes it "
+    "once IMS can check the refund's record (its refund index) again. Nothing will be booked "
+    "twice. Confirm it again here after 15 minutes if the row is still open."
 )
 
 
