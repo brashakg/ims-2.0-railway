@@ -112,9 +112,14 @@ def merged_field_options(
     lists overlaid by that category's own lists (a category list fully
     REPLACES the global list for that field — fields that share a name across
     categories, e.g. lens_material, no longer bleed into each other)."""
+    from .product_master import FIXED_FIELD_OPTIONS
+
     merged = dict(raw.get(GLOBAL_SCOPE, {}))
     if category:
         merged.update(raw.get(str(category).strip().upper(), {}))
+    # A frame's fixed lists (clip-on, D156) are never replaced by a saved one.
+    if str(category or "").strip().upper() == "FRAME":
+        merged.update({k: list(v) for k, v in FIXED_FIELD_OPTIONS.items()})
     return merged
 
 

@@ -554,7 +554,8 @@ def _model_content(db, product, lead, members, values, axes, twins=None) -> Dict
         readable_colour,
         resolve_category_word,
     )
-    from ..shopify_tag_gen import listing_tags
+    from ..gst_rates import CLIP_ON_IN_BOX
+    from ..shopify_tag_gen import CLIPON_TAG, listing_tags
     from .media import product_photo_urls
     from .product_input import build_product_metafields, ims_product_tags
 
@@ -644,13 +645,17 @@ def _model_content(db, product, lead, members, values, axes, twins=None) -> Dict
         for m in members
     }
     removed = sorted({_metafield_key(k) for k in per_variant} | set(_BARCODE_KEYS))
+    # 'Clip-On' in the model title follows the listing's clipon_yes (any
+    # colour a boxed set, D156), never just the lead colour's own clip_on.
+    title_attrs = {**lead_doc["attributes"], "clip_on": CLIP_ON_IN_BOX if CLIPON_TAG in tags else None}
+    title_doc = {**lead_doc, "attributes": title_attrs}
     return {
-        "title": build_model_title(lead_doc),
+        "title": build_model_title(title_doc),
         "seo_title": build_model_seo_title(lead_doc),
         "seo_description": build_model_seo_description(lead_doc, len(colours), len(sizes)),
         # A live listing keeps its handle (no URL ever breaks); a new one is
         # the slug of the model title.
-        "handle": None if ecom.get("shopify_product_id") else build_model_handle(lead_doc),
+        "handle": None if ecom.get("shopify_product_id") else build_model_handle(title_doc),
         "description_html": html,
         "tags": tags,
         "photos": photos,

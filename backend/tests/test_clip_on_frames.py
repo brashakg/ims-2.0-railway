@@ -327,12 +327,16 @@ def test_ordinary_clip_ready_and_readers_tag_exactly_as_main(category, attrs):
     assert not [t for t in tags if t.startswith("clip")]
 
 
-def test_a_listing_is_clip_on_only_when_every_colour_is_and_polarized_is_unchanged():
+def test_a_listing_is_clip_on_when_any_colour_is_and_polarized_is_unchanged():
+    # Plan D156 s5: a frame-only colour sharing a clip-on model's listing keeps
+    # the whole listing in 'Clip-On Eyeglasses' (union); polarized stays all-colours.
     boxed = ["brand_polaroid", "clipon_yes", "clip_clear", "polarization_yes"]
     ready = ["brand_polaroid", "polarization_yes"]
     assert "clipon_yes" in tg.listing_tags([boxed, boxed])
     mixed = tg.listing_tags([boxed, ready])
-    assert "clipon_yes" not in mixed and "clip_clear" in mixed and "polarization_yes" in mixed
+    assert "clipon_yes" in mixed and "clip_clear" in mixed and "polarization_yes" in mixed
+    assert "clipon_yes" in tg.listing_tags([ready, boxed])
+    assert "clipon_yes" not in tg.listing_tags([ready, ready])
     assert "polarization_yes" not in tg.listing_tags([boxed, ["brand_polaroid"]])
 
 
@@ -361,12 +365,181 @@ def test_the_title_says_clip_on_only_for_a_boxed_set():
     assert build_model_title({"category": "READING_GLASSES", "attributes": _frame(clip_on=IN_BOX)}) == plain
 
 
-def test_the_description_shows_each_colours_clips_and_clip_ready_reads_as_main():
+def test_the_description_shows_each_colours_clips_and_an_ordinary_frame_reads_as_main():
     gold = {"sku": "a", "colour": "Gold", "size": "", "attributes": _frame(clip_on=IN_BOX, clip_1="Green polarised")}
     black = {"sku": "b", "colour": "Black", "size": "", "attributes": _frame(colour_code="807", clip_on=READY)}
     html = build_model_description_html("Eyeglasses", gold["attributes"], [gold, black], "p")
     table = html[html.index("Colours and Sizes"):]
     assert "<th>Clip</th>" in table and "<td>Green polarised</td>" in table
     same = build_shopify_description_html("Eyeglasses", _frame(), "p")
-    assert build_shopify_description_html("Eyeglasses", _frame(clip_on=READY), "p") == same
     assert "Colour Code" in same and "Frame Code" not in same
+
+
+def _listing(*colours):
+    """_model_content for one model whose colours are (colour_code, attrs)."""
+    from api.services.shopify_push import listing
+
+    members, twins, values = [], {}, {}
+    for code, extra in colours:
+        sku = f"FR-{code}"
+        doc = {"sku": sku, "category": "FRAME", "brand": "Polaroid", "ecom": {},
+               "attributes": _frame(colour_code=code, **extra)}
+        members.append(doc)
+        twins[sku] = doc
+        values[sku] = {"option_color": code, "option_size": ""}
+    return listing._model_content(None, members[0], members[0], members, values, ["Color"], twins)
+
+
+def test_the_listing_title_follows_the_listing_clip_on_tag_not_the_lead():
+    plain = build_model_title({"category": "FRAME", "attributes": _frame()})
+    boxed = {"clip_on": IN_BOX, "clip_1": "Green polarised"}
+    for colours in (
+        [("086", boxed), ("807", {"clip_on": READY})],  # lead boxed
+        [("807", {"clip_on": READY}), ("086", boxed)],  # lead clip-ready
+        [("807", {}), ("086", boxed)],  # lead ordinary
+    ):
+        out = _listing(*colours)
+        assert "clipon_yes" in out["tags"]
+        assert out["title"] == plain + " Clip-On"
+    for colours in ([("807", {"clip_on": READY}), ("086", {})], [("807", {}), ("086", {})]):
+        out = _listing(*colours)
+        assert "clipon_yes" not in out["tags"] and out["title"] == plain
+
+
+def test_a_clip_ready_colour_is_labelled_clip_not_included_on_the_website():
+    gold = {"sku": "a", "colour": "Gold", "size": "", "attributes": _frame(clip_on=IN_BOX, clip_1="Green polarised")}
+    black = {"sku": "b", "colour": "Black", "size": "", "attributes": _frame(colour_code="807", clip_on=READY)}
+    html = build_model_description_html("Eyeglasses", gold["attributes"], [gold, black], "p")
+    table = html[html.index("Colours and Sizes"):]
+    assert "<td>Black</td><td>Clip not included - a matching clip can be ordered in store</td>" in table
+    assert "<td>Gold</td><td>Clip(s) included</td><td>Green polarised</td>" in table
+    alone = build_shopify_description_html("Eyeglasses", _frame(clip_on=READY), "p")
+    assert "a matching clip can be ordered in store" in alone
+    assert "Clip" not in build_shopify_description_html("Eyeglasses", _frame(), "p").replace("Click", "")
+
+
+# ---------------------------------------------------------------------------
+# 6. The Catalog Dictionary shows the fixed lists and can never replace them
+# ---------------------------------------------------------------------------
+
+
+def test_a_saved_dictionary_list_never_replaces_the_fixed_clip_lists():
+    from api.services import catalog_dictionary as cd
+
+    raw = {cd.GLOBAL_SCOPE: {"clip_1": ["Purple polarised"]}, "FRAME": {"clip_on": ["Yes"]}}
+    frame = cd.merged_field_options(raw, "FRAME")
+    assert frame["clip_on"] == list(pm.CLIP_ON_VALUES) and frame["clip_1"] == list(pm.CLIP_VALUES)
+    assert cd.merged_field_options(raw, "SUNGLASS")["clip_1"] == ["Purple polarised"]
+
+
+def test_the_dictionary_lists_the_fixed_lists_and_refuses_to_edit_them(monkeypatch):
+    from fastapi import HTTPException
+
+    from api.routers import catalog_field_options as cfo
+
+    monkeypatch.setattr(cfo, "_coll", lambda: None)
+    out = asyncio.run(cfo.list_field_options(current_user={"user_id": "u"}))
+    assert out["fields"]["clip_on"] == list(pm.CLIP_ON_VALUES)
+    assert out["fields"]["clip_3"] == list(pm.CLIP_VALUES)
+    assert set(out["fixed_fields"]) == {"clip_on", "clip_1", "clip_2", "clip_3"}
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(cfo.replace_field_options("clip_1", {"items": ["Purple polarised"]}, {"user_id": "u"}))
+    assert e.value.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 7. PUT /catalog/products/{id} (Quick Add review edit) and the GST audit
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def catalog_env(monkeypatch):
+    import api.dependencies as deps_mod
+    import api.services.cache as cache_mod
+    from api.routers import catalog as catalog_mod
+    from database.connection import MockCollection
+    from database.repositories.product_repository import ProductRepository
+
+    class _Audit:
+        def create(self, row):
+            return row
+
+    class _Cache:
+        TTL_MEDIUM = 300
+
+        def get(self, k):
+            return None
+
+        def set(self, k, v, ttl=0):
+            pass
+
+        def delete_pattern(self, pattern):
+            pass
+
+    catalog_mod.CATALOG_PRODUCTS.clear()
+    repo = ProductRepository(MockCollection("products"))
+    monkeypatch.setattr(catalog_mod, "_get_db", lambda: None)
+    monkeypatch.setattr(deps_mod, "get_product_repository", lambda: repo)
+    monkeypatch.setattr(deps_mod, "get_audit_repository", lambda: _Audit())
+    monkeypatch.setattr(cache_mod, "cache", _Cache())
+    yield catalog_mod, repo
+    catalog_mod.CATALOG_PRODUCTS.clear()
+
+
+def _catalog_put(catalog_mod, pid, payload):
+    user = {"user_id": "u-1", "username": "editor", "roles": ["ADMIN"], "active_store_id": "S1"}
+    inp = catalog_mod.ProductUpdateInput(**payload)
+    return asyncio.run(catalog_mod.update_catalog_product(pid, inp, user))
+
+
+def test_the_catalogue_put_moves_a_twin_and_its_spine_both_ways(catalog_env):
+    catalog_mod, repo = catalog_env
+    doc = {
+        "id": "clipput1", "sku": "FRCLIPPUT1", "category": "FRAME", "brand": "Polaroid",
+        "hsn_code": "900311", "gst_rate": 5.0, "mrp": 5000.0, "offer_price": 5000.0,
+        "pricing": {"mrp": 5000.0, "offer_price": 5000.0, "discount_category": "PREMIUM"},
+        "attributes": _frame(), "is_active": True, "updated_at": "2026-12-01T10:00:00",
+    }
+    catalog_mod.CATALOG_PRODUCTS[doc["id"]] = doc
+    repo.create({"product_id": "clipput1", "id": "clipput1", "sku": "FRCLIPPUT1", "category": "FRAME",
+                 "hsn_code": "900311", "gst_rate": 5.0, "mrp": 5000.0, "offer_price": 5000.0})
+
+    # Diff-only payload: just the clip fields, no HSN typed.
+    _catalog_put(catalog_mod, "clipput1", {"attributes": {**_frame(), "clip_on": IN_BOX, "clip_1": "Clear"}})
+    twin = catalog_mod.CATALOG_PRODUCTS["clipput1"]
+    spine = repo.find_by_id("clipput1")
+    assert (twin["hsn_code"], twin["gst_rate"]) == ("900410", 18.0)
+    assert (spine["hsn_code"], spine["gst_rate"]) == ("900410", 18.0)
+
+    _catalog_put(catalog_mod, "clipput1", {"attributes": {**_frame(), "clip_on": READY, "clip_1": ""}})
+    twin = catalog_mod.CATALOG_PRODUCTS["clipput1"]
+    spine = repo.find_by_id("clipput1")
+    assert (twin["hsn_code"], twin["gst_rate"]) == ("900311", 5.0)
+    assert (spine["hsn_code"], spine["gst_rate"]) == ("900311", 5.0)
+
+
+def test_the_gst_audit_passes_a_boxed_set_at_900410_and_flags_an_ordinary_frame_there(monkeypatch):
+    from api.routers.reports import inventory
+
+    rows = [
+        {"product_id": "boxed", "category": "FRAME", "hsn_code": "900410", "gst_rate": 18.0,
+         "attributes": _frame(clip_on=IN_BOX, clip_1="Clear")},
+        {"product_id": "plain", "category": "FRAME", "hsn_code": "900410", "gst_rate": 18.0,
+         "attributes": _frame()},
+        {"product_id": "ready", "category": "FRAME", "hsn_code": "900311", "gst_rate": 5.0,
+         "attributes": _frame(clip_on=READY)},
+    ]
+
+    class _Coll:
+        def find(self, _q):
+            return iter(rows)
+
+    class _Db:
+        is_connected = True
+
+        def get_collection(self, _name):
+            return _Coll()
+
+    monkeypatch.setattr(inventory, "get_db", lambda: _Db())
+    out = asyncio.run(inventory.tax_code_audit(store_id=None, current_user={"user_id": "u"}))
+    assert [r["product_id"] for r in out["data"]] == ["plain"]

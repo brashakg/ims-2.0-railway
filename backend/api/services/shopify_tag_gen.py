@@ -383,18 +383,20 @@ def merge_tag_lists(
 # ---------------------------------------------------------------------------
 
 POLARIZED_TAG = "polarization_yes"
+# A listing is a clip-on model when ANY colour is a boxed set (plan D156 s5:
+# a clip-ready colour shares the listing, its row says 'clip not included').
 CLIPON_TAG = "clipon_yes"
 # Tags a listing keeps only when EVERY colour carries them (listing_tags).
-EVERY_COLOUR_TAGS = (POLARIZED_TAG, CLIPON_TAG)
+EVERY_COLOUR_TAGS = (POLARIZED_TAG,)
 ARRIVAL_PREFIX = "arrived_"
 
 
 def listing_tags(tag_lists: Sequence[Sequence[Any]]) -> List[str]:
     """The tags of ONE listing made of several products (a model's colours /
-    sizes): their union, except EVERY_COLOUR_TAGS (``polarization_yes``,
-    ``clipon_yes``), each kept only when EVERY one of them carries it -- a
-    listing is in 'Polarized ...' / 'Clip-On ...' only when all its colours
-    are. The per-colour truth rides each variant's own metafields. Pure."""
+    sizes): their union, except EVERY_COLOUR_TAGS (``polarization_yes``),
+    each kept only when EVERY one of them carries it -- a listing is in
+    'Polarized ...' only when all its colours are. ``clipon_yes`` is a plain
+    union tag. The per-colour truth rides each variant's own metafields. Pure."""
     lists = [merge_tag_lists(t, []) for t in tag_lists]
     out = merge_tag_lists([t for ts in lists for t in ts], [])
     for tag in EVERY_COLOUR_TAGS:

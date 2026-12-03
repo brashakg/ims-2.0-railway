@@ -13,7 +13,7 @@ vi.mock('../../../services/api/products', () => ({
 }));
 vi.mock('../../../services/api/catalogDictionary', () => ({
   catalogDictionaryApi: {
-    list: vi.fn(async () => ({ fields: {}, by_category: {}, brand_managed_fields: [] })), save,
+    list: vi.fn(async () => ({ fields: {}, by_category: {}, brand_managed_fields: [], fixed_fields: [] })), save,
   },
 }));
 vi.mock('../../../context/ToastContext', () => ({

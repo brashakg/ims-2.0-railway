@@ -233,7 +233,7 @@ def derive_definitions(
     from ..shopify_tag_gen import CLIPON_TAG, POLARIZED_TAG
 
     # Feature collections per category: (key, title word, tag, SEO blurb).
-    # Each tag is an every-colour tag (shopify_tag_gen.listing_tags).
+    # Each tag is a listing tag as shopify_tag_gen.listing_tags settles it.
     features = (
         ("polarized", "Polarized", POLARIZED_TAG, "that cut glare"),
         ("clip-on", "Clip-On", CLIPON_TAG, "with clip-on lenses in the box"),

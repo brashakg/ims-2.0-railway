@@ -17,6 +17,8 @@ export interface CatalogDictionaryResponse {
   by_category: Record<string, Record<string, string[]>>;
   // field names whose values are managed by the Brand Master instead
   brand_managed_fields: string[];
+  // field names whose list is fixed in the app (clip-on): shown, never edited
+  fixed_fields: string[];
 }
 
 export const catalogDictionaryApi = {
@@ -27,6 +29,7 @@ export const catalogDictionaryApi = {
       fields: data.fields || {},
       by_category: data.by_category || {},
       brand_managed_fields: data.brand_managed_fields || ['brand_name', 'subbrand'],
+      fixed_fields: data.fixed_fields || [],
     };
   },
 

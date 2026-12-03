@@ -962,6 +962,12 @@ CLIP_VALUES: Tuple[str, ...] = (
     "Empty clip (no lenses)",
 )
 CLIP_SLOTS: Tuple[str, ...] = ("clip_1", "clip_2", "clip_3")
+# Fields whose list is FIXED in code: the Catalog Dictionary shows them
+# read-only and can never replace them (catalog_dictionary.merged_field_options).
+FIXED_FIELD_OPTIONS: Dict[str, Tuple[str, ...]] = {
+    "clip_on": CLIP_ON_VALUES,
+    **{slot: CLIP_VALUES for slot in CLIP_SLOTS},
+}
 
 
 def _enforce_clip_fields(category: Any, attributes: Any, *, editing: bool = False) -> Dict[str, Any]:
