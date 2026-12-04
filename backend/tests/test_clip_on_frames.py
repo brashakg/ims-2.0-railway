@@ -38,7 +38,7 @@ from api.services.product_description import (  # noqa: E402
     build_model_description_html,
     build_shopify_description_html,
 )
-from api.services.product_naming import build_model_title  # noqa: E402
+from api.services.product_naming import build_model_handle, build_model_title  # noqa: E402
 from api.services.shopify_push import collection_registry as reg  # noqa: E402
 
 IN_BOX = "Clip(s) in box"
@@ -375,14 +375,14 @@ def test_the_description_shows_each_colours_clips_and_an_ordinary_frame_reads_as
     assert "Colour Code" in same and "Frame Code" not in same
 
 
-def _listing(*colours):
+def _listing(*colours, ecom=None):
     """_model_content for one model whose colours are (colour_code, attrs)."""
     from api.services.shopify_push import listing
 
     members, twins, values = [], {}, {}
     for code, extra in colours:
         sku = f"FR-{code}"
-        doc = {"sku": sku, "category": "FRAME", "brand": "Polaroid", "ecom": {},
+        doc = {"sku": sku, "category": "FRAME", "brand": "Polaroid", "ecom": dict(ecom or {}),
                "attributes": _frame(colour_code=code, **extra)}
         members.append(doc)
         twins[sku] = doc
@@ -392,6 +392,7 @@ def _listing(*colours):
 
 def test_the_listing_title_follows_the_listing_clip_on_tag_not_the_lead():
     plain = build_model_title({"category": "FRAME", "attributes": _frame()})
+    plain_handle = build_model_handle({"category": "FRAME", "attributes": _frame()})
     boxed = {"clip_on": IN_BOX, "clip_1": "Green polarised"}
     for colours in (
         [("086", boxed), ("807", {"clip_on": READY})],  # lead boxed
@@ -401,9 +402,14 @@ def test_the_listing_title_follows_the_listing_clip_on_tag_not_the_lead():
         out = _listing(*colours)
         assert "clipon_yes" in out["tags"]
         assert out["title"] == plain + " Clip-On"
+        # A NEW listing's permanent URL is the slug of that same title.
+        assert out["handle"] == plain_handle + "-clip-on"
+        # A live listing keeps its handle (no URL ever breaks).
+        assert _listing(*colours, ecom={"shopify_product_id": "gid://shopify/Product/1"})["handle"] is None
     for colours in ([("807", {"clip_on": READY}), ("086", {})], [("807", {}), ("086", {})]):
         out = _listing(*colours)
         assert "clipon_yes" not in out["tags"] and out["title"] == plain
+        assert out["handle"] == plain_handle
 
 
 def test_a_clip_ready_colour_is_labelled_clip_not_included_on_the_website():
