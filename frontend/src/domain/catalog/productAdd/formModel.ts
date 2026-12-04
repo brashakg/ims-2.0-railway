@@ -5,6 +5,9 @@
 import type { CreateProductPayload } from '../../../services/api/products';
 import { resolveGstRate, resolveHsn } from '../../../constants/gstRuntime';
 import {
+  ACCESSORY_CLIP_ON,
+  CLIP_ON_IN_BOX,
+  CLIP_SLOTS,
   getCategoryFields,
   isCategoryRegistryLoaded,
   modelOf,
@@ -127,6 +130,8 @@ export function validateProductForm(
     }
   }
 
+  if (values.category === 'FR') Object.assign(errors, clipErrors(values.attributes, errors));
+
   const mrpNum = parseFloat(values.mrp);
   if (!values.mrp || !Number.isFinite(mrpNum) || mrpNum <= 0) {
     errors.mrp = 'MRP is required and must be greater than 0';
@@ -156,6 +161,42 @@ export function validateProductForm(
   // saves as DRAFT with the gap named -- visible, never silently MASS.
 
   return errors;
+}
+
+const said = (v: unknown, want: string) =>
+  String(v ?? '').trim().toLowerCase() === want.toLowerCase();
+
+// The clip-on rules (D156), mirroring the server (product_master.
+// _enforce_clip_fields + missing_required_fields): clips only on a
+// "Clip(s) in box" frame, which needs Clip 1; Clip 2 after Clip 1, Clip 3
+// after Clip 2. `already`: errors found so far (an off-list value wins).
+function clipErrors(attrs: Record<string, string>, already: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const filled = CLIP_SLOTS.map((s) => !!String(attrs[s] ?? '').trim());
+  if (!said(attrs.clip_on, CLIP_ON_IN_BOX)) {
+    const first = filled.indexOf(true);
+    if (first >= 0 && !already[CLIP_SLOTS[first]]) {
+      out[CLIP_SLOTS[first]] = `Clips are recorded only when Clip-On is "${CLIP_ON_IN_BOX}"`;
+    }
+    return out;
+  }
+  if (!filled[0]) out.clip_1 = `Clip 1 is required when Clip-On is "${CLIP_ON_IN_BOX}"`;
+  [1, 2].forEach((i) => {
+    if (filled[i] && !filled[i - 1] && !already[CLIP_SLOTS[i]]) {
+      out[CLIP_SLOTS[i]] = `Fill Clip ${i} before Clip ${i + 1}`;
+    }
+  });
+  return out;
+}
+
+// The HSN the server forces whatever is typed (gst_rates.forced_hsn, D156):
+// 900410 for a frame with its clip(s) in the box or a Clip-On accessory, else
+// '' (the category's own HSN applies).
+export const CLIP_ON_HSN = '900410';
+export function forcedHsn(category: string, attrs: Record<string, string>): string {
+  if (category === 'FR' && said(attrs.clip_on, CLIP_ON_IN_BOX)) return CLIP_ON_HSN;
+  if (category === 'ACC' && said(attrs.accessory_type, ACCESSORY_CLIP_ON)) return CLIP_ON_HSN;
+  return '';
 }
 
 // Labels for the keys validateProductForm can name that are NOT category

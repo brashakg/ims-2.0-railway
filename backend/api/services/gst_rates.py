@@ -165,6 +165,42 @@ def hsn_for_category(category: str) -> str | None:
     return entry[0] if entry else None
 
 
+# Clip-on sets (D156, owner 2026-12-03, rate confirmed by the CA): a FRAME sold
+# with its clip(s) in the box, and a loose clip (ACCESSORIES, accessory type
+# Clip-On), are HSN 900410 -- which the tables settle at 18%. The values are the
+# Add-Product form's (product_master CLIP_ON_VALUES / categoryFields.ts).
+CLIP_ON_IN_BOX = "Clip(s) in box"
+ACCESSORY_CLIP_ON = "Clip-On"
+CLIP_ON_HSN = "900410"
+
+
+def _said(attributes, key: str, value: str) -> bool:
+    raw = (attributes or {}).get(key) if isinstance(attributes, dict) else None
+    return str(raw or "").strip().lower() == value.lower()
+
+
+def is_boxed_clip_set(attributes) -> bool:
+    """True when a frame's attributes say its clip(s) are in the box."""
+    return _said(attributes, "clip_on", CLIP_ON_IN_BOX)
+
+
+def is_clip_on_frame(category, attributes) -> bool:
+    """A FRAME sold with its clip(s) in the box."""
+    return _normalize_category(category) == "FRAME" and is_boxed_clip_set(attributes)
+
+
+def forced_hsn(category, attributes) -> str | None:
+    """The HSN a product MUST carry whatever was typed, else None: the clip-on
+    rule above. Every other product keeps hsn_for_category / a typed HSN."""
+    if is_clip_on_frame(category, attributes):
+        return CLIP_ON_HSN
+    if _normalize_category(category) == "ACCESSORIES" and _said(
+        attributes, "accessory_type", ACCESSORY_CLIP_ON
+    ):
+        return CLIP_ON_HSN
+    return None
+
+
 # ============================================================================
 # EDITABLE HSN -> GST MASTER (DB override layer over the static table above)
 # ============================================================================

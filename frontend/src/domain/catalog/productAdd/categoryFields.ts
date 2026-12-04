@@ -92,6 +92,21 @@ export const CAPS_ENTRY_FIELDS: ReadonlySet<string> = new Set([
   'add_on_1', 'add_on_2', 'add_on_3',
 ]);
 
+// Clip-on frames (D156, owner 2026-12-03). The SAME lists as the server's
+// (product_master CLIP_ON_VALUES / CLIP_VALUES; pinned by
+// backend/tests/test_clip_on_frames.py), which refuses anything else.
+export const CLIP_ON_IN_BOX = 'Clip(s) in box';
+export const CLIP_ON_OPTIONS = ['Clip(s) in box', 'Clip-ready, no clip in box'];
+export const CLIP_OPTIONS = [
+  'Grey polarised', 'Green polarised', 'Brown polarised', 'Blue polarised',
+  'Grey/purple polarised', 'Yellow night-drive', 'Grey (non-polarised)',
+  'Brown (non-polarised)', 'Mirror (polarised)', 'Mirror (non-polarised)',
+  'Clear', 'Blue-cut clear', 'Empty clip (no lenses)',
+];
+export const CLIP_SLOTS = ['clip_1', 'clip_2', 'clip_3'] as const;
+// A loose clip is an Accessory of this type (gst_rates.ACCESSORY_CLIP_ON).
+export const ACCESSORY_CLIP_ON = 'Clip-On';
+
 export const CATEGORY_FIELDS: Record<string, CategoryField[]> = {
   // SG/FR field ORDER + labels are owner-locked (2026-07-04 catalog form
   // rework): identity block first (brand -> colour), then sizes, then style,
@@ -135,7 +150,7 @@ export const CATEGORY_FIELDS: Record<string, CategoryField[]> = {
     { name: 'label', label: 'Label', type: 'text', required: false },
     { name: 'model_no', label: 'Model No', type: 'text', required: true },
     { name: 'model_name', label: 'Model Name', type: 'text', required: false },
-    { name: 'colour_code', label: 'Colour Code', type: 'text', required: true },
+    { name: 'colour_code', label: 'Colour Code', type: 'text', required: true, placeholder: 'Include the lens code printed on the box, e.g. J5G/UC' },
     { name: 'lens_size', label: 'Lens Size (mm)', type: 'number', required: false },
     { name: 'bridge_width', label: 'Bridge Size', type: 'number', required: false },
     { name: 'temple_length', label: 'Temple Length (mm)', type: 'number', required: false },
@@ -143,6 +158,10 @@ export const CATEGORY_FIELDS: Record<string, CategoryField[]> = {
     { name: 'shape', label: 'Shape', type: 'select', required: false, options: ['Rectangle', 'Square', 'Round', 'Oval', 'Cat-Eye', 'Aviator', 'Wayfarer', 'Clubmaster', 'Oversized', 'Geometric', 'Wrap'] },
     { name: 'frame_type', label: 'Frame Type', type: 'select', required: false, options: ['Full Rim', 'Half Rim', 'Rimless'] },
     { name: 'blue_cut_lens', label: 'Blue-Cut Lens', type: 'select', required: false, options: ['Yes', 'No'] },
+    { name: 'clip_on', label: 'Clip-On', type: 'select', required: false, options: CLIP_ON_OPTIONS },
+    { name: 'clip_1', label: 'Clip 1', type: 'select', required: false, options: CLIP_OPTIONS },
+    { name: 'clip_2', label: 'Clip 2', type: 'select', required: false, options: CLIP_OPTIONS },
+    { name: 'clip_3', label: 'Clip 3', type: 'select', required: false, options: CLIP_OPTIONS },
     { name: 'frame_color', label: 'Frame Colour', type: 'text', required: false },
     { name: 'temple_color', label: 'Temple Colour', type: 'text', required: false },
     { name: 'frame_material', label: 'Frame Front Material', type: 'text', required: false },
@@ -249,7 +268,7 @@ export const CATEGORY_FIELDS: Record<string, CategoryField[]> = {
     { name: 'brand_name', label: 'Brand Name', type: 'select', required: true, options: ['Generic', 'Ray-Ban', 'Oakley', 'Titan'] },
     { name: 'subbrand', label: 'Sub Brand', type: 'text', required: false },
     { name: 'model_name', label: 'Model Name', type: 'text', required: true },
-    { name: 'accessory_type', label: 'Accessory Type', type: 'select', required: false, options: ['Case', 'Cloth', 'Chain', 'Nose Pad', 'Temple Tip', 'Screw Kit', 'Spray', 'Other'] },
+    { name: 'accessory_type', label: 'Accessory Type', type: 'select', required: false, options: ['Case', 'Cloth', 'Chain', 'Nose Pad', 'Temple Tip', 'Screw Kit', 'Spray', 'Clip-On', 'Other'] },
     { name: 'size', label: 'Size', type: 'text', required: false },
     { name: 'pack', label: 'Pack Size', type: 'number', required: false },
     { name: 'expiry_date', label: 'Expiry Date', type: 'date', required: false },

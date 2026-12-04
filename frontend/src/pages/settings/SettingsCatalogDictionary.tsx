@@ -46,6 +46,7 @@ const EMPTY_DICT: CatalogDictionaryResponse = {
   fields: {},
   by_category: {},
   brand_managed_fields: ['brand_name', 'subbrand'],
+  fixed_fields: [],
 };
 
 export function CatalogDictionarySection() {
@@ -234,6 +235,8 @@ export function CatalogDictionarySection() {
   }
 
   const globalCount = selected ? savedFor(selected, ALL_SCOPE).length : 0;
+  // A list fixed in the app (clip-on): shown read-only, the server refuses edits.
+  const fixed = !!selected && saved.fixed_fields.includes(selected);
 
   return (
     <div className="space-y-4">
@@ -324,7 +327,7 @@ export function CatalogDictionarySection() {
                     Used by: {selectedRow.categories.map((c) => c.name).join(', ')}
                   </p>
                 </div>
-                <button
+                {!fixed && <button
                   type="button"
                   onClick={save}
                   disabled={!dirty || saving}
@@ -332,7 +335,7 @@ export function CatalogDictionarySection() {
                 >
                   {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
                   Save list
-                </button>
+                </button>}
               </div>
 
               {/* Scope tabs: All categories + one per category using this field */}
@@ -374,6 +377,11 @@ export function CatalogDictionarySection() {
                 </p>
               )}
 
+              {fixed ? (
+                <p className="text-xs text-ink-4 mb-3">
+                  This list is fixed in the app so the server and the form always agree; it cannot be edited here.
+                </p>
+              ) : (
               <div className="flex flex-wrap items-center gap-2 mb-3">
                 <input
                   className="input-field flex-1 min-w-[200px]"
@@ -402,6 +410,7 @@ export function CatalogDictionarySection() {
                   </button>
                 )}
               </div>
+              )}
 
               {working.length === 0 ? (
                 <p className="text-sm text-ink-4 border border-dashed border-gray-200 rounded-lg px-3 py-6 text-center">
@@ -418,14 +427,14 @@ export function CatalogDictionarySection() {
                       className="inline-flex items-center gap-1 pl-2.5 pr-1 py-1 rounded-full bg-gray-100 text-ink text-sm"
                     >
                       {v}
-                      <button
+                      {!fixed && <button
                         type="button"
                         onClick={() => removeValue(v)}
                         aria-label={`Remove ${v}`}
                         className="p-0.5 rounded-full hover:bg-gray-200 text-ink-4 hover:text-red-600"
                       >
                         <X className="w-3 h-3" />
-                      </button>
+                      </button>}
                     </span>
                   ))}
                 </div>

@@ -54,8 +54,11 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
 
 from .gst_rates import (
+    CLIP_ON_IN_BOX,
+    forced_hsn,
     gst_rate_for_category,
     hsn_for_category,
+    is_boxed_clip_set,
     resolve_gst_rate_strict,
 )
 from .gtin import (
@@ -239,6 +242,12 @@ _CATEGORY_SPECS: Dict[str, CategorySpec] = {
             "shape",
             "frame_type",
             "blue_cut_lens",
+            # Clip-on sets (D156): clip_on + up to three clips, fixed lists
+            # (CLIP_ON_VALUES / CLIP_VALUES, _enforce_clip_fields).
+            "clip_on",
+            "clip_1",
+            "clip_2",
+            "clip_3",
             "frame_color",
             "temple_color",
             "frame_material",
@@ -509,6 +518,10 @@ _FIELD_LABELS: Dict[str, str] = {
     "upc": "UPC (mfr)",
     "gtin": "GTIN (mfr)",
     "blue_cut_lens": "Blue-Cut Lens",
+    "clip_on": "Clip-On",
+    "clip_1": "Clip 1",
+    "clip_2": "Clip 2",
+    "clip_3": "Clip 3",
     "lens_colour": "Lens Colour",
     "lens_material": "Lens Material",
     # The money + server-derived sentinels compute_catalog_status reports as
@@ -928,6 +941,102 @@ def _enforce_page_type(attributes: Any) -> Dict[str, Any]:
     return attrs
 
 
+# Clip-on frames (D156, owner 2026-12-03). Fixed lists, not Settings: staff pick,
+# never type. The SAME lists are the form's (categoryFields.ts CLIP_ON_OPTIONS /
+# CLIP_OPTIONS, pinned by tests/test_clip_on_frames.py). Never derived from a
+# supplier code (owner: the codes differ brand to brand).
+CLIP_ON_VALUES: Tuple[str, ...] = (CLIP_ON_IN_BOX, "Clip-ready, no clip in box")
+CLIP_VALUES: Tuple[str, ...] = (
+    "Grey polarised",
+    "Green polarised",
+    "Brown polarised",
+    "Blue polarised",
+    "Grey/purple polarised",
+    "Yellow night-drive",
+    "Grey (non-polarised)",
+    "Brown (non-polarised)",
+    "Mirror (polarised)",
+    "Mirror (non-polarised)",
+    "Clear",
+    "Blue-cut clear",
+    "Empty clip (no lenses)",
+)
+CLIP_SLOTS: Tuple[str, ...] = ("clip_1", "clip_2", "clip_3")
+# Fields whose list is FIXED in code: the Catalog Dictionary shows them
+# read-only and can never replace them (catalog_dictionary.merged_field_options).
+FIXED_FIELD_OPTIONS: Dict[str, Tuple[str, ...]] = {
+    "clip_on": CLIP_ON_VALUES,
+    **{slot: CLIP_VALUES for slot in CLIP_SLOTS},
+}
+
+
+def _enforce_clip_fields(category: Any, attributes: Any, *, editing: bool = False) -> Dict[str, Any]:
+    """A frame's clip fields canonical, or ProductMasterError 422 naming the
+    field: each value from its list; clips only on a 'Clip(s) in box' frame;
+    Clip 2 only after Clip 1, Clip 3 only after Clip 2. ``editing``: an edit
+    must also carry Clip 1 on a boxed set (a create names it through
+    missing_required_fields, so a draft or a clone may still lack it)."""
+    attrs = dict(attributes or {})
+    if resolve_category(category) != "FRAME":
+        return attrs
+    for name in ("clip_on",) + CLIP_SLOTS:
+        raw = str(attrs.get(name) or "").strip()
+        if not raw:
+            continue
+        allowed = CLIP_ON_VALUES if name == "clip_on" else CLIP_VALUES
+        hit = next((v for v in allowed if v.lower() == raw.lower()), None)
+        if hit is None:
+            raise ProductMasterError(
+                f"'{raw}' is not an allowed value for {field_label(name)}. "
+                f"Allowed: {', '.join(allowed)}.",
+                status=422,
+                field=name,
+            )
+        attrs[name] = hit
+    filled = [not _is_blank(attrs.get(s)) for s in CLIP_SLOTS]
+    if not is_boxed_clip_set(attrs):
+        if any(filled):
+            raise ProductMasterError(
+                "Clips are recorded only when Clip-On is 'Clip(s) in box'.",
+                status=422,
+                field=CLIP_SLOTS[filled.index(True)],
+            )
+        return attrs
+    if editing and not filled[0]:
+        raise ProductMasterError(
+            "Clip 1 is required when Clip-On is 'Clip(s) in box'.", status=422, field="clip_1"
+        )
+    for i in (1, 2):
+        if filled[i] and not filled[i - 1]:
+            raise ProductMasterError(
+                f"Fill {field_label(CLIP_SLOTS[i - 1])} before {field_label(CLIP_SLOTS[i])}.",
+                status=422,
+                field=CLIP_SLOTS[i],
+            )
+    return attrs
+
+
+def clip_hsn_on_edit(
+    category: Any, stored: Optional[Dict[str, Any]], merged: Optional[Dict[str, Any]], sent_hsn: Any = None
+) -> Dict[str, Any]:
+    """{'hsn_code', 'gst_rate'} an edit must store because of the clip-on HSN
+    rule (gst_rates.forced_hsn), else {} (every other product: untouched).
+    A boxed set takes the forced HSN whatever was typed; a product that STOPS
+    being one goes back to the create door's derivation -- the HSN the edit
+    typed, else the category's."""
+    hsn = forced_hsn(category, merged)
+    if hsn is None:
+        was = forced_hsn(category, stored)
+        if was is None:
+            return {}
+        typed = str(sent_hsn or "").strip()
+        hsn = typed if typed and typed != was else hsn_for_category(resolve_category(category) or category)
+        if not hsn:
+            return {}
+    rate, _ = resolve_gst_rate_strict(hsn)
+    return {"hsn_code": hsn, **({"gst_rate": rate} if rate is not None else {})}
+
+
 def _same_stored(val: Any, stored: Optional[Dict[str, Any]], name: str) -> bool:
     """THE stored-value exemption (owner review of #1256): a value the product
     being edited ALREADY STORES stays valid even when it is not in today's
@@ -966,7 +1075,10 @@ def enforce_dictionary_values(
     # The website page type is a fixed list (no Settings, no db): every door
     # that runs the dictionary (create, PUT /products, PUT /catalog/products)
     # validates it here; update_product calls _enforce_page_type itself.
-    attrs = _enforce_page_type(attributes)
+    # The clip-on fields (D156) are a fixed list too, judged the same way.
+    attrs = _enforce_clip_fields(
+        category, _enforce_page_type(attributes), editing=stored is not None
+    )
     if db is None:
         return attrs
     # Lazy import (module attribute access kept so tests can monkeypatch the
@@ -2643,7 +2755,8 @@ def normalise_payload(
     #
     # An explicit rate, then the category default, remain the fallback for an
     # HSN the tables do not settle (a typed tariff code, an ambiguous heading).
-    resolved_hsn = hsn_code or hsn_for_category(canonical)
+    # A clip-on set / loose clip (D156) takes its forced HSN whatever was typed.
+    resolved_hsn = forced_hsn(canonical, attributes) or hsn_code or hsn_for_category(canonical)
     rate_from_hsn, _hsn_unsettled = resolve_gst_rate_strict(resolved_hsn)
     resolved_gst = (
         rate_from_hsn
@@ -3602,11 +3715,12 @@ def clone_and_vary(
 
     # canonical attrs incl. legacy overlay -- never the source's manufacturer
     # barcodes: a GTIN names ONE trade item, so a new SKU never inherits one (a
-    # variation may still carry its own).
+    # variation may still carry its own). Nor its clip colours (D156): they
+    # differ per frame colour, so a variant names its own (clip_on is copied).
     base_attrs = {
         k: v
         for k, v in _overlay_attributes(src).items()
-        if manufacturer_barcode_key(k) is None
+        if manufacturer_barcode_key(k) is None and k not in CLIP_SLOTS
     }
     from .stock_value import average_cost
 
@@ -5562,6 +5676,14 @@ def update_product(
         # ship days of a stored Pre-order is judged as that Pre-order.
         _enforce_page_type({**(current.get("attributes") or {}), **(clean["attributes"] or {})})
         clean["attributes"] = _enforce_page_type(clean["attributes"])
+        # The clip fields too, judged on the result; the patch keeps their
+        # canonical spelling.
+        _clips = _enforce_clip_fields(
+            clean.get("category") or current.get("category"),
+            {**(current.get("attributes") or {}), **clean["attributes"]},
+            editing=True,
+        )
+        clean["attributes"] = {k: _clips.get(k, v) for k, v in clean["attributes"].items()}
         model_changes = model_field_changes(current.get("attributes") or {}, clean["attributes"] or {})
 
     # A model-level edit on a lead reaches its variants after the save: refuse
@@ -5571,6 +5693,15 @@ def update_product(
         if _family:
             raise ProductMasterError(_family, status=400, field="offer_price")
     rekey_on_edit(current, clean, product_repo=product_repo)
+    # The clip-on HSN rule (D156) on what this edit results in.
+    clean.update(
+        clip_hsn_on_edit(
+            clean.get("category") or current.get("category"),
+            current.get("attributes"),
+            {**(current.get("attributes") or {}), **(clean.get("attributes") or {})},
+            clean.get("hsn_code"),
+        )
+    )
 
     # Cataloguer attribution: stamp WHO edited (id + display name) on the doc.
     # Creation attribution is immutable -- a patch may never rewrite
@@ -5774,7 +5905,12 @@ def missing_required_fields(category: Any, attributes: Dict[str, Any]) -> List[s
     if spec is None:
         return ["category"]
     attrs = attributes or {}
-    return [fld for fld in spec.required if _is_blank(attrs.get(fld))]
+    missing = [fld for fld in spec.required if _is_blank(attrs.get(fld))]
+    # A boxed clip-on set (D156) needs its first clip: the one conditional
+    # requirement, so the strict create 422s and a draft names the gap.
+    if spec.canonical == "FRAME" and is_boxed_clip_set(attrs) and _is_blank(attrs.get("clip_1")):
+        missing.append("clip_1")
+    return missing
 
 
 def gaps_before_cost(doc: Dict[str, Any]) -> List[str]:

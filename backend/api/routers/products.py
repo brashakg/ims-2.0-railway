@@ -4010,21 +4010,6 @@ async def update_product(
         # BEFORE repo.update (an in-memory repo hands back the live dict).
         _was_active = existing.get("is_active", True)
 
-        # The HSN decides the rate on EDIT too, not just at create. Without
-        # this, the create door derived gst_rate from hsn_code and a later PUT
-        # could set either one alone -- so a product could be edited into a
-        # stored rate its own HSN does not carry, which is precisely the drift
-        # the door exists to stop, one screen over. Same call, same
-        # owner-editable table (services/gst_rates.resolve_gst_rate_strict) as
-        # the create door and as the purchase side. Only runs when this edit
-        # touches HSN or rate; an HSN the table cannot settle leaves whatever
-        # the editor sent alone.
-        if "hsn_code" in update_data or "gst_rate" in update_data:
-            _eff_hsn = update_data.get("hsn_code") or existing.get("hsn_code")
-            _rate_from_hsn, _ = _gst_strict(_eff_hsn)
-            if _rate_from_hsn is not None:
-                update_data["gst_rate"] = _rate_from_hsn
-
         # Hub Phase 0: deep-merge a partial attributes patch onto the existing
         # attributes so a DRAFT's in-attributes gap (CL power/expiry_date,
         # OPTICAL_LENS index/coating) can be filled and auto-promoted by the
@@ -4083,6 +4068,31 @@ async def update_product(
                 raise HTTPException(
                     status_code=err.status, detail=_pm_error_detail(err)
                 ) from err
+
+        # The HSN decides the rate on EDIT too, not just at create. Without
+        # this, the create door derived gst_rate from hsn_code and a later PUT
+        # could set either one alone -- so a product could be edited into a
+        # stored rate its own HSN does not carry, which is precisely the drift
+        # the door exists to stop, one screen over. Same call, same
+        # owner-editable table (services/gst_rates.resolve_gst_rate_strict) as
+        # the create door and as the purchase side. Only runs when this edit
+        # touches HSN or rate; an HSN the table cannot settle leaves whatever
+        # the editor sent alone.
+        # (After the attributes merge: the clip-on HSN rule (D156) reads what
+        # the product ends up with.)
+        update_data.update(
+            _pm.clip_hsn_on_edit(
+                update_data.get("category") or existing.get("category"),
+                existing.get("attributes"),
+                update_data.get("attributes") or existing.get("attributes"),
+                update_data.get("hsn_code"),
+            )
+        )
+        if "hsn_code" in update_data or "gst_rate" in update_data:
+            _eff_hsn = update_data.get("hsn_code") or existing.get("hsn_code")
+            _rate_from_hsn, _ = _gst_strict(_eff_hsn)
+            if _rate_from_hsn is not None:
+                update_data["gst_rate"] = _rate_from_hsn
 
         # Validate modality enum if a CL modality is being set.
         if update_data.get("modality") and update_data["modality"] not in CL_MODALITIES:

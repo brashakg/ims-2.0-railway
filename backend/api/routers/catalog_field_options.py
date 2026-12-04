@@ -121,10 +121,15 @@ async def list_field_options(current_user: dict = Depends(get_current_user)):
                     fields[field] = values
         except Exception as e:  # noqa: BLE001
             logger.warning("[CATALOG-DICT] list read failed: %s", e)
+    from ..services.product_master import FIXED_FIELD_OPTIONS
+
+    # Fixed lists (clip-on, D156) are shown as they are enforced, read-only.
+    fields.update({k: list(v) for k, v in FIXED_FIELD_OPTIONS.items()})
     return {
         "fields": fields,
         "by_category": by_category,
         "brand_managed_fields": sorted(BRAND_MANAGED_FIELDS),
+        "fixed_fields": sorted(FIXED_FIELD_OPTIONS),
     }
 
 
@@ -151,6 +156,13 @@ async def replace_field_options(
                 f"'{field}' is managed by the Brand Master "
                 "(Settings -> Brand Master), not the Catalog Dictionary."
             ),
+        )
+    from ..services.product_master import FIXED_FIELD_OPTIONS
+
+    if field in FIXED_FIELD_OPTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{field}' has a fixed list set in the app; it cannot be edited here.",
         )
     try:
         items = normalize_items(body.get("items"))

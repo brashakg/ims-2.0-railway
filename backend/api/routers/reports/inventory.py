@@ -163,8 +163,10 @@ async def tax_code_audit(
     """
     from ...services.gst_rates import (
         GST_CATEGORY_TABLE,
+        forced_hsn,
         gst_rate_for_category,
         hsn_for_category,
+        resolve_gst_rate_strict,
     )
 
     db = get_db()
@@ -215,6 +217,11 @@ async def tax_code_audit(
         known = bool(category) and category.strip().upper() in GST_CATEGORY_TABLE
         expected_gst = gst_rate_for_category(category) if known else None
         expected_hsn = hsn_for_category(category) if known else None
+        # A clip-on set / loose clip (D156) is expected at its forced HSN.
+        clip_hsn = forced_hsn(category, p.get("attributes")) if known else None
+        if clip_hsn:
+            expected_hsn = clip_hsn
+            expected_gst = resolve_gst_rate_strict(clip_hsn)[0] or expected_gst
 
         if not known:
             uncategorized += 1

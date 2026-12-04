@@ -7,6 +7,7 @@ website and regenerated on every push-all, scheduled sync and rebuild:
   per gender        Men's / Women's / Unisex <category>   (type AND gender_ tag)
   per shape         Aviator / Round ... <category>        (type AND shape_ tag)
   polarized         Polarized <category>                  (type AND polarization_yes)
+  clip-on           Clip-On <category>                    (type AND clipon_yes)
   per brand         title from Brand Master               (brand_ tag)
   price bands       Under Rs 3,000 ... Over Rs 10,000     (variant price)
   New Arrivals      the newest NEW_ARRIVALS_WEEKS arrival weeks that have a
@@ -229,7 +230,14 @@ def derive_definitions(
     """Every collection the listings call for, each with its product count
     and its SEO title / description. A definition matching nothing is left
     out. Pure (``now`` places the New Arrivals window)."""
-    from ..shopify_tag_gen import POLARIZED_TAG
+    from ..shopify_tag_gen import CLIPON_TAG, POLARIZED_TAG
+
+    # Feature collections per category: (key, title word, tag, SEO blurb).
+    # Each tag is a listing tag as shopify_tag_gen.listing_tags settles it.
+    features = (
+        ("polarized", "Polarized", POLARIZED_TAG, "that cut glare"),
+        ("clip-on", "Clip-On", CLIPON_TAG, "with clip-on lenses in the box"),
+    )
 
     defs: List[Dict[str, Any]] = []
 
@@ -250,8 +258,9 @@ def derive_definitions(
             phrase = f"{_words(s)} {cat}"
             add(f"shape:{_handle(cat)}:{s}", phrase, [is_type, _rule("tag", "EQUALS", f"shape_{s}")],
                 _seo(phrase, phrase.lower()))
-        add(f"polarized:{_handle(cat)}", f"Polarized {cat}", [is_type, _rule("tag", "EQUALS", POLARIZED_TAG)],
-            _seo(f"Polarized {cat}", f"polarized {cat.lower()} that cut glare"))
+        for key, word, tag, blurb in features:
+            add(f"{key}:{_handle(cat)}", f"{word} {cat}", [is_type, _rule("tag", "EQUALS", tag)],
+                _seo(f"{word} {cat}", f"{word.lower()} {cat.lower()} {blurb}"))
     for tag in _values(facts, "brand_"):
         tag = f"brand_{tag}"
         title = names.get(tag) or next((f["brand"] for f in facts if tag in f["tags"] and f["brand"]), _words(tag[6:]))
