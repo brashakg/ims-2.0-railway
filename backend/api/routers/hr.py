@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Optional, List
 from datetime import date, datetime
+from dateutil.relativedelta import relativedelta
 from api.utils.event_time import utc_now_naive
 from ..utils.ist import now_ist, ist_today, now_ist_naive
 from calendar import monthrange
@@ -224,7 +225,9 @@ class LeaveCreate(BaseModel):
             raise ValueError("to_date must be on or after from_date")
         # Allow leave applications for future dates (pre-booking), but not
         # back-dated by more than 1 year (prevents historical data injection).
-        if self.from_date < date(today.year - 1, today.month, today.day):
+        # relativedelta: on 29 Feb a year back is 28 Feb -- date(year - 1, 2, 29)
+        # raised and refused EVERY leave application that day (F-TZ-2).
+        if self.from_date < today - relativedelta(years=1):
             raise ValueError("from_date cannot be more than 1 year in the past")
         return self
 

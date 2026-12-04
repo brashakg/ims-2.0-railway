@@ -194,7 +194,12 @@ def buying(shop, monkeypatch):
 
 from tests.ist_business_day import business_day
 
-_DAY = business_day(datetime.now())
+# The stored (UTC) frame, never the box's local clock: on the IST office PC
+# datetime.now() read as UTC is tomorrow after 18:30 IST, and a bill dated
+# tomorrow is refused before the price check this file tests (F-TZ-2).
+from api.utils.event_time import utc_now_naive  # noqa: E402
+
+_DAY = business_day(utc_now_naive())
 _WINDOW = f"from_date={_DAY}&to_date={_DAY}"
 # (path, response-specific value-at-cost keys) -- purchase reads.
 PURCHASE_READS = [

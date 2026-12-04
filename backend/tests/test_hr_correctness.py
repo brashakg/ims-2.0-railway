@@ -339,6 +339,22 @@ class TestLeaveCreateSchema:
                 reason="Old leave",
             )
 
+    def test_leave_can_be_applied_on_29_february(self, pin_clock):
+        """F-TZ-2: a year back from 29 Feb is 28 Feb. The check built
+        date(year - 1, 2, 29) and refused every leave that day."""
+        from datetime import date
+        from pydantic import ValidationError
+
+        pin_clock("2028-02-29T06:30:00Z")
+        lv = hr.LeaveCreate(leave_type="SICK", from_date=ist_today(),
+                            to_date=ist_today(), reason="Leap day")
+        assert lv.from_date == date(2028, 2, 29)
+        assert hr.LeaveCreate(leave_type="SICK", from_date=date(2027, 2, 28),
+                              to_date=date(2027, 2, 28), reason="Edge")
+        with pytest.raises(ValidationError, match="past"):
+            hr.LeaveCreate(leave_type="SICK", from_date=date(2027, 2, 27),
+                           to_date=date(2027, 2, 27), reason="Too old")
+
 
 # ---------------------------------------------------------------------------
 # HTTP-level tests for check-in / check-out

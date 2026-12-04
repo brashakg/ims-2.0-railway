@@ -20,7 +20,6 @@ import sys
 from datetime import date, datetime
 
 import pytest
-from freezegun import freeze_time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -112,18 +111,18 @@ class _DB:
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p04_self_service_month_year_is_ist(instant, today):
+def test_p04_self_service_month_year_is_ist(instant, today, pin_clock):
     from api.routers.hr_self_service import _month_year
 
-    with freeze_time(instant, tick=True):
-        assert _month_year(None, None) == (int(today[5:7]), int(today[:4]))
+    pin_clock(instant)
+    assert _month_year(None, None) == (int(today[5:7]), int(today[:4]))
 
 
 # --- CLK-P05 workshop dashboard KPIs ---------------------------------------
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p05_workshop_kpis_use_ist_day(monkeypatch, instant, today):
+def test_p05_workshop_kpis_use_ist_day(monkeypatch, instant, today, pin_clock):
     from api.routers.workshop import board
 
     yesterday = "2026-12-31" if today == "2027-01-01" else "2026-12-30"
@@ -150,8 +149,8 @@ def test_p05_workshop_kpis_use_ist_day(monkeypatch, instant, today):
             return jobs
 
     monkeypatch.setattr(board, "get_workshop_repository", lambda: _Repo())
-    with freeze_time(instant, tick=True):
-        body = _run(board.get_dashboard_kpis(store_id="S1", current_user=ADMIN))
+    pin_clock(instant)
+    body = _run(board.get_dashboard_kpis(store_id="S1", current_user=ADMIN))
     assert body["overdue"] == 1
     assert body["completed_today"] == 1
     night = today == "2027-01-01"
@@ -163,14 +162,14 @@ def test_p05_workshop_kpis_use_ist_day(monkeypatch, instant, today):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p06_follow_up_summary_and_due_today_bound_on_ist(monkeypatch, instant, today):
+def test_p06_follow_up_summary_and_due_today_bound_on_ist(monkeypatch, instant, today, pin_clock):
     from api.routers import follow_ups as fu
 
     db = _DB()
     monkeypatch.setattr(fu, "_get_db", lambda: db)
-    with freeze_time(instant, tick=True):
-        _run(fu.get_follow_up_summary(store_id="S1", current_user=ADMIN))
-        _run(fu.get_due_today(store_id="S1", current_user=ADMIN))
+    pin_clock(instant)
+    _run(fu.get_follow_up_summary(store_id="S1", current_user=ADMIN))
+    _run(fu.get_due_today(store_id="S1", current_user=ADMIN))
     qs = db.colls["follow_ups"].queries
     overdue = [q for q in qs if "$lt" in (q.get("scheduled_date") or {})]
     assert overdue[0]["scheduled_date"]["$lt"] == today
@@ -178,7 +177,7 @@ def test_p06_follow_up_summary_and_due_today_bound_on_ist(monkeypatch, instant, 
     assert all(q["scheduled_date"]["$lte"] == today for q in due) and due
 
 
-def test_p06_create_accepts_ist_today_at_night(monkeypatch):
+def test_p06_create_accepts_ist_today_at_night(monkeypatch, pin_clock):
     """At 01:30 IST on 1 Jan a follow-up for 31 Dec is in the past: refused."""
     from fastapi import HTTPException
     from api.routers import follow_ups as fu
@@ -187,9 +186,9 @@ def test_p06_create_accepts_ist_today_at_night(monkeypatch):
     req = fu.CreateFollowUpRequest(
         customer_id="C1", customer_name="A", customer_phone="9000000000",
         store_id="S1", type="eye_test_reminder", scheduled_date="2026-12-31")
-    with freeze_time(NIGHT, tick=True):
-        with pytest.raises(HTTPException) as exc:
-            _run(fu.create_follow_up(request=req, current_user=ADMIN))
+    pin_clock(NIGHT)
+    with pytest.raises(HTTPException) as exc:
+        _run(fu.create_follow_up(request=req, current_user=ADMIN))
     assert exc.value.status_code == 422
 
 
@@ -197,23 +196,23 @@ def test_p06_create_accepts_ist_today_at_night(monkeypatch):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p07_roster_today_is_ist(instant, today):
+def test_p07_roster_today_is_ist(instant, today, pin_clock):
     from api.services.roster_engine import _today_iso
 
-    with freeze_time(instant, tick=True):
-        assert _today_iso() == today
+    pin_clock(instant)
+    assert _today_iso() == today
 
 
 # --- CLK-P08 analytics get_date_range('today') ------------------------------
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p08_analytics_today_window_starts_at_ist_midnight(instant, today):
+def test_p08_analytics_today_window_starts_at_ist_midnight(instant, today, pin_clock):
     from api.routers.analytics import get_date_range
     from api.utils.ist import ist_day_start_utc
 
-    with freeze_time(instant, tick=True):
-        start, _end = get_date_range("today")
+    pin_clock(instant)
+    start, _end = get_date_range("today")
     assert start == ist_day_start_utc(date.fromisoformat(today))
 
 
@@ -221,7 +220,7 @@ def test_p08_analytics_today_window_starts_at_ist_midnight(instant, today):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p09_expiry_day_is_expired_all_day(instant, today):
+def test_p09_expiry_day_is_expired_all_day(instant, today, pin_clock):
     """Owner ruling 2026-11-01: a batch expiring on IST today is day 0 and
     EXPIRED at every hour of that IST day; one expiring tomorrow is day 1,
     near-expiry (still sold)."""
@@ -232,19 +231,19 @@ def test_p09_expiry_day_is_expired_all_day(instant, today):
     )
 
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
-    with freeze_time(instant, tick=True):
-        assert compute_days_until_expiry(today) == 0
-        assert compute_days_until_expiry(tomorrow) == 1
-        out = partition_by_expiry(
-            [{"id": "today", "expiry_date": today},
-             {"id": "tomorrow", "expiry_date": tomorrow}]
-        )
+    pin_clock(instant)
+    assert compute_days_until_expiry(today) == 0
+    assert compute_days_until_expiry(tomorrow) == 1
+    out = partition_by_expiry(
+        [{"id": "today", "expiry_date": today},
+         {"id": "tomorrow", "expiry_date": tomorrow}]
+    )
     assert [r["id"] for r in out["expired"]] == ["today"]
     assert [r["id"] for r in out["near_expiry"]] == ["tomorrow"]
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p09_cl_screens_call_the_expiry_day_expired(monkeypatch, instant, today):
+def test_p09_cl_screens_call_the_expiry_day_expired(monkeypatch, instant, today, pin_clock):
     """The Contact Lens screens read the same rule: the line carries
     expired=True, the near-expiry filter (days 1..N) and the FEFO pick leave
     it out, and the expiry-status endpoint counts it EXPIRED."""
@@ -260,15 +259,15 @@ def test_p09_cl_screens_call_the_expiry_day_expired(monkeypatch, instant, today)
     monkeypatch.setattr(cl, "_get_db", lambda: None)
     monkeypatch.setattr(cl, "_load_cl_stock_rows", lambda db, store: list(rows))
     monkeypatch.setattr(cl, "store_in_view", lambda s, u: "S1")
-    with freeze_time(instant, tick=True):
-        lines = {g["product_id"]: g for g in cl._group_cl_rows(rows)}
-        near = _run(cl.list_contact_lens_inventory(
-            store_id=None, brand=None, modality=None, base_curve=None,
-            cl_power=None, near_expiry_days=90, current_user=ADMIN,
-        ))
-        status = _run(cl.get_contact_lens_expiry_status(
-            expiring_within_days=90, store_id=None, current_user=ADMIN,
-        ))
+    pin_clock(instant)
+    lines = {g["product_id"]: g for g in cl._group_cl_rows(rows)}
+    near = _run(cl.list_contact_lens_inventory(
+        store_id=None, brand=None, modality=None, base_curve=None,
+        cl_power=None, near_expiry_days=90, current_user=ADMIN,
+    ))
+    status = _run(cl.get_contact_lens_expiry_status(
+        expiring_within_days=90, store_id=None, current_user=ADMIN,
+    ))
     assert lines["P-TODAY"]["expired"] is True
     assert lines["P-TMRW"]["expired"] is False
     assert [g["product_id"] for g in near["items"]] == ["P-TMRW"]
@@ -299,23 +298,23 @@ def test_p10_discount_analysis_covers_whole_ist_days(monkeypatch):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p11_order_number_year_is_ist(instant, today):
+def test_p11_order_number_year_is_ist(instant, today, pin_clock):
     from api.routers.orders.numbering import generate_order_number
 
-    with freeze_time(instant, tick=True):
-        assert generate_order_number("BV-BOK-01").split("-")[2] == today[:4]
+    pin_clock(instant)
+    assert generate_order_number("BV-BOK-01").split("-")[2] == today[:4]
 
 
 # --- CLK-P12 transfer number month ------------------------------------------
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p12_transfer_number_month_is_ist(monkeypatch, instant, today):
+def test_p12_transfer_number_month_is_ist(monkeypatch, instant, today, pin_clock):
     from api.routers import transfers
 
     monkeypatch.setattr(transfers, "_transfers_coll", lambda: None)
-    with freeze_time(instant, tick=True):
-        num = transfers.generate_transfer_number()
+    pin_clock(instant)
+    num = transfers.generate_transfer_number()
     assert num.split("-")[1] == today[:4] + today[5:7]
 
 
@@ -323,7 +322,7 @@ def test_p12_transfer_number_month_is_ist(monkeypatch, instant, today):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p13_payout_snapshot_default_year_is_ist(monkeypatch, instant, today):
+def test_p13_payout_snapshot_default_year_is_ist(monkeypatch, instant, today, pin_clock):
     from api.routers import payout
 
     seen = {}
@@ -336,8 +335,8 @@ def test_p13_payout_snapshot_default_year_is_ist(monkeypatch, instant, today):
     monkeypatch.setattr(payout, "_check_view_permission", lambda u: None)
     monkeypatch.setattr(payout, "_resolve_store", lambda u, s: "S1")
     monkeypatch.setattr(payout, "_snapshot_repo", lambda: _Repo())
-    with freeze_time(instant, tick=True):
-        _run(payout.list_snapshots(current_user=ADMIN, store_id=None, year=None))
+    pin_clock(instant)
+    _run(payout.list_snapshots(current_user=ADMIN, store_id=None, year=None))
     assert seen["yr"] == int(today[:4])
 
 
@@ -345,7 +344,7 @@ def test_p13_payout_snapshot_default_year_is_ist(monkeypatch, instant, today):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p14_fitting_details_default_order_date_is_ist(monkeypatch, instant, today):
+def test_p14_fitting_details_default_order_date_is_ist(monkeypatch, instant, today, pin_clock):
     from api.routers.workshop import jobs
     from api.routers.workshop.models import FittingDetailsUpdate
 
@@ -361,15 +360,15 @@ def test_p14_fitting_details_default_order_date_is_ist(monkeypatch, instant, tod
 
     monkeypatch.setattr(jobs, "get_workshop_repository", lambda: _Repo())
     payload = FittingDetailsUpdate(fitting_details={})
-    with freeze_time(instant, tick=True):
-        _run(jobs.update_fitting_details("J1", payload, current_user=ADMIN))
+    pin_clock(instant)
+    _run(jobs.update_fitting_details("J1", payload, current_user=ADMIN))
     fd = saved["fitting_details"]
     assert fd["order_date"] == today
     assert fd["order_time"] == ("01:30" if today == "2027-01-01" else "14:30")
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p14_auto_job_default_expected_date_is_ist(monkeypatch, instant, today):
+def test_p14_auto_job_default_expected_date_is_ist(monkeypatch, instant, today, pin_clock):
     import api.dependencies as deps
     import api.routers.orders as orders
     from api.routers.orders import _ensure_workshop_job_for_order
@@ -388,8 +387,8 @@ def test_p14_auto_job_default_expected_date_is_ist(monkeypatch, instant, today):
     monkeypatch.setattr(orders, "get_order_repository", lambda: None)
     order = {"order_id": "O1", "store_id": "S1", "items": [
         {"item_type": "LENS", "product_id": "L1", "prescription_id": "RX1"}]}
-    with freeze_time(instant, tick=True):
-        _ensure_workshop_job_for_order(order, "u1")
+    pin_clock(instant)
+    _ensure_workshop_job_for_order(order, "u1")
     want = "2027-01-06" if today == "2027-01-01" else "2027-01-05"
     assert created[0]["expected_date"] == want
 
@@ -398,7 +397,7 @@ def test_p14_auto_job_default_expected_date_is_ist(monkeypatch, instant, today):
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p15_jarvis_overview_today_is_ist(monkeypatch, instant, today):
+def test_p15_jarvis_overview_today_is_ist(monkeypatch, instant, today, pin_clock):
     from api.routers import jarvis
 
     orders = [
@@ -419,15 +418,15 @@ def test_p15_jarvis_overview_today_is_ist(monkeypatch, instant, today):
     ])
     colls = {"orders": db.get_collection("orders"), "customers": customers}
     monkeypatch.setattr(jarvis, "get_db_collection", lambda n: colls.get(n))
-    with freeze_time(instant, tick=True):
-        out = jarvis.JarvisAnalyticsEngine._compute_overview_live()
+    pin_clock(instant)
+    out = jarvis.JarvisAnalyticsEngine._compute_overview_live()
     night = today == "2027-01-01"
     assert out["revenue"]["today"] == (100.0 if night else 7.0)
     assert out["customers"]["new_this_month"] == (1 if night else 2)
 
 
 @pytest.mark.parametrize("instant,today", CASES)
-def test_p15_jarvis_vendor_returns_this_month_is_ist(monkeypatch, instant, today):
+def test_p15_jarvis_vendor_returns_this_month_is_ist(monkeypatch, instant, today, pin_clock):
     from api.routers import jarvis
 
     vr = _CountColl([
@@ -439,7 +438,7 @@ def test_p15_jarvis_vendor_returns_this_month_is_ist(monkeypatch, instant, today
     monkeypatch.setattr(
         jarvis, "get_db_collection", lambda n: vr if n == "vendor_returns" else None
     )
-    with freeze_time(instant, tick=True):
-        ctx = jarvis.JarvisAnalyticsEngine.get_extended_context()
+    pin_clock(instant)
+    ctx = jarvis.JarvisAnalyticsEngine.get_extended_context()
     night = today == "2027-01-01"
     assert ctx["vendor_returns"] == {"open": 1, "this_month": 1 if night else 2}

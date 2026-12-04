@@ -26,6 +26,7 @@ test_module_rbac.py (no DB required).
 
 from __future__ import annotations
 
+import datetime as _dt
 import os
 import sys
 
@@ -1503,7 +1504,10 @@ def test_sales_staff_cannot_launder_a_foreign_file_id_through_a_task(
         json={
             "title": "harmless looking task",
             "assigned_to": "thief-1",
-            "due_at": "2026-12-31T00:00:00",
+            # A deadline a month from now, never a fixed date: a fixed one is
+            # refused as "in the past" once that day arrives (F-TZ-2).
+            "due_at": (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(days=30))
+            .replace(tzinfo=None).isoformat(timespec="seconds"),
             "attachment_file_id": victim_id,
             "attachment_filename": "harmless.jpg",
             "attachment_mime": "image/jpeg",

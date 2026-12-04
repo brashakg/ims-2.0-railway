@@ -100,9 +100,12 @@ def _slot_indexes(db):
 
 
 @pytest.fixture()
-def native(monkeypatch):
+def native(monkeypatch, pin_clock):
     """The real doors over one fresh native database: a paid two-unit cash
     bill, its two units SOLD, real stock / task / ledger collections."""
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     client, name = _open_native()
     db = client[name]
     assert db.name == name and name not in client.list_database_names(), name  # fresh, this test's own

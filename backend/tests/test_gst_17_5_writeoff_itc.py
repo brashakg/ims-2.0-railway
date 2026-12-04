@@ -1397,13 +1397,18 @@ def test_a_held_piece_found_in_november_settled_in_december_files_nothing_in_eit
 
 @pytest.mark.parametrize("filed", [False, True], ids=["open", "loss-month-filed"])
 def test_an_undo_on_a_capped_line_tops_up_in_the_still_lost_pieces_month(
-        world, october, monkeypatch, filed):
+        world, october, monkeypatch, filed, pin_clock):
     """Only bill A (two pieces, Rs 10 + 10) is booked on a three-piece
     receipt, so the line is capped at Rs 10. P0 lost in December, P1 and P2
     in January: rows 5 / 5 / 0. P0 found: the Rs 5 top-up is January's --
     the month of the pieces still lost -- not P0's December, and the first
     open month after January when January is filed."""
     from api.services import writeoff_itc as wo
+
+    # The undo happens on 20 January 2027. A filed month's top-up goes to the
+    # first open month from TODAY's, so the expected February only holds
+    # while today is January or February (F-TZ-2: it failed on 1 March).
+    pin_clock("2027-01-20T06:00:00Z")
 
     db = world["db"]
     _three_frames(db, "GRN-WO-0101", 0)

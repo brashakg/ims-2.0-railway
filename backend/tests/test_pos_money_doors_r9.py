@@ -413,7 +413,10 @@ def test_a_counter_return_past_the_credit_note_window_is_refused_before_numberin
     assert minted == [] and returns.count_documents({}) == 0
 
 
-def test_the_credit_note_window_fails_closed_on_an_unreadable_date():
+def test_the_credit_note_window_fails_closed_on_an_unreadable_date(pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     assert "cannot be read" in returns_router._credit_note_window_closed({"invoice_date": "garbage"})
     assert returns_router._credit_note_window_closed({"created_at": "2026-10-20T10:00:00"}) is None
 

@@ -3,12 +3,17 @@ IMS 2.0 - Test Configuration
 ==============================
 Shared fixtures for backend tests.
 Uses FastAPI TestClient with the real app but no external DB dependency.
+
+Opt-in session clock (off unless set; CI never sets it):
+  IMS_TEST_CLOCK=<ISO datetime>   e.g. 2026-12-31T18:45:00Z -- the whole
+      session runs with the clock moved to that instant (ticking, time-machine).
+      No offset = UTC. Use it to prove no test depends on today's date.
+  IMS_TEST_IST_CLOCK=HH:MM | "YYYY-MM-DD HH:MM"   the same at an IST wall time.
+See the hook at the end of this file.
 """
 
 import datetime as _dt
-import io
 import os
-import re as _re
 import sys
 
 import pytest
@@ -132,7 +137,6 @@ def pytest_collection_modifyitems(config, items):
     failure. Inert under pytest-randomly (only installed locally) when that
     plugin is left active; pass -p no:randomly to honour this order."""
     items.sort(key=lambda it: str(getattr(it, "fspath", "") or it.nodeid))
-    _skip_own_frozen_clock_modules(config, items)
     _skip_real_mongo_tests_without_mongo(items)
 
 
@@ -250,43 +254,6 @@ def _skip_real_mongo_tests_without_mongo(items, in_ci=None, reachable=None):
     marker = pytest.mark.skip(reason=NO_MONGO_REASON)
     for it in needing:
         it.add_marker(marker)
-
-
-# Three BUG-104 files build their OWN frozen clock as a datetime subclass with a
-# custom metaclass (`class _FrozenDatetime(datetime, metaclass=...)`). freezegun
-# replaces `datetime.datetime` with its own metaclassed FakeDatetime, and Python
-# refuses to derive from two unrelated metaclasses -- so under IMS_TEST_IST_CLOCK
-# every test in those files dies with "metaclass conflict". That is a HARNESS
-# COLLISION, not a finding: those files pin FIXED instants on both sides and have
-# nothing to learn from a shifted session clock. Skip them, matched by shape
-# rather than by name so a fourth one is skipped too instead of erroring.
-_OWN_FROZEN_CLOCK = _re.compile(r"datetime\s*,\s*metaclass=")
-_own_frozen_clock_cache = {}
-
-
-def _skip_own_frozen_clock_modules(config, items):
-    if getattr(config, "_ims_ist_clock", None) is None:
-        return
-    reason = (
-        "IMS_TEST_IST_CLOCK: this module builds its own datetime subclass with a "
-        "custom metaclass, which cannot derive from freezegun's FakeDatetime. It "
-        "pins fixed instants, so a shifted session clock has nothing to add."
-    )
-    marker = pytest.mark.skip(reason=reason)
-    for item in items:
-        path = str(getattr(item, "fspath", "") or "")
-        if not path.endswith(".py"):
-            continue
-        hit = _own_frozen_clock_cache.get(path)
-        if hit is None:
-            try:
-                source = io.open(path, encoding="utf-8", errors="replace").read()
-            except OSError:
-                source = ""
-            hit = bool(_OWN_FROZEN_CLOCK.search(source))
-            _own_frozen_clock_cache[path] = hit
-        if hit:
-            item.add_marker(marker)
 
 
 def _noop_close(*_args, **_kwargs):
@@ -538,14 +505,33 @@ def staff_headers():
 # Time still TICKS -- an open-then-close ordering inside a test has to stay
 # real, so this is not a freeze.
 #
-# Unset (the default, and CI's default) this hook does nothing at all.
+# IMS_TEST_CLOCK=<ISO datetime> moves the clock to an EXACT instant instead
+# (F-TZ-2): a test that mixes FIXED calendar dates with the REAL clock passes
+# for eleven months and fails the day the month or year turns. Run the suite
+# at the turn on purpose rather than waiting for it:
+#
+#     IMS_TEST_CLOCK=2026-12-31T18:45:00Z  pytest tests/...   # 00:15 IST, 1 Jan
+#     IMS_TEST_CLOCK=2027-03-01T00:30:00Z  pytest tests/...   # FY-end month turn
+#     IMS_TEST_CLOCK=2028-02-29T12:00:00Z  pytest tests/...   # leap day
+#
+# A value without an offset is read as UTC (production runs UTC). It wins over
+# IMS_TEST_IST_CLOCK when both are set. Time ticks here too.
+#
+# Unset (the default, and CI's default) neither hook does anything at all.
 _IST = _dt.timezone(_dt.timedelta(hours=5, minutes=30))
 
 
-def pytest_configure(config):
+def _session_clock_from_env():
+    """(UTC-naive instant, hook name) the session clock moves to, or None."""
+    exact = os.environ.get("IMS_TEST_CLOCK", "").strip()
+    if exact:
+        when = _dt.datetime.fromisoformat(exact.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_dt.timezone.utc)
+        return when.astimezone(_dt.timezone.utc).replace(tzinfo=None), "IMS_TEST_CLOCK"
     target = os.environ.get("IMS_TEST_IST_CLOCK", "").strip()
     if not target:
-        return
+        return None
     if " " in target:
         day_str, time_str = target.split(" ", 1)
         base = _dt.date.fromisoformat(day_str)
@@ -553,21 +539,33 @@ def pytest_configure(config):
         time_str, base = target, _dt.datetime.now(_IST).date()
     hour, minute = (int(part) for part in time_str.split(":"))
     want_ist = _dt.datetime(base.year, base.month, base.day, hour, minute, tzinfo=_IST)
-    want_utc_naive = want_ist.astimezone(_dt.timezone.utc).replace(tzinfo=None)
+    return want_ist.astimezone(_dt.timezone.utc).replace(tzinfo=None), "IMS_TEST_IST_CLOCK"
 
-    # pydantic.v1 subclasses datetime.date with its own metaclass. If
-    # freezegun's FakeDate is installed first, that subclassing dies with
-    # "metaclass conflict" the moment FastAPI lazily imports pydantic.v1 --
-    # every collection errors. Import it before the freeze starts.
-    from pydantic import v1 as _pydantic_v1  # noqa: F401
-    from freezegun import freeze_time
 
-    freezer = freeze_time(want_utc_naive, tick=True)
-    freezer.start()
-    config._ims_ist_clock = freezer
+def pytest_configure(config):
+    wanted = _session_clock_from_env()
+    if wanted is None:
+        return
+    want_utc_naive, source = wanted
+    want_ist = want_utc_naive.replace(tzinfo=_dt.timezone.utc).astimezone(_IST)
+
+    # time-machine moves the clock at the C level (time.time, datetime.now,
+    # date.today, ...) WITHOUT replacing the datetime classes. freezegun's
+    # FakeDatetime class swap made every module that subclasses datetime with
+    # its own metaclass fail collection ("metaclass conflict"), which aborted
+    # a moved-clock run (or, with the old skip, quietly left those modules
+    # out). time-machine has neither gap: every test runs at the moved instant.
+    import time_machine
+
+    traveller = time_machine.travel(
+        want_utc_naive.replace(tzinfo=_dt.timezone.utc), tick=True
+    )
+    traveller.start()
+    config._ims_ist_clock = traveller
     print(
-        "\n[IMS_TEST_IST_CLOCK] session clock: IST %s == UTC %s\n"
+        "\n[%s] session clock: IST %s == UTC %s\n"
         % (
+            source,
             want_ist.strftime("%Y-%m-%d %H:%M"),
             want_utc_naive.strftime("%Y-%m-%d %H:%M"),
         )
@@ -575,9 +573,35 @@ def pytest_configure(config):
 
 
 def pytest_unconfigure(config):
-    freezer = getattr(config, "_ims_ist_clock", None)
-    if freezer is not None:
-        freezer.stop()
+    traveller = getattr(config, "_ims_ist_clock", None)
+    if traveller is not None:
+        traveller.stop()
+
+
+@pytest.fixture
+def pin_clock():
+    """F-TZ-2: THE one way a test pins "today". A test whose FIXED calendar
+    dates only make sense on a given day (e.g. "January is filed, so the
+    top-up lands in the first open month from today's") calls
+    `pin_clock("2027-01-20T06:00:00Z")` and runs on that day whatever the real
+    date or IMS_TEST_CLOCK says. ISO string or datetime; no offset = UTC.
+    Ticks (orderings inside the test stay real); undone after the test."""
+    import time_machine
+
+    travellers = []
+
+    def _pin(when, tick=True):
+        if isinstance(when, str):
+            when = _dt.datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_dt.timezone.utc)
+        traveller = time_machine.travel(when, tick=tick)
+        traveller.start()
+        travellers.append(traveller)
+
+    yield _pin
+    for traveller in reversed(travellers):
+        traveller.stop()
 
 
 @pytest.fixture(autouse=True)

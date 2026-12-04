@@ -425,7 +425,10 @@ def _run_main(monkeypatch, mod, db, argv):
 
 
 @pytest.mark.usefixtures("gst_numbers")
-def test_a_mixed_tender_counter_return_reverses_the_whole_returns_tax_once(monkeypatch):
+def test_a_mixed_tender_counter_return_reverses_the_whole_returns_tax_once(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     from tests.test_returns_gst_refund import _qa_payload
     from tests.test_returns_refund_cap import _ctx
 

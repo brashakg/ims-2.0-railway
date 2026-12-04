@@ -234,9 +234,11 @@ class TestEmailValidation:
 
 
 class TestFutureDOBRejected:
-    _YESTERDAY = date.today() - timedelta(days=1)
-    _TODAY = date.today()
-    _TOMORROW = date.today() + timedelta(days=1)
+    # Read when each test RUNS, not once at import (F-TZ-2): a run that
+    # crossed midnight sent "tomorrow" = today and the three rejects failed.
+    _YESTERDAY = property(lambda self: date.today() - timedelta(days=1))
+    _TODAY = property(lambda self: date.today())
+    _TOMORROW = property(lambda self: date.today() + timedelta(days=1))
     _FAR_FUTURE = date(2099, 1, 1)
 
     # --- CustomerCreate ---

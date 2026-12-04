@@ -104,7 +104,10 @@ def confirm_without_the_index_says_could_not_tell_and_books_nothing(db, monkeypa
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     from test_b11_finance_ap_pnl import _Positional
 
     d = mongomock.MongoClient()[f"fl_{uuid.uuid4().hex[:8]}"]
@@ -121,7 +124,10 @@ def test_a_confirm_without_the_claim_index_says_could_not_tell_and_books_nothing
 
 
 @pytest.fixture
-def native_db(monkeypatch):
+def native_db(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     from pymongo import MongoClient
 
     url = os.getenv("IMS_NATIVE_MONGO_URL") or os.getenv("MONGODB_URL") or "mongodb://localhost:27017"
