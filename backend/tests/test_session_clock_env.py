@@ -1,5 +1,5 @@
 """F-TZ-2: the opt-in IMS_TEST_CLOCK switch in conftest parses an ISO instant
-to the UTC-naive value freezegun is started with, and is inert when unset."""
+to the UTC-naive instant time-machine travels to, and is inert when unset."""
 import datetime as dt
 
 from conftest import _session_clock_from_env
