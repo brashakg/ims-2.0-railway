@@ -100,7 +100,7 @@ def test_order_status_bson_and_history_share_one_utc_instant(monkeypatch, clock_
 
 
 @pytest.mark.parametrize("supplied", [False, True])
-def test_fitting_confirmation_does_not_move_calendar_defaults_at_local_midnight(monkeypatch, supplied):
+def test_fitting_confirmation_does_not_move_calendar_defaults_at_local_midnight(monkeypatch, supplied, pin_clock):
     import asyncio
     from types import SimpleNamespace
     from api.routers.workshop import jobs
@@ -117,11 +117,10 @@ def test_fitting_confirmation_does_not_move_calendar_defaults_at_local_midnight(
     details = {"confirmed_by_sales": True, "expected_lens_receive_date": "2026-04-05"}
     if supplied:
         details.update(order_date="2026-03-29", order_time="18:07")
-    from freezegun import freeze_time
     # 2026-04-01 01:30 IST: the defaults are the IST calendar day and clock.
-    with freeze_time("2026-03-31T20:00:00Z", tick=True):
-        asyncio.run(jobs.update_fitting_details("J1", FittingDetailsUpdate(fitting_details=details),
-            {"user_id": "U1", "username": "Sales"}))
+    pin_clock("2026-03-31T20:00:00Z")
+    asyncio.run(jobs.update_fitting_details("J1", FittingDetailsUpdate(fitting_details=details),
+        {"user_id": "U1", "username": "Sales"}))
     fd = saved["fitting_details"]
     assert fd["order_date"] == ("2026-03-29" if supplied else "2026-04-01")
     assert fd["order_time"] == ("18:07" if supplied else "01:30")
