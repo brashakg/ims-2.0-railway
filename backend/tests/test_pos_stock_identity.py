@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import timedelta
 
 import pytest
 
@@ -115,8 +116,13 @@ def seed_shop(db, monkeypatch):
     from database.repositories.prescription_repository import PrescriptionRepository
 
     rx_repo = PrescriptionRepository(db.get_collection("prescriptions"))
+    # A month-old Rx, never a fixed date: a fixed one EXPIRES a year on and
+    # the lens sale is refused (F-TZ-2).
+    from api.utils.ist import ist_today
+
     rx_repo.create(
-        {"prescription_id": "RX-PSI-1", "customer_id": "cust-psi", "prescription_date": "2026-11-01"}
+        {"prescription_id": "RX-PSI-1", "customer_id": "cust-psi",
+         "prescription_date": (ist_today() - timedelta(days=30)).isoformat()}
     )
     monkeypatch.setattr(dm, "get_prescription_repository", lambda: rx_repo)
 

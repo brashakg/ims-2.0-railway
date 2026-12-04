@@ -466,7 +466,10 @@ def test_the_loyalty_backfill_survives_a_non_numeric_balance():
 
 
 @pytest.mark.usefixtures("gst_numbers")
-def test_a_mixed_tender_return_with_a_fee_files_one_tax_figure(monkeypatch):
+def test_a_mixed_tender_return_with_a_fee_files_one_tax_figure(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     from tests.test_returns_gst_refund import _qa_payload
     from tests.test_returns_refund_cap import _ctx
 
