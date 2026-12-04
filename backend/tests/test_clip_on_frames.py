@@ -258,6 +258,13 @@ def test_un_setting_it_on_edit_restores_the_frame_hsn(monkeypatch):
     assert (doc["hsn_code"], doc["gst_rate"]) == ("900311", 5.0)
 
 
+def test_un_setting_it_with_a_typed_hsn_keeps_what_staff_typed(monkeypatch):
+    stored = _frame(clip_on=IN_BOX, clip_1="Clear")
+    doc = _put(monkeypatch, stored, hsn_code="900319",
+               attributes={**stored, "clip_on": READY, "clip_1": ""})
+    assert (doc["hsn_code"], doc["gst_rate"]) == ("900319", 5.0)
+
+
 def test_an_edit_of_a_boxed_set_must_keep_clip_1(monkeypatch):
     with pytest.raises(Exception) as e:
         _put(monkeypatch, _frame(), attributes={"clip_on": IN_BOX})
@@ -522,6 +529,15 @@ def test_the_catalogue_put_moves_a_twin_and_its_spine_both_ways(catalog_env):
     spine = repo.find_by_id("clipput1")
     assert (twin["hsn_code"], twin["gst_rate"]) == ("900311", 5.0)
     assert (spine["hsn_code"], spine["gst_rate"]) == ("900311", 5.0)
+
+    # Box it again, then un-set it while typing a different HSN: the typed one wins.
+    _catalog_put(catalog_mod, "clipput1", {"attributes": {**_frame(), "clip_on": IN_BOX, "clip_1": "Clear"}})
+    _catalog_put(catalog_mod, "clipput1", {"hsn_code": "900319",
+                                          "attributes": {**_frame(), "clip_on": READY, "clip_1": ""}})
+    twin = catalog_mod.CATALOG_PRODUCTS["clipput1"]
+    spine = repo.find_by_id("clipput1")
+    assert (twin["hsn_code"], twin["gst_rate"]) == ("900319", 5.0)
+    assert (spine["hsn_code"], spine["gst_rate"]) == ("900319", 5.0)
 
 
 def test_the_gst_audit_passes_a_boxed_set_at_900410_and_flags_an_ordinary_frame_there(monkeypatch):
