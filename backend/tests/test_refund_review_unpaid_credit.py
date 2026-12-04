@@ -75,7 +75,10 @@ class _Customers:
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     monkeypatch.delenv("SHOPIFY_REFUND_AUTO", raising=False)
     db = _DB()
     conn = _Conn(db)

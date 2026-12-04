@@ -73,8 +73,11 @@ def _order(order_id="ORD-1", grand_total=1000.0, **over):
 
 
 @pytest.fixture()
-def till(monkeypatch):
+def till(monkeypatch, pin_clock):
     """One StrictDB behind the order, loyalty and returns doors."""
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     return _wire(monkeypatch, StrictDB())
 
 
