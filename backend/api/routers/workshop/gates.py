@@ -52,10 +52,18 @@ from ._shared import (
 
 # Machine-readable block codes + plain-English counter-staff messages. Both scan
 # callers surface these, so keeping the strings here means they cannot drift.
+# Where the fitting is confirmed: Sales cannot open the Workshop screen, so
+# every "sales must confirm" refusal names the door Sales CAN reach (DEC05-
+# WORKSHOP-01). Workshop staff still cannot confirm it (_FITTING_ROLES).
+FITTING_REMEDY = (
+    " Sales (or a manager) confirms them from Orders > View the order > "
+    "Confirm fitting details."
+)
+
 SCAN_GATE_MESSAGES = {
     "SALES_CONFIRM_REQUIRED": (
         "Sales has not confirmed the fitting for this job yet - ask sales to "
-        "confirm the fitting details before starting work."
+        "confirm the fitting details before starting work." + FITTING_REMEDY
     ),
     "DC_REQUIRED": (
         "No Delivery Challan logged for this lens - ask the Store Manager to "
@@ -320,7 +328,7 @@ def _handover_block_detail(job: dict) -> str:
                 f"Workshop job {label} is still waiting for sales to confirm the "
                 f"fitting details, so it cannot be started or QC'd yet. Confirm "
                 f"the fitting details on the job, then start it, complete it and "
-                f"record QC before handing it to the customer."
+                f"record QC before handing it to the customer.{FITTING_REMEDY}"
             )
         return (
             f"Workshop job {label} has not been started yet, so it has no QC "
@@ -328,6 +336,41 @@ def _handover_block_detail(job: dict) -> str:
             f"to the customer."
         )
     return QC_HANDOVER_BLOCKED_MESSAGE.format(job=label)
+
+
+def linked_jobs(order: dict) -> List[dict]:
+    """Every workshop job of `order`: the find_by_order sweep UNION the
+    ownership-checked workshop_job_id pointer (see assert_linked_job_qc_cleared
+    for why it is a union). Infrastructure fail-soft: [] when unreadable."""
+    if not isinstance(order, dict):
+        return []
+    try:
+        repo = get_workshop_repository()
+    except Exception:  # noqa: BLE001 -- infrastructure fail-soft
+        repo = None
+    if repo is None:
+        return []
+
+    order_id = order.get("order_id")
+    try:
+        jobs: List[dict] = list(repo.find_by_order(order_id) or [])
+    except Exception:  # noqa: BLE001 -- infrastructure fail-soft; the pointer still counts
+        jobs = []
+
+    # Add the pointed-at job ONLY when it belongs to this order and the sweep
+    # missed it (a sweep that already returned it needs no duplicate entry).
+    job_id = order.get("workshop_job_id")
+    if job_id and not any(j.get("job_id") == job_id for j in jobs if isinstance(j, dict)):
+        try:
+            linked = repo.find_by_id(job_id)
+        except Exception:  # noqa: BLE001
+            linked = None
+        if (
+            isinstance(linked, dict)
+            and str(linked.get("order_id") or "") == str(order_id or "")
+        ):
+            jobs.append(linked)
+    return [j for j in jobs if isinstance(j, dict)]
 
 
 def assert_linked_job_qc_cleared(order: dict) -> None:
@@ -384,34 +427,7 @@ def assert_linked_job_qc_cleared(order: dict) -> None:
     passes through rather than blocking a paid customer on an outage. A job that
     IS found and is not QC-cleared is a hard 400.
     """
-    if not isinstance(order, dict):
-        return
-    try:
-        repo = get_workshop_repository()
-    except Exception:  # noqa: BLE001 -- infrastructure fail-soft
-        repo = None
-    if repo is None:
-        return
-
-    order_id = order.get("order_id")
-    try:
-        jobs: List[dict] = list(repo.find_by_order(order_id) or [])
-    except Exception:  # noqa: BLE001 -- infrastructure fail-soft; the pointer still counts
-        jobs = []
-
-    # Add the pointed-at job ONLY when it belongs to this order and the sweep
-    # missed it (a sweep that already returned it needs no duplicate entry).
-    job_id = order.get("workshop_job_id")
-    if job_id and not any(j.get("job_id") == job_id for j in jobs if isinstance(j, dict)):
-        try:
-            linked = repo.find_by_id(job_id)
-        except Exception:  # noqa: BLE001
-            linked = None
-        if (
-            isinstance(linked, dict)
-            and str(linked.get("order_id") or "") == str(order_id or "")
-        ):
-            jobs.append(linked)
+    jobs = linked_jobs(order)
 
     # The ghost carve-out needs to know whether ANY job on this order is cleared,
     # so compute it before the loop rather than per-job.

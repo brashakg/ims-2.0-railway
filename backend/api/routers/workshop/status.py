@@ -18,6 +18,7 @@ from ._shared import (
     router,
 )
 from .gates import (
+    FITTING_REMEDY,
     _is_patient_facing,
     _qc_cleared,
     gate_job_handover_payment,
@@ -92,7 +93,7 @@ async def update_job_status(
                 status_code=400,
                 detail=(
                     "Cannot start this job: sales must confirm the fitting details "
-                    "(confirmed_by_sales) first."
+                    "(confirmed_by_sales) first." + FITTING_REMEDY
                 ),
             )
 
@@ -208,6 +209,10 @@ async def update_job_status(
                     status_code=409,
                     detail="This order was cancelled or its advance refunded, so the job cannot be handed over.",
                 )
+            if status in ("READY", "DELIVERED"):
+                from ..orders.delivery import sync_order_with_job
+
+                await sync_order_with_job(job, status, current_user, pickup_kwargs)
             if is_rework:
                 # Count this rework so the cap is enforced on the next attempt.
                 try:
@@ -300,7 +305,7 @@ async def start_job(job_id: str, current_user: dict = Depends(require_roles(*WOR
         if not fitting_details.get("confirmed_by_sales"):
             raise HTTPException(
                 status_code=400,
-                detail="Cannot start job: sales must confirm fitting details (confirmed_by_sales=True) first",
+                detail="Cannot start job: sales must confirm fitting details (confirmed_by_sales=True) first." + FITTING_REMEDY,
             )
 
         if repo.update_status(job_id, "IN_PROGRESS", current_user.get("user_id")):
@@ -332,7 +337,7 @@ async def complete_job(job_id: str, current_user: dict = Depends(require_roles(*
         if not fitting_details.get("confirmed_by_sales"):
             raise HTTPException(
                 status_code=400,
-                detail="Cannot complete job: sales must confirm fitting details (confirmed_by_sales=True) first",
+                detail="Cannot complete job: sales must confirm fitting details (confirmed_by_sales=True) first." + FITTING_REMEDY,
             )
 
         if repo.update_status(job_id, "COMPLETED", current_user.get("user_id")):

@@ -260,6 +260,12 @@ async def lab_scan(
     except Exception as e:  # noqa: BLE001
         logger.warning("[WORKSHOP] lab-scan audit failed: %s", e)
 
+    # The customer order follows a station-driven READY / DELIVERED.
+    if result.get("advanced_status") in ("READY", "DELIVERED"):
+        from ..orders.delivery import sync_order_with_job
+
+        await sync_order_with_job(job, result["advanced_status"], current_user)
+
     # Auto-notify on DISPATCH -> READY (fail-soft; MUST NOT roll back the scan).
     if result.get("auto_notify"):
         try:

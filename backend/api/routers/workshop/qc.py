@@ -63,6 +63,10 @@ async def qc_job(
             current_user.get("user_id"),
         ):
             status = "READY" if passed else "QC_FAILED"
+            if passed:
+                from ..orders.delivery import sync_order_with_job
+
+                await sync_order_with_job(job, "READY", current_user)
             return {
                 "job_id": job_id,
                 "status": status,
@@ -187,6 +191,10 @@ async def qc_checklist(
         waive_reason=payload.waive_reason,
     ):
         target_status = "READY" if effective_pass else "QC_FAILED"
+        if effective_pass:
+            from ..orders.delivery import sync_order_with_job
+
+            await sync_order_with_job(job, "READY", current_user)
         return {
             "job_id": job_id,
             "status": target_status,
