@@ -22,7 +22,7 @@ from .helpers import (
     _get_db,
 )
 from ...services.cost_mask import mask_cost
-from ...services.product_cost import written_off_cost
+from ...services.product_cost import book_stock_loss, written_off_cost
 from ...services.writeoff_itc import record_writeoff, totals as itc_totals
 from .stock_count import (
     _on_hand_units,
@@ -198,7 +198,6 @@ async def reconcile_stock_count(
 
     try:
         counts_coll = db.get_collection("stock_counts")
-        shrinkage_coll = db.get_collection("stock_shrinkage")
         stock_coll = db.get_collection("stock_units")
 
         count_doc = counts_coll.find_one({"count_id": count_id})
@@ -292,6 +291,7 @@ async def reconcile_stock_count(
         lines_skipped_moved = 0
         voided_pids: list = []
         itc_lines: list = []  # section 17(5)(h) reversal per written-off line
+        ledger_missing: list = []  # VOIDed units whose ledger row did not save
 
         for v in variances:
             pid = v.get("product_id", "")
@@ -359,11 +359,13 @@ async def reconcile_stock_count(
                         unit = stock_coll.find_one({"_id": raw}) or {"_id": raw}
                         voided_ids.append(str(unit.get("stock_id") or raw))
                         voided_units.append(unit)
-                        # NOT swallowed (like the shrinkage write below): a VOID
-                        # with no ledger row leaves the count "reconciling" and
-                        # Finish restores the row from the unit itself.
+                        # A VOID whose ledger row did not save is NOT a reason
+                        # to stop: the approved write-off goes on (every unit,
+                        # its GST, its loss line) and only the status flip below
+                        # is held, so the count stays "reconciling" and Finish
+                        # restores just the missing rows from the units.
                         if not _ledger_void(db, unit, count_id, current_user.get("user_id", "")):
-                            raise RuntimeError(f"write-off ledger row not written for {raw}")
+                            ledger_missing.append(str(raw))
                 # Section 17(5)(h): the input credit claimed on these pieces is
                 # reversed in this month's GSTR-3B (once per piece; the stuck
                 # Finish below redoes it safely).
@@ -453,8 +455,21 @@ async def reconcile_stock_count(
         # the count stays visibly "reconciling" and every voided unit still
         # carries void_reason="cycle-count-reconcile:{count_id}", so what was
         # destroyed is recoverable from stock_units itself.
-        if shrinkage_records:
-            shrinkage_coll.insert_many(shrinkage_records)
+        # One row per product line (book_stock_loss): this write-off's row is
+        # the truth and replaces a part row a racing Finish wrote.
+        for rec in shrinkage_records:
+            book_stock_loss(db, f"count:{count_id}:{rec['product_id']}", rec, replace=True)
+
+        if ledger_missing:
+            # Everything approved was written off; only item history is short.
+            # The count stays "reconciling": Finish restores those rows.
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    f"Written off, but the item history of {len(ledger_missing)} "
+                    "piece(s) did not save. Press 'Finish this stuck write-off'."
+                ),
+            )
 
         shrinkage_value_total = round(shrinkage_value_total, 2)
         itc_reversed = itc_totals(itc_lines)
@@ -612,10 +627,9 @@ async def finish_stuck_stock_count_reconcile(
             ):
                 raise RuntimeError(f"write-off ledger row not restored for {unit.get('_id')}")
 
-        # ponytail: two admins clicking Finish in the same instant could both
-        # pass this read and write one audit row each. No stock is destroyed
-        # either way and the loser's status flip 409s; add a claim flip if
-        # this ever stops being a rare manual recovery.
+        # Rows from before book_stock_loss's key carry none: matched here. Two
+        # Finishes at once, or a Finish racing the write-off it recovers,
+        # cannot book a line twice (one keyed row per product line).
         already = {
             r.get("product_id")
             for r in shrinkage_coll.find({"count_id": count_id}, {"product_id": 1})
@@ -631,13 +645,36 @@ async def finish_stuck_stock_count_reconcile(
         rows = []
         reconciled_items = []
         units_total = 0
+        not_voided_total = 0
         value_total = 0.0
+        # What each line asked for, so pieces the write-off never reached are
+        # reported as not written off -- never as a finished write-off.
+        named_by_pid = {
+            pid: len(v.get("missing_units") or [])
+            for pid, v in variances.items()
+            if v.get("missing_units") and not v.get("moved_during_count")
+        }
+        for pid in named_by_pid:
+            if pid not in voided_by_product:
+                v = variances[pid]
+                not_voided_total += named_by_pid[pid]
+                reconciled_items.append({
+                    "product_id": pid,
+                    "product_name": v.get("product_name", ""),
+                    "sku": v.get("sku", ""),
+                    "system_quantity": int(v.get("system_quantity", 0) or 0),
+                    "physical_quantity": int(v.get("physical_quantity", 0) or 0),
+                    "units_voided": 0,
+                    "units_not_voided": named_by_pid[pid],
+                })
         for pid, voided in voided_by_product.items():
             v = variances.get(pid) or {}
             value = values.get(pid, 0.0)
             unit_cost = value / voided
             units_total += voided
             value_total += value
+            not_voided = max(0, named_by_pid.get(pid, 0) - voided)
+            not_voided_total += not_voided
             reconciled_items.append(
                 {
                     "product_id": pid,
@@ -647,7 +684,7 @@ async def finish_stuck_stock_count_reconcile(
                     "physical_quantity": int(v.get("physical_quantity", 0) or 0),
                     "accepted_quantity": int(v.get("physical_quantity", 0) or 0),
                     "units_voided": voided,
-                    "units_not_voided": 0,
+                    "units_not_voided": not_voided,
                 }
             )
             if pid in already:
@@ -686,8 +723,9 @@ async def finish_stuck_stock_count_reconcile(
                 }
             )
 
-        if rows:
-            shrinkage_coll.insert_many(rows)
+        written = sum(
+            book_stock_loss(db, f"count:{count_id}:{r['product_id']}", r) for r in rows
+        )
 
         value_total = round(value_total, 2)
         claimed = counts_coll.update_one(
@@ -705,7 +743,7 @@ async def finish_stuck_stock_count_reconcile(
                     "shrinkage_count": len(voided_by_product),
                     "overage_count": 0,
                     "units_voided": units_total,
-                    "units_not_voided": 0,
+                    "units_not_voided": not_voided_total,
                     "shrinkage_value_written_off": value_total,
                     "itc_reversed": itc_totals(r for rows_ in itc_by_product.values() for r in rows_),
                     "recovered_from_stuck_write_off": True,
@@ -724,7 +762,8 @@ async def finish_stuck_stock_count_reconcile(
             "audit_number": count_doc.get("audit_number", ""),
             "units_voided": units_total,
             "shrinkage_lines": len(voided_by_product),
-            "audit_rows_written": len(rows),
+            "units_not_voided": not_voided_total,
+            "audit_rows_written": written,
             "shrinkage_value_written_off": value_total,
             "reconciled_at": utc_event_iso(now),
         }

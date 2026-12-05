@@ -683,6 +683,11 @@ def undo_writeoff(db, unit: dict) -> None:
     PENDING-bill sweeper re-runs it)."""
     _undo_reversal(db, unit)
     sid = _sid(unit)
+    # Its damage loss line is taken back on the undo day (D162). Raises like
+    # the GST step: re-running is safe (one reversal per damage row).
+    from .product_cost import reverse_stock_loss
+
+    reverse_stock_loss(db, sid)
     try:
         from . import product_cost
         from ..utils.event_time import utc_now_iso

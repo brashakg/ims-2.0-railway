@@ -255,6 +255,23 @@ def test_d162_a_write_off_is_a_stock_loss_line_inside_cogs_on_its_shop_and_day(d
     rows = _by_store()
     assert rows["S1"]["cogs"] == round(base["cogs"] + 600.0, 2)
     assert rows["S2"]["cogs"] == 300.0
+    # the category view still adds up to the statement: its own row
+    cat = asyncio.run(pb.get_pnl_by_category(store_id=None, entity_id=None, current_user=SU, **RANGE))
+    crow = {c["category"]: c for c in cat["categories"]}
+    assert crow[pb.STOCK_LOSS_CATEGORY]["cogs"] == 900.0
+    assert round(sum(c["cogs"] for c in cat["categories"]), 2) == pnl["cogs"]
+    assert cat["total_gross_profit"] == pnl["gross_profit"]
+    # a damage write-off undone takes its loss back on the undo day, never an edit
+    db.stock_shrinkage.insert_many([
+        _shrink("S1", 200.0, "2026-11-05T06:00:00+00:00", "2026-11-05T06:00:00+00:00",
+                source="QUARANTINE_DAMAGE"),
+        _shrink("S1", -200.0, "2026-12-02T06:00:00+00:00", "2026-12-02T06:00:00+00:00",
+                source="QUARANTINE_DAMAGE_UNDONE"),
+    ])
+    assert _pnl()["stock_loss"] == 1100.0
+    dec = asyncio.run(pnl_mod.get_pnl(store_id=None, current_user=SU,
+                                      from_date="2026-12-01", to_date="2026-12-31"))
+    assert dec["stock_loss"] == -193.0  # the -200 undo and the 7 approved 1 Dec IST
     # cost-only, like every other cost line
     mgr = {"user_id": "m", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
     masked = asyncio.run(pnl_mod.get_pnl(store_id="S1", current_user=mgr, **RANGE))

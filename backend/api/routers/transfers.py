@@ -2760,11 +2760,12 @@ async def write_off_missing_piece(
         # retry after the average moved): the figure a later bill trues it up
         # from. Only the GST papers (the tax invoice and this credit note)
         # keep the cost frozen at ship.
-        from ..services.product_cost import written_off_cost
+        from ..services.product_cost import book_stock_loss, written_off_cost
 
         pid = piece.get("product_id")
-        piece_cost = written_off_cost(db, [units.find_one({"stock_id": stock_id}) or {}]).get(str(pid), 0.0)
-        shrink.insert_one({
+        voided = units.find_one({"stock_id": stock_id}) or {}
+        piece_cost = written_off_cost(db, [voided]).get(str(pid), 0.0)
+        book_stock_loss(db, f"transfer:{tid}:{stock_id}", {
             "shrinkage_id": str(uuid.uuid4()),
             "source": "TRANSFER_MISSING",
             "transfer_id": tid,
@@ -2784,6 +2785,9 @@ async def write_off_missing_piece(
             "itc_reversed": itc,
             "write_off_requested_by": piece.get("write_off_requested_by"),
             "recorded_at": now,
+            # The approval -- when the piece was VOIDed -- not a pressed-again
+            # retry: the P&L books the loss on this day (D162, stock_loss_by).
+            "written_off_at": voided.get("voided_at") or now,
             "recorded_by": current_user.get("user_id"),
         })
     try:

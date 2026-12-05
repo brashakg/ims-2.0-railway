@@ -173,6 +173,10 @@ async def get_pnl_by_store(
     }
 
 
+# The by-category row that carries written-off stock (D162).
+STOCK_LOSS_CATEGORY = "Stock loss / shrinkage"
+
+
 @router.get("/pnl/by-category")
 async def get_pnl_by_category(
     from_date: Optional[str] = None,
@@ -204,8 +208,15 @@ async def get_pnl_by_category(
     cost_map = _cost_by_product(db)
     # Completed customer returns (RUN-04): the reader GET /pnl uses, keyed by
     # the sale line's category, so the categories add up to the statement.
-    cats = pnl_by_category(orders, cost_map, product_cost.variance_by(
-        db, "item_type", store_ids=store_ids, from_day=from_date, to_day=to_date),
+    # Written-off stock at cost (D162) is its own 'Stock loss / shrinkage'
+    # row, from the reader /pnl uses.
+    cogs_extra = product_cost.variance_by(
+        db, "item_type", store_ids=store_ids, from_day=from_date, to_day=to_date)
+    loss = product_cost.stock_loss_by(
+        db, store_ids=store_ids, from_day=from_date, to_day=to_date).get(None, 0.0)
+    if loss:
+        cogs_extra[STOCK_LOSS_CATEGORY] = cogs_extra.get(STOCK_LOSS_CATEGORY, 0.0) + loss
+    cats = pnl_by_category(orders, cost_map, cogs_extra,
         customer_return_adjustments(db, cost_map, store_ids, from_date, to_date, by="category"))
     # COGS and gross profit are worked out from product cost: the accounts
     # roles' only, as on GET /pnl and /reports/profit/by-category (owner ruling

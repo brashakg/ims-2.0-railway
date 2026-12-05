@@ -75,7 +75,10 @@ class CasCollection(FakeCollection):
     def find(self, filter=None, projection=None):
         return _CasCursor(d for d in self.docs if _cas_matches(d, filter))
 
-    def find_one(self, filter=None, projection=None):
+    def find_one(self, filter=None, projection=None, sort=None):
+        if sort:  # the newest-first reads (writeoff_itc._lost_at)
+            hits = list(self.find(filter).sort(*sort[0]))
+            return hits[0] if hits else None
         if not filter:
             return self.docs[0] if self.docs else None
         for d in self.docs:
@@ -408,6 +411,39 @@ def test_quarantine_release_dispositions(env, disposition, final_status, restore
     rows = _events(env, sid)
     assert len(rows) == 2
     assert {r["event_type"] for r in rows} == {"quarantine.in", "quarantine.out"}
+
+
+def test_a_damage_write_off_is_on_the_stock_loss_line_once_and_undone_by_a_reversing_row(env):
+    """D162: a quarantine release as DAMAGED is a write-off, so it is on the
+    P&L's Stock loss / shrinkage line -- at cost, on its shop, once (pressing
+    Damage again adds nothing). The piece back in play takes it back with ONE
+    negative row (the damage row is never edited); a repeated undo adds none."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost, writeoff_itc
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-DMG")
+    _run(quarantine_in("U-DMG", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _run(quarantine_release("U-DMG", damage, _ADMIN))
+    shrink = db.get_collection("stock_shrinkage")
+    assert [(r["source"], r["store_id"], r["shrinkage_value"]) for r in shrink.find({})] == [
+        ("QUARANTINE_DAMAGE", "S-A", 1500.0)]
+    _run(quarantine_release("U-DMG", damage, _ADMIN))  # pressed again
+    assert len(list(shrink.find({}))) == 1
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
+
+    unit = db.get_collection("stock_units").find_one({"stock_id": "U-DMG"})
+    writeoff_itc.undo_writeoff(db, unit)
+    writeoff_itc.undo_writeoff(db, unit)
+    rows = list(shrink.find({}))
+    assert [(r["source"], r["shrinkage_value"]) for r in rows] == [
+        ("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE_UNDONE", -1500.0)]
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 0.0}
 
 
 def test_a_store_manager_cannot_write_off_a_quarantined_piece_as_damaged(env):

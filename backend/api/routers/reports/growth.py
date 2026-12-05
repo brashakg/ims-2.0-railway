@@ -345,14 +345,15 @@ async def profit_by_store(
         profit_by_st[store]["cost"] += cost
         profit_by_st[store]["profit"] += order_amount - cost
 
-    # Pieces sold before their supplier bill (owner 2026-11-01 (a)).
-    for store, v in product_cost.variance_by(
-        get_db(), "store_id", store_ids=None if is_cross else list(allowed_stores),
-        from_day=from_date, to_day=to_date,
-    ).items():
-        row = profit_by_st.setdefault(store, {"store_id": store, "revenue": 0, "cost": 0, "profit": 0, "orders": 0})
-        row["cost"] += v
-        row["profit"] -= v
+    # Pieces sold before their supplier bill (owner 2026-11-01 (a)), and
+    # written-off stock at cost on its shop and day (D162) -- as on /pnl.
+    scope = dict(store_ids=None if is_cross else list(allowed_stores),
+                 from_day=from_date, to_day=to_date)
+    for reader in (product_cost.variance_by, product_cost.stock_loss_by):
+        for store, v in reader(get_db(), "store_id", **scope).items():
+            row = profit_by_st.setdefault(store, {"store_id": store, "revenue": 0, "cost": 0, "profit": 0, "orders": 0})
+            row["cost"] += v
+            row["profit"] -= v
 
     total_profit = sum(s["profit"] for s in profit_by_st.values())
 

@@ -380,6 +380,20 @@ def test_every_reader_keeps_the_variance_to_its_shop_and_dates(monkeypatch):
     assert {r["store_id"]: r["cost"] for r in by_store["data"]} == {"S1": 1260.0}
     assert _enterprise_kpis(monkeypatch, mdb, _till_orders())["gross_profit"] == 740.0
 
+    # D162: written-off stock is inside COGS on these doors too, on its shop
+    # and day, as on /pnl (the bill true-up of such a piece already was).
+    from api.utils.event_time import utc_now_iso
+
+    old = (ist_today() - timedelta(days=40)).isoformat() + "T06:00:00+00:00"
+    mdb.stock_shrinkage.insert_many([
+        {"store_id": "S1", "shrinkage_value": 50.0, "recorded_at": utc_now_iso()},
+        {"store_id": "S2", "shrinkage_value": 9.0, "recorded_at": utc_now_iso()},
+        {"store_id": "S1", "shrinkage_value": 3.0, "recorded_at": old},
+    ])
+    by_store = asyncio.run(growth.profit_by_store(from_date=f, to_date=t, current_user=acc))
+    assert {r["store_id"]: r["cost"] for r in by_store["data"]} == {"S1": 1310.0}
+    assert _enterprise_kpis(monkeypatch, mdb, _till_orders())["gross_profit"] == 690.0
+
 
 
 # --------------------------------------------------------------------------

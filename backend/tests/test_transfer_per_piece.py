@@ -1585,6 +1585,34 @@ def _lost_one(world, to):
     return t
 
 
+def test_a_write_off_pressed_again_days_later_books_the_loss_on_the_void_day(world, monkeypatch):
+    """D162: the loss is booked on the approval day. The first press VOIDs the
+    piece and fails before its stock-loss row; the press again days later
+    writes ONE row, dated when the piece was VOIDed -- never the retry day."""
+    from api.routers import transfers
+    from api.services import product_cost
+
+    t = _lost_one(world, "ST-DHN-2")
+    real = product_cost.book_stock_loss
+
+    def loss_store_down(*a, **k):
+        raise RuntimeError("loss store down")
+
+    monkeypatch.setattr(product_cost, "book_stock_loss", loss_store_down)
+    with pytest.raises(RuntimeError):
+        _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    monkeypatch.setattr(product_cost, "book_stock_loss", real)
+    assert _unit(world, "SU-3")["status"] == "VOID"
+    world["stock_units"].update_one({"stock_id": "SU-3"},
+                                    {"$set": {"voided_at": "2026-11-28T06:00:00+00:00"}})
+    _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    (row,) = world["stock_shrinkage"].find({"transfer_id": t["id"]})
+    assert row["written_off_at"] == "2026-11-28T06:00:00+00:00"
+    assert row["recorded_at"] != row["written_off_at"]
+    nov = product_cost.stock_loss_by(world, "store_id", from_day="2026-11-01", to_day="2026-11-30")
+    assert nov == {"ST-DHN-1": row["shrinkage_value"]}
+
+
 @pytest.mark.parametrize("to", ["ST-DHN-2", "ST-BOK-1"])  # same GSTIN / crossing
 def test_a_piece_lost_on_the_way_takes_back_the_senders_input_credit(world, to):
     from api.routers import transfers
