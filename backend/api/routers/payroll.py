@@ -718,6 +718,12 @@ def _flatten_payroll_row(record: dict) -> dict:
     medical = float(earn.get("medical", 0))
     special = float(earn.get("special_allowance", 0) or earn.get("other_allowances", 0))
     earned_gross = float(earn.get("earned_gross", 0) or earn.get("full_gross", 0))
+    incentive = float(earn.get("incentive", 0) or 0)
+    # Gross = total earnings INCLUDING the incentive, the engine's own
+    # total_earnings -- the figure the server print and the statutory summary
+    # call Gross. Earned gross alone left a payslip of 20,000 gross - 100
+    # deductions = 20,000 net that no one could reconcile (DEC05 HQ-PAY12).
+    gross = float(earn.get("total_earnings") or (earned_gross + incentive))
     pf_emp = float(ded.get("pf_employee", 0))
     esi_emp = float(ded.get("esi_employee", 0) or ded.get("esi", 0))
     pt = float(ded.get("professional_tax", 0))
@@ -740,7 +746,8 @@ def _flatten_payroll_row(record: dict) -> dict:
         "conveyance": conveyance,
         "medical": medical,
         "allowances": conveyance + medical + special,
-        "gross_salary": earned_gross,
+        "incentive": incentive,
+        "gross_salary": gross,
         "pf_employee": pf_emp,
         "esi": esi_emp,
         "professional_tax": pt,
@@ -756,7 +763,8 @@ def _flatten_payroll_row(record: dict) -> dict:
             "conveyance": conveyance,
             "medical": medical,
             "special_allowance": special,
-            "gross_salary": earned_gross,
+            "incentive": incentive,
+            "gross_salary": gross,
             "pf_employee": pf_emp,
             "pf_employer": float(
                 (record.get("breakdown") or {})

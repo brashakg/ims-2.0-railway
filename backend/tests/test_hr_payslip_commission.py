@@ -141,6 +141,38 @@ def test_flatten_handles_missing_breakdown():
     assert flat["basic"] == 0
 
 
+def test_flatten_gross_includes_the_incentive_so_the_payslip_reconciles():
+    """DEC05 HQ-PAY12: Codex's saved PAID row -- earned 20,000 + incentive 100
+    = total earnings 20,100, TDS 100, net 20,000. Gross on every flat payslip
+    / salary-sheet read is the total earnings and the incentive is its own
+    line, so gross - deductions = net (it used to say 20,000 - 100 = 20,000)."""
+    from api.routers.payroll import _flatten_payroll_row
+    row = _make_run_row(
+        basic=15000, hra=5000, conveyance=0, medical=0, earned_gross=20000,
+        pf_employee=0, esi_employee=0, professional_tax=0, tds=100, net_pay=20000,
+        status="PAID",
+    )
+    row["breakdown"]["earnings"].update(incentive=100, total_earnings=20100)
+    flat = _flatten_payroll_row(row)
+    for shape in (flat, flat["breakdown"]):
+        assert shape["incentive"] == 100
+        assert shape["gross_salary"] == 20100
+    bd = flat["breakdown"]
+    assert bd["gross_salary"] - bd["total_deductions"] == bd["net_pay"] == 20000
+    # Only the display mapping changed: the stored row is untouched.
+    assert row["breakdown"]["earnings"]["earned_gross"] == 20000
+    assert row["breakdown"]["net_pay"] == 20000
+
+
+def test_flatten_gross_without_total_earnings_adds_the_incentive():
+    """An older engine row with no total_earnings still counts its incentive."""
+    from api.routers.payroll import _flatten_payroll_row
+    row = _make_run_row(earned_gross=20000)
+    del row["breakdown"]["earnings"]["total_earnings"]
+    row["breakdown"]["earnings"]["incentive"] = 100
+    assert _flatten_payroll_row(row)["gross_salary"] == 20100
+
+
 # ---------------------------------------------------------------------------
 # Commission calculation logic (HR-3)
 # ---------------------------------------------------------------------------
