@@ -1,6 +1,6 @@
 """Stock count: fetch a session, reconcile it, finish a stuck write-off."""
 
-from api.utils.event_time import utc_event_iso
+from api.utils.event_time import parse_event_utc, utc_event_iso
 
 from ._shared import (
     BaseModel,
@@ -74,22 +74,35 @@ async def get_stock_count(
 # because reconciliation is a stock-altering write, not a read.
 
 
-def _ledger_void(db, unit, count_id, actor_id) -> None:
-    """One VOID row in the item-event ledger for a unit the write-off took.
-    Additive (the conditional write above already happened); fail-soft."""
+def _ledger_void(db, unit, count_id, actor_id, *, at=None, recovered_by=None) -> bool:
+    """Exactly one VOID row in the item-event ledger for a unit this count's
+    write-off took. Idempotent: a row already there (the write-off reached it
+    before a failure) is kept, never doubled. False when the row could not be
+    written -- the caller then fails loudly and Finish restores it."""
     try:
         from ...services import item_events as ie
 
-        ie.record_post_write_event(
+        stock_id = str(unit.get("stock_id") or unit["_id"])
+        if db.get_collection("item_events").find_one({
+            "stock_id": stock_id, "event_type": ie.ItemEventType.VOID.value,
+            "source_type": "STOCK_COUNT", "source_id": count_id,
+        }):
+            return True
+        payload = {"void_reason": f"cycle-count-reconcile:{count_id}"}
+        if recovered_by:
+            # Written late by Finish: say so, and who restored it.
+            payload.update(recovered=True, recovered_by=recovered_by)
+        return ie.record_post_write_event(
             db, event_type=ie.ItemEventType.VOID, actor_id=actor_id,
-            stock_id=str(unit.get("stock_id") or unit["_id"]),
+            stock_id=stock_id,
             from_state=ie.StockState.AVAILABLE, to_state=ie.StockState.VOID,
             store_id=unit.get("store_id"), product_id=unit.get("product_id"),
             source_type="STOCK_COUNT", source_id=count_id,
-            payload={"void_reason": f"cycle-count-reconcile:{count_id}"},
-        )
+            payload=payload, at=at,
+        ) is not None
     except Exception as e:  # noqa: BLE001
         logger.warning("[INVENTORY] write-off ledger row failed: %s", e)
+        return False
 
 
 def _refuse_partial_scope(count_doc: dict) -> None:
@@ -254,9 +267,12 @@ async def reconcile_stock_count(
         # check-then-act: two clicks of the button (or two admins) both saw
         # "completed" and both wrote off the same shortfall, destroying twice
         # the stock. This flip is atomic, so exactly one caller proceeds.
+        # Who approved, stamped with the claim: a Finish after a failure
+        # attributes the restored ledger rows to this admin, not to itself.
         claimed = counts_coll.update_one(
             {"count_id": count_id, "status": "completed"},
-            {"$set": {"status": "reconciling"}},
+            {"$set": {"status": "reconciling",
+                      "reconciling_by": current_user.get("user_id", "")}},
         )
         if getattr(claimed, "modified_count", 0) != 1:
             raise HTTPException(
@@ -343,7 +359,11 @@ async def reconcile_stock_count(
                         unit = stock_coll.find_one({"_id": raw}) or {"_id": raw}
                         voided_ids.append(str(unit.get("stock_id") or raw))
                         voided_units.append(unit)
-                        _ledger_void(db, unit, count_id, current_user.get("user_id", ""))
+                        # NOT swallowed (like the shrinkage write below): a VOID
+                        # with no ledger row leaves the count "reconciling" and
+                        # Finish restores the row from the unit itself.
+                        if not _ledger_void(db, unit, count_id, current_user.get("user_id", "")):
+                            raise RuntimeError(f"write-off ledger row not written for {raw}")
                 # Section 17(5)(h): the input credit claimed on these pieces is
                 # reversed in this month's GSTR-3B (once per piece; the stuck
                 # Finish below redoes it safely).
@@ -578,6 +598,20 @@ async def finish_stuck_stock_count_reconcile(
                     detail="Give a reason to close this count without a write-off.",
                 )
 
+        # The VOID ledger row each taken unit should carry (DEC05-TALLY-01): a
+        # write-off that lost its acknowledgement after the VOID landed never
+        # reached it. Restored once, dated when the unit was VOIDed and
+        # attributed to the admin who ran the write-off; an existing row is
+        # kept. One that cannot be written keeps the count stuck (500).
+        approver = count_doc.get("reconciling_by") or current_user.get("user_id", "")
+        for unit in voided_units:
+            if not _ledger_void(
+                db, unit, count_id, approver,
+                at=parse_event_utc(unit.get("voided_at")),
+                recovered_by=current_user.get("user_id", ""),
+            ):
+                raise RuntimeError(f"write-off ledger row not restored for {unit.get('_id')}")
+
         # ponytail: two admins clicking Finish in the same instant could both
         # pass this read and write one audit row each. No stock is destroyed
         # either way and the loser's status flip 409s; add a claim flip if
@@ -636,6 +670,13 @@ async def finish_stuck_stock_count_reconcile(
                     "system_quantity": int(v.get("system_quantity", 0) or 0),
                     "accepted_quantity": int(v.get("physical_quantity", 0) or 0),
                     "recorded_at": utc_event_iso(now),
+                    # The approval, not this Finish: the P&L books the loss on
+                    # the day the units were VOIDed (D162, stock_loss_by).
+                    "written_off_at": min(
+                        (str(u.get("voided_at")) for u in voided_units
+                         if str(u.get("product_id") or "") == pid and u.get("voided_at")),
+                        default=utc_event_iso(now),
+                    ),
                     "recorded_by": current_user.get("user_id", ""),
                     # Rebuilt from the units themselves after the original
                     # audit write failed -- say so, never pass it off as the

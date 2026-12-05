@@ -772,6 +772,42 @@ def variance_by(db, field: Optional[str] = None, *, store_ids=None, from_day=Non
     return {k: _paise(v) for k, v in out.items()}
 
 
+def stock_loss_by(db, field: Optional[str] = None, *, store_ids=None, from_day=None, to_day=None) -> Dict:
+    """THE stock-loss reader (owner D162, 2026-12-05): written-off stock is a
+    separate 'Stock loss / shrinkage' line INSIDE cost of goods, at cost, on
+    the store the pieces were written off at, on the approval day (IST). Read
+    from `stock_shrinkage` -- one row per write-off line (a count's product
+    line, a piece lost on a transfer), written once and never doubled by a
+    retry or a stuck-count Finish -- so the P&L line IS the written-off stock
+    at cost. A Finish-rebuilt row carries `written_off_at` (when the units
+    were VOIDed); every other row was written at the approval itself
+    (`recorded_at`). Summed per `field` (None: one total under None;
+    "store_id"), to the paisa.
+
+    ponytail: a damaged quarantine release (DAMAGED, its input credit
+    reversed) writes no shrinkage row and is not on this line yet; and the
+    day filter runs in Python over the shop's rows -- index a stored IST day
+    if the collection ever grows large."""
+    from api.utils.ist import ist_date_str_from_stored
+
+    out: Dict = {}
+    if db is None:
+        return out
+    q: dict = {}
+    if store_ids is not None:
+        q["store_id"] = {"$in": list(store_ids)}
+    lo, hi = (str(from_day)[:10] if from_day else ""), (str(to_day)[:10] if to_day else "")
+    for row in db.get_collection("stock_shrinkage").find(
+        q, {"store_id": 1, "shrinkage_value": 1, "written_off_at": 1, "recorded_at": 1}
+    ):
+        day = ist_date_str_from_stored(row.get("written_off_at") or row.get("recorded_at"))
+        if (lo and day < lo) or (hi and day > hi):
+            continue
+        k = row.get(field) if field else None
+        out[k] = out.get(k, Decimal(0)) + _d(row.get("shrinkage_value"))
+    return {k: _paise(v) for k, v in out.items()}
+
+
 def mark(db, product_id: str, key: str) -> None:
     """Record that bill `key` is in this product's average although it moved
     nothing (one guarded single-document update, no average change): without

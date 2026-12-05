@@ -252,7 +252,7 @@ export function StockTransferModal({ isOpen, onClose, onTransferCreated }: Stock
         })),
       });
 
-      toast.success('Transfer request created successfully');
+      toast.success('Transfer request sent. Next: an Admin or Area Manager approves it (Inventory > Operations > Transfers).');
       onTransferCreated();
       onClose();
     } catch (error: any) {

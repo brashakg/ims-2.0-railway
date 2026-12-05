@@ -550,8 +550,13 @@ def record_post_write_event(
     payload: Optional[dict] = None,
     lens_line_id: Optional[str] = None,
     cell_key: Optional[str] = None,
+    at: Optional[datetime] = None,
 ) -> Optional[dict]:
     """Record ONE ledger row for a transition an EXISTING path already wrote.
+
+    `at`: when the transition happened, for a row written LATE by a recovery
+    (a stock count's Finish restoring the VOID row a lost acknowledgement
+    skipped). Default now. event_seq stays the insertion order.
 
     E3w wiring case: the legacy F21 quarantine / transfers ship-receive / GRN
     mint paths already perform their own status / stock write (and own the
@@ -593,7 +598,7 @@ def record_post_write_event(
         "source_type": source_type,
         "source_id": source_id,
         "payload": payload or {},
-        "at": _now(),
+        "at": at or _now(),
     }
     try:
         db.get_collection("item_events").insert_one(dict(doc))

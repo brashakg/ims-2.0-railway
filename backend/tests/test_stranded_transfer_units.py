@@ -285,6 +285,51 @@ def test_a_unit_that_moved_since_the_report_is_left_alone(db):
     )
 
 
+@pytest.mark.parametrize("change", ["cancelled", "deleted", "reopened"])
+def test_a_saved_report_is_rechecked_against_the_live_transfer(db, change):
+    """DEC05-TRANSFER-REPAIR-01: the report said CLOSED_RECEIVED (destination
+    allowed); the transfer was then cancelled / deleted / re-opened. Applying
+    the SAVED row must not re-home the frame on its old reason: a cancelled
+    transfer has no destination, and a re-opened one re-homes itself."""
+    rows = [r for r in stu.find_stranded(db, stores=[], transfers_filter=[])
+            if r["stock_id"] == "u2"]
+    assert rows[0]["reason"] == "CLOSED_RECEIVED"
+    transfers = db["stock_transfers"]
+    if change == "deleted":
+        transfers.docs = [t for t in transfers.docs if t["id"] != "T_CLOSED"]
+    else:
+        transfers.update_one({"id": "T_CLOSED"}, {"$set": {
+            "status": "cancelled" if change == "cancelled" else "in_transit"}})
+    for disposition in ("destination", "source", "quarantine"):
+        assert stu.repair(db, rows, disposition=disposition, apply=False,
+                          actor="t")["skipped_transfer_changed"] == 1
+        res = stu.repair(db, rows, disposition=disposition, apply=True, actor="t")
+        assert res["repaired"] == 0 and res["skipped_transfer_changed"] == 1
+    unit = db["stock_units"].find_one({"stock_id": "u2"})
+    assert unit["status"] == "TRANSFERRED" and unit["store_id"] == "ST_SRC"
+    assert db["stock_audit"].count_documents({}) == 0
+    assert db["item_events"].count_documents({}) == 0
+    if change == "cancelled":
+        # A fresh report sees the cancel: destination refused, source allowed.
+        fresh = [r for r in stu.find_stranded(db, stores=[], transfers_filter=[])
+                 if r["stock_id"] == "u2"]
+        assert fresh[0]["reason"] == "CLOSED_CANCELLED"
+        assert stu.repair(db, fresh, disposition="destination", apply=True,
+                          actor="t")["skipped_no_destination"] == 1
+        assert stu.repair(db, fresh, disposition="source", apply=True, actor="t")["repaired"] == 1
+        assert db["stock_units"].find_one({"stock_id": "u2"})["store_id"] == "ST_SRC"
+
+
+def test_an_unchanged_transfer_still_repairs_once(db):
+    rows = [r for r in stu.find_stranded(db, stores=[], transfers_filter=[])
+            if r["stock_id"] == "u2"]
+    first = stu.repair(db, rows, disposition="destination", apply=True, actor="t")
+    again = stu.repair(db, rows, disposition="destination", apply=True, actor="t")
+    assert (first["repaired"], first["skipped_transfer_changed"]) == (1, 0)
+    assert (again["repaired"], again["skipped_already_moved"]) == (0, 1)
+    assert db["stock_units"].find_one({"stock_id": "u2"})["store_id"] == "ST_DST"
+
+
 # ---------------------------------------------------------------------------
 # SENTINEL guard -- so this never goes unnoticed again
 # ---------------------------------------------------------------------------

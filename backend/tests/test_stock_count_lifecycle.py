@@ -102,7 +102,7 @@ class _DBProxy:
         return self._db[name]
 
 
-def _client(mongo_db, monkeypatch, roles):
+def _client(mongo_db, monkeypatch, roles, user_id="u-count"):
     """A TestClient over the REAL inventory router bound to the given engine."""
     from database.repositories.product_repository import (
         ProductRepository,
@@ -127,7 +127,7 @@ def _client(mongo_db, monkeypatch, roles):
 
     async def _user():
         return {
-            "user_id": "u-count",
+            "user_id": user_id,
             "username": "counter",
             "roles": list(roles),
             "store_ids": [STORE],
@@ -1357,6 +1357,165 @@ def test_finishing_a_part_audited_count_does_not_double_the_audit_trail(
     )
     assert {r["product_id"] for r in rows} == set(pids)
     assert sum(r["units_voided"] for r in rows) == 4
+
+
+# ============================================================================
+# 10b. DEC05-TALLY-01: the unit's VOID ledger row survives a lost
+#      acknowledgement, and Finish restores it exactly once
+# ============================================================================
+
+
+class _VoidAckLost:
+    """The real stock_units collection, except the first VOID write COMMITS
+    and then raises (the acknowledgement is lost on the wire)."""
+
+    def __init__(self, coll):
+        self._c = coll
+        self.fired = False
+
+    def update_one(self, q, u, *a, **kw):
+        res = self._c.update_one(q, u, *a, **kw)
+        if not self.fired and (u.get("$set") or {}).get("status") == "VOID":
+            self.fired = True
+            from pymongo.errors import AutoReconnect
+
+            raise AutoReconnect("VOID committed, acknowledgement lost")
+        return res
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+
+class _VoidLedgerIsDown:
+    """The real item_events collection, except every VOID row insert fails."""
+
+    def __init__(self, coll):
+        self._c = coll
+
+    def insert_one(self, doc, *a, **kw):
+        if doc.get("event_type") == "void":
+            raise RuntimeError("ledger store unavailable")
+        return self._c.insert_one(doc, *a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+
+def _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, name, broken):
+    real_get = _DBProxy(mongo_db).get_collection
+
+    class _Proxy:
+        is_connected = True
+
+        def get_collection(self, n):
+            return broken if n == name else real_get(n)
+
+        def __getattr__(self, n):
+            return real_get(n)
+
+    monkeypatch.setattr(inv_mod, "_get_db", lambda: _Proxy())
+    r = admin_client.post(f"/inventory/stock-count/{count_id}/reconcile", json={})
+    monkeypatch.setattr(inv_mod, "_get_db", lambda: _DBProxy(mongo_db))
+    return r
+
+
+def _void_events(mongo_db, count_id):
+    return list(mongo_db["item_events"].find(
+        {"source_id": count_id, "event_type": "void", "to_state": "VOID"}))
+
+
+def _books(mongo_db, count_id, pid):
+    return (
+        sorted(u["stock_id"] for u in mongo_db["stock_units"].find({"product_id": pid, "status": "VOID"})),
+        sorted((r["product_id"], r["units_voided"], r["shrinkage_value"])
+               for r in mongo_db["stock_shrinkage"].find({"count_id": count_id})),
+        sorted(e["event_id"] for e in _void_events(mongo_db, count_id)),
+    )
+
+
+@pytest.mark.parametrize("fault", ["void_ack_lost", "ledger_down"])
+def test_finish_restores_the_one_void_ledger_row_a_failure_skipped(
+    admin_client, mongo_db, monkeypatch, fault
+):
+    """One identified missing piece at cost 2000. The write-off's VOID lands
+    but its ledger row never does (the acknowledgement is lost, or the ledger
+    is down). The count stays stuck; Finish -- run by a DIFFERENT admin --
+    leaves one VOID unit, one 2000 shrinkage row and exactly one VOID row,
+    attributed to the approving admin, dated when the unit was VOIDed.
+    Retries add nothing."""
+    pid, count_id, barcodes = _counted_short(admin_client, mongo_db, on_hand=2, counted=1)
+    if fault == "void_ack_lost":
+        r = _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, "stock_units",
+                            _VoidAckLost(mongo_db["stock_units"]))
+    else:
+        r = _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, "item_events",
+                            _VoidLedgerIsDown(mongo_db["item_events"]))
+    assert r.status_code == 500, "a VOID with no ledger row must fail loud, not report success"
+    doc = mongo_db["stock_counts"].find_one({"count_id": count_id})
+    assert doc["status"] == "reconciling" and doc["reconciling_by"] == "u-count"
+    unit = mongo_db["stock_units"].find_one({"barcode": barcodes[1]})
+    assert unit["status"] == "VOID" and not _void_events(mongo_db, count_id)
+
+    finisher = _client(mongo_db, monkeypatch, ["ADMIN"], user_id="u-finisher")
+    r = finisher.post(f"/inventory/stock-count/{count_id}/reconcile/finish", json={})
+    assert r.status_code == 200, r.text
+    voided, rows, events = _books(mongo_db, count_id, pid)
+    assert voided == [unit["stock_id"]]
+    assert rows == [(pid, 1, 2000.0)]
+    ev = _void_events(mongo_db, count_id)
+    assert len(ev) == 1
+    ev = ev[0]
+    assert (ev["stock_id"], ev["store_id"], ev["product_id"], ev["source_type"],
+            ev["from_state"], ev["actor_id"]) == (
+        unit["stock_id"], STORE, pid, "STOCK_COUNT", "AVAILABLE", "u-count")
+    assert ev["payload"]["void_reason"] == f"cycle-count-reconcile:{count_id}"
+    assert ev["payload"]["recovered"] is True and ev["payload"]["recovered_by"] == "u-finisher"
+    from api.utils.event_time import parse_event_utc
+
+    # dated when the unit was VOIDed, not when Finish ran
+    assert abs((parse_event_utc(ev["at"]) - parse_event_utc(unit["voided_at"])).total_seconds()) < 0.01
+
+    before = _books(mongo_db, count_id, pid)
+    assert finisher.post(f"/inventory/stock-count/{count_id}/reconcile/finish", json={}).status_code == 400
+    assert admin_client.post(f"/inventory/stock-count/{count_id}/reconcile", json={}).status_code == 400
+    assert _books(mongo_db, count_id, pid) == before
+
+
+def test_finish_keeps_the_void_ledger_rows_already_written(admin_client, mongo_db, monkeypatch):
+    """Control: the shrinkage write failed AFTER every VOID and its ledger row
+    landed. Finish rebuilds the shrinkage row and keeps the rows -- one per
+    unit, never a second."""
+    pid, count_id, _bc = _stick_a_count(admin_client, mongo_db, monkeypatch)
+    before = sorted(e["event_id"] for e in _void_events(mongo_db, count_id))
+    assert len(before) == 2
+    assert admin_client.post(f"/inventory/stock-count/{count_id}/reconcile/finish", json={}).status_code == 200
+    assert sorted(e["event_id"] for e in _void_events(mongo_db, count_id)) == before
+
+
+def test_a_healthy_write_off_writes_one_void_row_per_unit_and_stamps_the_approver(
+    admin_client, mongo_db
+):
+    pid, count_id, _bc = _counted_short(admin_client, mongo_db, on_hand=3, counted=1)
+    assert admin_client.post(f"/inventory/stock-count/{count_id}/reconcile", json={}).status_code == 200
+    ev = _void_events(mongo_db, count_id)
+    assert len(ev) == 2 and {e["actor_id"] for e in ev} == {"u-count"}
+    assert not any((e.get("payload") or {}).get("recovered") for e in ev)
+    assert mongo_db["stock_counts"].find_one({"count_id": count_id})["reconciling_by"] == "u-count"
+
+
+def test_a_recovered_shrinkage_row_is_dated_by_the_approval_not_the_finish(
+    admin_client, mongo_db, monkeypatch
+):
+    """D162: the P&L books the loss on the approval day; a Finish days later
+    rebuilds the row with written_off_at = when the units were VOIDed."""
+    pid, count_id, _bc = _stick_a_count(admin_client, mongo_db, monkeypatch)
+    mongo_db["stock_units"].update_many(
+        {"product_id": pid, "status": "VOID"}, {"$set": {"voided_at": "2026-11-20T06:00:00+00:00"}}
+    )
+    assert admin_client.post(f"/inventory/stock-count/{count_id}/reconcile/finish", json={}).status_code == 200
+    row = mongo_db["stock_shrinkage"].find_one({"count_id": count_id})
+    assert row["written_off_at"] == "2026-11-20T06:00:00+00:00"
+    assert row["recorded_at"] != row["written_off_at"]
 
 
 # ============================================================================

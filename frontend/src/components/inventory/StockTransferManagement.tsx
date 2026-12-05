@@ -96,13 +96,6 @@ interface Transfer {
 
 const errMsg = (e: unknown): string => getErrorMessage(e, 'Action failed');
 
-// quantity_shipped is authoritative once a transfer ships — including a
-// legitimate 0 (source had no AVAILABLE stock). Use ?? (not ||) so an explicit
-// 0 is respected and not overwritten by quantity_requested; this matches the
-// backend receive cap's `quantity_shipped if not None else quantity_requested`.
-const lineQty = (item: TransferItem): number =>
-  Number(item.quantity_shipped ?? item.quantity_requested ?? 0);
-
 export function StockTransferManagement() {
   const { user } = useAuth();
   const toast = useToast();
@@ -547,6 +540,9 @@ export function StockTransferManagement() {
                   <div>
                     <p className="text-sm text-gray-600 mb-1">Status</p>
                     {getStatusBadge(selectedTransfer.status)}
+                    {gates.nextStep(selectedTransfer.status) && (
+                      <p className="text-sm text-gray-700 mt-2">{gates.nextStep(selectedTransfer.status)}</p>
+                    )}
                   </div>
                   <div>
                     <p className="text-sm text-gray-600 mb-1">From Store</p>
@@ -621,7 +617,9 @@ export function StockTransferManagement() {
                       <tr>
                         <th className="px-4 py-3 text-left text-sm font-medium text-gray-700">Product</th>
                         <th className="px-4 py-3 text-left text-sm font-medium text-gray-700">SKU</th>
-                        <th className="px-4 py-3 text-right text-sm font-medium text-gray-700">Qty</th>
+                        {/* UXP-12: one "Qty" read 0 on a request (it was the shipped count) */}
+                        <th className="px-4 py-3 text-right text-sm font-medium text-gray-700">Requested</th>
+                        <th className="px-4 py-3 text-right text-sm font-medium text-gray-700">Shipped</th>
                         <th className="px-4 py-3 text-right text-sm font-medium text-gray-700">Received</th>
                       </tr>
                     </thead>
@@ -630,7 +628,8 @@ export function StockTransferManagement() {
                         <tr key={item.id ?? item.product_id ?? `item-${index}`}>
                           <td className="px-4 py-3 text-sm text-gray-900">{item.product_name}</td>
                           <td className="px-4 py-3 text-sm text-gray-500">{item.sku}</td>
-                          <td className="px-4 py-3 text-sm text-gray-900 text-right">{lineQty(item)}</td>
+                          <td className="px-4 py-3 text-sm text-gray-900 text-right">{Number(item.quantity_requested ?? 0)}</td>
+                          <td className="px-4 py-3 text-sm text-gray-900 text-right">{Number(item.quantity_shipped ?? 0)}</td>
                           <td className="px-4 py-3 text-sm text-gray-900 text-right">
                             {item.quantity_received || 0}
                             {item.quantity_damaged ? ` (${item.quantity_damaged} damaged)` : ''}

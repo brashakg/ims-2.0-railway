@@ -114,6 +114,11 @@ export default function FinanceSummary({ revenueData, plStatement }: FinanceSumm
                 <p className="text-red-600 text-lg font-semibold mt-1">
                   {money(plStatement.cost_of_goods)}
                 </p>
+                {!!plStatement.stock_loss && (
+                  <p className="text-slate-600 text-xs mt-1">
+                    incl. Stock loss / shrinkage {formatCurrency(plStatement.stock_loss)}
+                  </p>
+                )}
               </div>
 
               <div className="col-span-2 bg-gray-100 p-4 rounded border border-gray-200">

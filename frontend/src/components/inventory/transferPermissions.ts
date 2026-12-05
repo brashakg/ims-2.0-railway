@@ -138,3 +138,25 @@ export const canPrintChallan = (t: { can_print_challan?: boolean }): boolean =>
 // Who may ask another shop for stock / send their own (create_transfer's roles).
 export const CREATE_ROLES = ['SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER'];
 export const hasCreateRole = (actor: TransferActor): boolean => hasRole(actor, CREATE_ROLES);
+
+// UXP-12: who does what next, named on the transfer screens (copy only -- no
+// new status, no permission change; the roles are the lists above).
+export const nextStep = (status: string): string | null => {
+  switch (norm(status)) {
+    case 'draft':
+    case 'pending_approval':
+      return 'Next: an Admin or Area Manager approves it (Inventory > Operations > Transfers).';
+    case 'approved':
+    case 'picking':
+      return 'Next: the sending shop packs the box - scan each piece.';
+    case 'packed':
+      return 'Next: the sending shop ships the box.';
+    case 'in_transit':
+    case 'partially_received':
+      return 'Next: the receiving shop scans the pieces in.';
+    case 'received':
+      return 'Next: the receiving shop presses Complete.';
+    default:
+      return null;
+  }
+};

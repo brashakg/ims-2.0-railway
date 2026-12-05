@@ -146,8 +146,8 @@ def test_l3_04_a_services_bill_is_a_pnl_cost_when_booked(db):
 
 
 # --------------------------------------------------------------------------
-# RUN-04 (the refund and its GOOD-return cost; the stock write-off is a
-# separate policy question, not built here)
+# RUN-04 (the refund and its GOOD-return cost; the stock write-off is
+# owner D162, tested below)
 # --------------------------------------------------------------------------
 
 
@@ -206,6 +206,59 @@ def test_run_04_dated_by_the_return_and_only_good_restocked_pieces_give_cost_bac
     mgr = {"user_id": "m", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
     masked = asyncio.run(pnl_mod.get_pnl(store_id="S1", current_user=mgr, **RANGE))
     assert "returns_cogs_reversal" not in masked and "cogs" not in masked
+
+
+# --------------------------------------------------------------------------
+# RUN-04 / F-1423-F, owner D162 (2026-12-05): written-off stock is a separate
+# 'Stock loss / shrinkage' line INSIDE cost of goods, at cost, on the unit's
+# store and the approval day (IST).
+# --------------------------------------------------------------------------
+
+
+def _shrink(store, value, recorded_at, written_off_at=None, **extra):
+    row = {"shrinkage_id": uuid.uuid4().hex, "store_id": store, "shrinkage_value": value,
+           "recorded_at": recorded_at, **extra}
+    if written_off_at:
+        row["written_off_at"] = written_off_at
+    return row
+
+
+def test_d162_a_write_off_is_a_stock_loss_line_inside_cogs_on_its_shop_and_day(db):
+    _sale(db)
+    base = _pnl()
+    db.stock_shrinkage.insert_many([
+        # a count's write-off on S1, approved 4 Nov
+        _shrink("S1", 500.0, "2026-11-04T06:00:00+00:00", count_id="C1"),
+        # a piece lost on a transfer, the SENDING shop S2's loss
+        _shrink("S2", 300.0, "2026-11-10T06:00:00+00:00", source="TRANSFER_MISSING"),
+        # approved 31 Oct 20:00 UTC = 1 Nov 01:30 IST: November
+        _shrink("S1", 40.0, "2026-10-31T20:00:00+00:00", count_id="C2"),
+        # approved 30 Nov 19:00 UTC = 1 Dec IST: NOT November
+        _shrink("S1", 7.0, "2026-11-30T19:00:00+00:00", count_id="C3"),
+        # a stuck count finished in December: booked on the approval day
+        _shrink("S1", 60.0, "2026-12-03T06:00:00+00:00", "2026-11-20T06:00:00+00:00",
+                count_id="C4", recovered=True),
+        # finished in November, approved in October: not November
+        _shrink("S1", 9.0, "2026-11-02T06:00:00+00:00", "2026-10-30T06:00:00+00:00",
+                count_id="C5", recovered=True),
+    ])
+    pnl = _pnl()
+    assert pnl["stock_loss"] == 900.0  # 500 + 300 + 40 + 60
+    assert pnl["cogs"] == round(base["cogs"] + 900.0, 2)
+    assert round(base["gross_profit"] - pnl["gross_profit"], 2) == 900.0
+    assert round(base["net_profit"] - pnl["net_profit"], 2) == 900.0
+    # never an expense or a journal: inside cost of goods only
+    assert pnl["total_expenses"] == base["total_expenses"]
+    assert pnl["je_expense_adjustment"] == base["je_expense_adjustment"]
+    s1, s2 = _pnl(store_id="S1"), _pnl(store_id="S2")
+    assert (s1["stock_loss"], s2["stock_loss"]) == (600.0, 300.0)
+    rows = _by_store()
+    assert rows["S1"]["cogs"] == round(base["cogs"] + 600.0, 2)
+    assert rows["S2"]["cogs"] == 300.0
+    # cost-only, like every other cost line
+    mgr = {"user_id": "m", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
+    masked = asyncio.run(pnl_mod.get_pnl(store_id="S1", current_user=mgr, **RANGE))
+    assert "stock_loss" not in masked
 
 
 # --------------------------------------------------------------------------

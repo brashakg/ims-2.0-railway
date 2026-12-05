@@ -99,6 +99,12 @@ async def get_pnl_by_store(
         db, "store_id", store_ids=store_ids, from_day=from_date, to_day=to_date
     ).items():
         cogs_by_store[sid] = cogs_by_store.get(sid, 0) + v
+    # Written-off stock at cost, on its shop and approval day (D162): the
+    # same reader /pnl uses.
+    for sid, v in product_cost.stock_loss_by(
+        db, "store_id", store_ids=store_ids, from_day=from_date, to_day=to_date
+    ).items():
+        cogs_by_store[sid] = cogs_by_store.get(sid, 0) + v
     # Completed customer returns, dated by the return (RUN-04): the same
     # reader /pnl uses, so the store rows add up to the statement.
     for sid, r in customer_return_adjustments(db, cost_map, store_ids, from_date, to_date).items():
