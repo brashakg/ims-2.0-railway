@@ -49,6 +49,7 @@ function mapPnl(d: any, from: string, to: string): ProfitLossStatement | null {
   return {
     revenue,
     cost_of_goods: cogs,
+    stock_loss: d.stock_loss == null ? null : Number(d.stock_loss),
     gross_profit: grossProfit,
     operating_expenses: opex,
     operating_profit: grossProfit == null ? null : grossProfit - opex,
