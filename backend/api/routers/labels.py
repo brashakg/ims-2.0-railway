@@ -387,7 +387,21 @@ async def scan_advance(
         "scan_history": history,
         f"stage_at_{target.lower()}": utc_event_iso(now),
     }
-    ok = repo.update_status(job_id, target, operator, "scan-advance")
+    # A handover lands only from the status it was judged in (compare-and-set):
+    # a counter handover that delivered this job meanwhile wins - no second
+    # DELIVERED entry, no restamped pickup.
+    cas = {"expected_status": current} if target == "DELIVERED" else {}
+    ok = repo.update_status(job_id, target, operator, "scan-advance", **cas)
+    if not ok and cas and (repo.find_by_id(job_id) or {}).get("status") != current:
+        return {
+            "ok": False,
+            "reason": "STATUS_CHANGED",
+            "message": "This job was handed over meanwhile (another door) - nothing changed. Refresh.",
+            "expected": target,
+            "got": current,
+            "stage": current,
+            "station": station,
+        }
     if not ok:
         return {
             "ok": False,

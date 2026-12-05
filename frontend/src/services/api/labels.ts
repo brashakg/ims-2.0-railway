@@ -33,6 +33,10 @@ export interface ScanAdvanceResult {
   stamped_at?: string;
   expected?: string | null;
   got?: string | null;
+  /** Where the customer ORDER ended up after the job moved (READY / DELIVERED doors). */
+  order_status?: string;
+  /** Set when the order could NOT follow the job - the server's reason, shown to staff. */
+  order_warning?: string;
 }
 
 // ----------------------------------------------------------------------------
@@ -71,6 +75,10 @@ export interface LabScanResult {
   station_label?: string;
   stage?: string;
   advanced_status?: string | null;
+  /** Gate that held the status move (the scan itself was recorded); `message` names it. */
+  status_gate_blocked?: string | null;
+  order_status?: string;
+  order_warning?: string;
   auto_notify?: boolean;
   stamped_at?: string;
   expected?: string | null;

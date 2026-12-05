@@ -53,7 +53,7 @@ import { submitPosOrder, workshopItemsOf } from '../../../components/pos/submitO
 import { HOME_DELIVERY_TAG, handOverTakeaway } from '../../../components/pos/takeawayHandover';
 import { orderApi } from '../../../services/api/sales';
 import { istDayString } from '../../../utils/datetime';
-import SaleCompleteScreen from './SaleCompleteScreen';
+import SaleCompleteScreen, { CounterCompleteScreen } from './SaleCompleteScreen';
 import ProductResultsStrip from './ProductResultsStrip';
 import DeliveryOptionsRow from './DeliveryOptionsRow';
 import {
@@ -233,7 +233,8 @@ export function BillingSurface() {
       // handed over at the till, exactly like the general counter's take-away
       // (handOverTakeaway). A lens or workshop order, a bill with a later
       // delivery/collection date, a home-delivery note or a balance still due
-      // keeps CONFIRMED -> Ready -> Delivery Counter.
+      // stays CONFIRMED: staff put it on the Delivery Counter queue with
+      // Orders > Mark ready (server /ready door) when the goods are ready.
       let delivered = false;
       let handoverWarning: string | undefined;
       if (res.orderId && !res.fittingJobId && isTakeaway(live)) {
@@ -280,6 +281,8 @@ export function BillingSurface() {
   };
 
   const isComplete = store.current_step === 'complete';
+
+  const Completion = completed?.delivered ? CounterCompleteScreen : SaleCompleteScreen;
 
   return (
     <div className="min-h-full lg:h-full lg:min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden bg-gray-50">
@@ -334,7 +337,11 @@ export function BillingSurface() {
       )}
 
       {completed ? (
-        <SaleCompleteScreen
+        // A take-away handed over at the till (D157) is the general counter's
+        // situation: the server queued ORDER_DELIVERED, so the screen's
+        // WhatsApp button is that template (COUNTER stage), never the SALE
+        // stage's ORDER_CONFIRMED for goods already in the customer's hands.
+        <Completion
           orderId={completed.orderId}
           orderNumber={completed.orderNumber}
           jobId={completed.jobId}

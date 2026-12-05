@@ -35,16 +35,25 @@ vi.mock('../../../../components/print/storeIdentity', () => ({
 }));
 vi.mock('../../../../components/print/WorkshopJobCardPrint', () => ({ WorkshopJobCardPrint: () => null }));
 
-import { SaleCompleteScreen } from '../SaleCompleteScreen';
+import { CounterCompleteScreen, SaleCompleteScreen } from '../SaleCompleteScreen';
 
 describe('completion sends say queued, never sent', () => {
   it('an automatic delivery message reads as queued, and so does a manual send', async () => {
-    render(<MemoryRouter><SaleCompleteScreen orderId="o-1" delivered /></MemoryRouter>);
+    // A sale handed over at the till (general counter, D157 Billing take-away):
+    // the server queued ORDER_DELIVERED, and "Queue again" is that same text.
+    render(<MemoryRouter><CounterCompleteScreen orderId="o-1" delivered /></MemoryRouter>);
     await screen.findByText(/Asha Verma/);
     expect(screen.getByText('Queued automatically - Queue again')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /WhatsApp tax invoice/i }));
     await waitFor(() => expect(sendNotification).toHaveBeenCalledTimes(1));
+    expect(sendNotification.mock.calls[0][0].template_id).toBe('ORDER_DELIVERED');
     expect(await screen.findByText('Queued - Queue again')).toBeTruthy();
     expect(screen.queryByText(/\bSent\b/)).toBeNull();
+  });
+
+  it('an open Billing sale claims nothing was queued', async () => {
+    render(<MemoryRouter><SaleCompleteScreen orderId="o-1" /></MemoryRouter>);
+    await screen.findByText(/Asha Verma/);
+    expect(screen.queryByText('Queued automatically - Queue again')).toBeNull();
   });
 });

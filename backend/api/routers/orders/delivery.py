@@ -406,15 +406,38 @@ async def sync_order_with_job(
     (a sibling job not yet QC'd, a lost race, an unreadable order at the
     gate): logged at WARNING and returned as order_warning - the order stays
     where staff can still finish it (the counter queue, or Orders). An order
-    already DELIVERED/CANCELLED is left alone - no second handover."""
+    already DELIVERED/CANCELLED is left alone - no second handover.
+
+    QC_FAILED (a re-QC on a job already on the pickup shelf failed): the job
+    goes back to the bench, so a READY order leaves the counter queue
+    (READY -> PROCESSING, atomic claim) and comes back through the READY leg
+    when the rework passes QC. The response says so (order_warning)."""
     order_id = (job or {}).get("order_id")
-    if not order_id or new_status not in ("READY", "DELIVERED"):
+    if not order_id or new_status not in ("READY", "DELIVERED", "QC_FAILED"):
         return {}
     repo = get_order_repository()
     order = repo.find_by_id(order_id) if repo is not None else None
     if not isinstance(order, dict):
         return {}
     status = (order.get("status") or "").upper()
+    number = order.get("order_number") or order_id
+    if new_status == "QC_FAILED":
+        if status != "READY":
+            return {"order_status": status}
+        if _claim_order_status(repo, order_id, "PROCESSING", "READY", current_user.get("user_id")):
+            return {
+                "order_status": "PROCESSING",
+                "order_warning": (
+                    f"Order {number} was taken off the pickup queue (back to Processing): "
+                    "its job failed QC and is back for rework. It returns to the queue when QC passes."
+                ),
+            }
+        now = (repo.find_by_id(order_id) or {}).get("status") or status
+        logger.warning("[ORDERS] order %s not pulled back after job %s failed QC: %s", order_id, job.get("job_id"), now)
+        return {
+            "order_status": now,
+            "order_warning": f"The job failed QC but its order {number} is {now} - check it on Orders.",
+        }
     try:
         # Built first: a pickup the handover record refuses fails here,
         # before anything moved (the job door validates the same limits).
@@ -441,7 +464,7 @@ async def sync_order_with_job(
         return {
             "order_status": status,
             "order_warning": (
-                f"The job is {new_status} but its order {order.get('order_number') or order_id} "
+                f"The job is {new_status} but its order {number} "
                 f"stayed {status}: {reason}"
             ),
         }

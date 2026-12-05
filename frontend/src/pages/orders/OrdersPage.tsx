@@ -30,7 +30,7 @@ import { marketingApi } from '../../services/api/marketing';
 import { printDocumentsApi } from '../../services/api/printDocuments';
 import { formatDateIST, formatTimeIST } from '../../utils/datetime';
 import { useAuth } from '../../context/AuthContext';
-import { canCloseHandover, canMarkDelivered, canTakePayment } from './handoverRoles';
+import { canCloseHandover, canMarkDelivered, canMarkReady, canTakePayment } from './handoverRoles';
 import { OrderFittingAction } from './OrderFittingAction';
 import { useToast } from '../../context/ToastContext';
 import { Pagination } from '../../components/common/Pagination';
@@ -469,6 +469,24 @@ export function OrdersPage() {
     setDeliverOrder(order);
     setDeliverToken('');
     setShowDeliverModal(true);
+  };
+
+  // CONFIRMED/PROCESSING -> READY: puts the order on the Delivery Counter
+  // queue. The server refuses a held order or an un-QC'd workshop job and
+  // says why; that sentence is shown as is.
+  const [markingReady, setMarkingReady] = useState(false);
+  const handleMarkReady = async (order: Order) => {
+    setMarkingReady(true);
+    try {
+      await orderApi.markReady(order.id);
+      toast.success('Order marked ready - it is on the Delivery Counter queue');
+      setSelectedOrder(null);
+      await loadOrders();
+    } catch (error: any) {
+      toast.error(getErrorMessage(error, 'Failed to mark order as ready'));
+    } finally {
+      setMarkingReady(false);
+    }
   };
 
   // Mark order as delivered
@@ -958,6 +976,24 @@ export function OrdersPage() {
                     >
                       <CheckCheck className="w-4 h-4" />
                       Mark Delivered
+                    </button>
+                  )}
+                  {canCloseHandover(user) && canMarkReady(selectedOrder.orderStatus) && (
+                    <button
+                      onClick={() => handleMarkReady(selectedOrder)}
+                      disabled={markingReady || isOnRxHold(selectedOrder)}
+                      title={
+                        isOnRxHold(selectedOrder)
+                          ? `On ${holdLabel(selectedOrder).toLowerCase()} - clear the hold before marking it ready`
+                          : 'Put this order on the Delivery Counter queue'
+                      }
+                      className={clsx(
+                        'btn-outline flex-1 flex items-center justify-center gap-2 min-w-[150px]',
+                        (markingReady || isOnRxHold(selectedOrder)) && 'opacity-50 cursor-not-allowed'
+                      )}
+                    >
+                      <Package className="w-4 h-4" />
+                      Mark ready
                     </button>
                   )}
                   {selectedOrder.balanceDue > 0 && canTakePayment(user) && (

@@ -79,6 +79,10 @@ vi.mock('../SaleCompleteScreen', () => ({
   default: (p: { orderId: string; delivered?: boolean }) => (
     <div>sale-complete:{p.orderId}:{p.delivered ? 'delivered' : 'open'}</div>
   ),
+  // Handed over at the till -> the general counter's stage (ORDER_DELIVERED).
+  CounterCompleteScreen: (p: { orderId: string; delivered?: boolean }) => (
+    <div>counter-complete:{p.orderId}:{p.delivered ? 'delivered' : 'open'}</div>
+  ),
 }));
 // The strip reports the store it was handed (F46: its tiles' counts are keyed by it).
 const stripStores = vi.fn();
@@ -144,7 +148,10 @@ describe('D157: paid no-lens Billing take-away is handed over at the till', () =
     expect(deliverOrder).toHaveBeenCalledWith('o-1', {
       handover: { delivered_by_id: 'u-1', delivered_by_name: 'Meena' },
     });
-    expect(await screen.findByText('sale-complete:o-1:delivered')).toBeTruthy();
+    // COUNTER stage: its WhatsApp button is ORDER_DELIVERED, the text the
+    // server queued - never the SALE stage's ORDER_CONFIRMED.
+    expect(await screen.findByText('counter-complete:o-1:delivered')).toBeTruthy();
+    expect(screen.queryByText(/sale-complete/)).toBeNull();
   });
 
   it('a balance still due is NOT handed over (it waits for the Delivery Counter)', async () => {

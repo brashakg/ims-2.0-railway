@@ -373,6 +373,10 @@ const loadJobs = async () => {
             : 'QC failed — job flagged for rework',
         );
       }
+      // The customer order could not follow the job (or was pulled back off
+      // the pickup queue): the server says why. Without this the counter
+      // cannot find an order the bench was just told is ready.
+      if ((res as any)?.order_warning) toast.warning((res as any).order_warning);
       setQcModalJob(null);
       setSelectedJob(null);
       await loadJobs();

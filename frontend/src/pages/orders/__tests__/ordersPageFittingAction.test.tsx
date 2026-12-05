@@ -10,7 +10,8 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { getOrders, getOrder, getJob, updateFittingDetails, toastError, row } = vi.hoisted(() => ({
+const { getOrders, getOrder, getJob, updateFittingDetails, toastError, markReady, row } = vi.hoisted(() => ({
+  markReady: vi.fn(),
   getOrders: vi.fn(),
   getOrder: vi.fn(),
   getJob: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock('../../../services/api', () => ({
   orderApi: {
     getOrders: (...a: unknown[]) => getOrders(...a),
     getOrder: (...a: unknown[]) => getOrder(...a),
+    markReady: (...a: unknown[]) => markReady(...a),
   },
 }));
 vi.mock('../../../services/api/sales', () => ({
@@ -84,6 +86,7 @@ beforeEach(() => {
   getJob.mockReset().mockResolvedValue({ status: 'PENDING', fitting_details: null });
   updateFittingDetails.mockReset().mockResolvedValue({});
   toastError.mockReset();
+  markReady.mockReset().mockResolvedValue({ status: 'READY' });
 });
 
 describe('Orders detail: Confirm fitting details is reachable', () => {
@@ -111,5 +114,41 @@ describe('Orders detail: Confirm fitting details is reachable', () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
     expect(String(toastError.mock.calls[0][0])).toMatch(/already started|fitting details/i);
     expect(screen.getByRole('button', { name: ACTION })).toBeInTheDocument();
+  });
+});
+
+// Codex B7-08 / review round 3: a CONFIRMED order the till did not hand over
+// (balance due, later date, booked slot, home delivery) or whose hold was
+// cleared after QC has a visible, guarded door to the Delivery Counter queue.
+describe('Orders detail: Mark ready', () => {
+  it('a counter role marks a CONFIRMED order ready through the server door', async () => {
+    currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
+    await openOrderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: /^mark ready$/i }));
+    await waitFor(() => expect(markReady).toHaveBeenCalledWith('ord-fit-1'));
+  });
+
+  it('a refusal (job not QC-cleared) is shown as the server said it', async () => {
+    currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
+    markReady.mockRejectedValue(Object.assign(new Error('x'), { detail: 'Workshop job WS-1 has not passed QC' }));
+    await openOrderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: /^mark ready$/i }));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    expect(String(toastError.mock.calls.at(-1)?.[0])).toMatch(/not passed QC/);
+  });
+
+  it('a READY order and a role outside the handover roles get no Mark ready', async () => {
+    currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
+    getOrder.mockResolvedValue({ ...row, orderStatus: 'READY' });
+    getOrders.mockResolvedValue({ orders: [{ ...row, orderStatus: 'READY' }] });
+    await openOrderDetail();
+    expect(screen.queryByRole('button', { name: /^mark ready$/i })).toBeNull();
+  });
+
+  it('an optometrist (not a handover role) never sees it', async () => {
+    currentUser = { id: 'u-o', activeRole: 'OPTOMETRIST', roles: ['OPTOMETRIST'], activeStoreId: 'S1' };
+    await openOrderDetail();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('button', { name: /^mark ready$/i })).toBeNull();
   });
 });

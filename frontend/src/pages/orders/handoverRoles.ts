@@ -49,6 +49,17 @@ export const canMarkDelivered = (status: string | null | undefined): boolean =>
   status === 'READY' || status === 'SHIPPED';
 
 /**
+ * True when the counter may mark an order in `status` READY (onto the Delivery
+ * Counter queue). MUST mirror VALID_TRANSITIONS: CONFIRMED / PROCESSING ->
+ * READY. A no-lens Billing sale that is not handed over at the till (balance
+ * due, later date, booked slot, home delivery) and an order whose hold was
+ * cleared after QC have no other door to READY. The server's /ready door stays
+ * the authority (Rx hold, every linked job QC-cleared, atomic claim).
+ */
+export const canMarkReady = (status: string | null | undefined): boolean =>
+  status === 'CONFIRMED' || status === 'PROCESSING';
+
+/**
  * Roles the server lets TAKE MONEY on a bill. MUST mirror `PAYMENT_ROLES` in
  * backend/api/routers/orders/_shared.py (the till roles, every order creator,
  * and ACCOUNTANT for credit-bill collection). The Orders screen hides

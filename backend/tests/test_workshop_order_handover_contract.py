@@ -477,6 +477,104 @@ def test_workshop_mark_delivered_loses_to_a_counter_handover_that_landed_first(c
     assert [h["status"] for h in job.get("status_history") or []].count("DELIVERED") == 1
 
 
+def _counter_lands_inside_the_write(env):
+    """The counter's handover lands in the true concurrent window: AFTER this
+    door's own update_status read the job (still READY) and BEFORE its write.
+    Only the write's compare-and-set filter can stop the door now - the Python
+    pre-check inside update_status sees the stale READY copy."""
+    jobs = env["jobs"]
+    real_update_status = jobs.update_status
+    state = {"raced": False}
+
+    def racing(job_id, *args, **kwargs):
+        if state["raced"]:
+            return real_update_status(job_id, *args, **kwargs)
+        state["raced"] = True
+        stale = dict(jobs.find_by_id(job_id))
+        real_update_status(job_id, "DELIVERED", CASHIER, "counter handover", picked_up_by_name="Counter Pickup")
+        env["orders"].update("O-1", {"status": "DELIVERED"})
+        jobs.find_by_id = lambda _jid: dict(stale)
+        try:
+            return real_update_status(job_id, *args, **kwargs)
+        finally:
+            del jobs.find_by_id
+
+    jobs.update_status = racing
+
+
+def _one_counter_handover(env):
+    job = _job(env)
+    delivered = [h for h in job.get("status_history") or [] if h["status"] == "DELIVERED"]
+    assert [h.get("by_user") for h in delivered] == [CASHIER], delivered
+    assert job["picked_up_by_name"] == "Counter Pickup"
+
+
+def test_status_patch_loses_to_a_counter_handover_inside_its_write(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    _counter_lands_inside_the_write(env)
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(),
+                     json={"status": "DELIVERED", "picked_up_by_name": "Second Door"})
+    assert r.status_code == 409, r.text
+    _one_counter_handover(env)
+
+
+def test_label_pickup_scan_loses_to_a_counter_handover_inside_its_write(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    _counter_lands_inside_the_write(env)
+    r = client.post("/api/v1/workshop/jobs/J-1/scan-advance", headers=_cashier(),
+                    json={"scanned_code": "WS-J-1", "station": "PICKUP"})
+    assert r.json()["ok"] is False and r.json()["reason"] == "STATUS_CHANGED", r.text
+    assert "order_status" not in r.json()  # no order sync on a refused write
+    _one_counter_handover(env)
+
+
+def test_lab_station_pickup_loses_to_a_counter_handover_inside_its_write(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    env["jobs"].update("J-1", {"current_station": "DISPATCH"})
+    _counter_lands_inside_the_write(env)
+    r = client.post("/api/v1/workshop/scan", headers=_cashier(),
+                    json={"scanned_code": "WS-J-1", "station_code": "PICKUP"})
+    body = r.json()
+    assert body["status_gate_blocked"] == "STATUS_CHANGED", r.text
+    assert body["advanced_status"] is None and "order_status" not in body
+    _one_counter_handover(env)
+
+
+# ---------------------------------------------------------------------------
+# A failed re-QC sends the job back to the bench: the order leaves the
+# pickup queue with it, and comes back when the rework passes QC.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("door", ["qc", "qc-checklist"])
+def test_failed_re_qc_takes_the_order_off_the_counter_queue_until_qc_passes(client, env, door):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    if door == "qc":
+        r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=false", headers=_bench())
+    else:
+        r = client.post("/api/v1/workshop/jobs/J-1/qc-checklist", headers=_bench(),
+                        json={"checklist": [{"key": "power", "label": "Power", "passed": False}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "PROCESSING"
+    assert "taken off the pickup queue" in r.json()["order_warning"]
+    assert (_job(env)["status"], _order(env)["status"]) == ("QC_FAILED", "PROCESSING")
+    # Off the counter: the deliver door refuses it.
+    assert client.post("/api/v1/orders/O-1/deliver", headers=_cashier(), json={}).status_code == 400
+    assert _order(env)["status"] == "PROCESSING"
+
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=true", headers=_bench())
+    assert r.status_code == 200, r.text
+    assert (_job(env)["status"], _order(env)["status"]) == ("READY", "READY")
+
+
+def test_a_failed_qc_leaves_an_order_that_was_not_ready_alone(client, env):
+    _seed(env)
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=false", headers=_bench())
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "CONFIRMED" and "order_warning" not in r.json()
+    assert _order(env)["status"] == "CONFIRMED"
+
+
 # ---------------------------------------------------------------------------
 # DEC05-WORKSHOP-01 boundary: Sales confirms the fitting (the Orders action's
 # door); Workshop staff can never self-confirm it; a foreign shop is refused.
