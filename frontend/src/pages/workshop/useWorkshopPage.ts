@@ -6,6 +6,7 @@
 // and the QC gate wiring are unchanged - the backend remains the authority.
 // NO MOCK DATA - All data from API
 
+import { canConfirmFitting as canConfirmFittingFor } from '../orders/handoverRoles';
 import { useState, useEffect } from 'react';
 import { canonicalCategory } from '../../utils/categoryNormalize';
 import type { JobStatus, JobPriority } from '../../types';
@@ -70,11 +71,7 @@ export function useWorkshopPage() {
   // a SALES act, so workshop staff are deliberately absent from this list.
   const [fittingJob, setFittingJob] = useState<Job | null>(null);
   const [fittingSaving, setFittingSaving] = useState(false);
-  const FITTING_ROLES = [
-    'SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER',
-    'SALES_STAFF', 'SALES_CASHIER', 'CASHIER',
-  ];
-  const canConfirmFitting = FITTING_ROLES.includes(user?.activeRole || '');
+  const canConfirmFitting = canConfirmFittingFor(user);
 
   const handleFittingSave = async (jobId: string, value: LensFittingFormValue) => {
     setFittingSaving(true);

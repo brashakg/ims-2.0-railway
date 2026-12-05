@@ -77,3 +77,32 @@ export const canTakePayment = (user: {
   ]);
   return PAYMENT_ROLES.some((r) => held.has(r));
 };
+
+/**
+ * Roles that may CONFIRM A WORKSHOP JOB'S FITTING. MUST mirror `_FITTING_ROLES`
+ * in backend/api/routers/workshop/_shared.py: confirming the fitting is a SALES
+ * act, so WORKSHOP_STAFF is deliberately absent (it must never self-confirm the
+ * gate that lets it start). Sales cannot open the Workshop screen, so the
+ * Orders screen offers this action too (DEC05-WORKSHOP-01).
+ */
+export const FITTING_ROLES = [
+  'SUPERADMIN',
+  'ADMIN',
+  'AREA_MANAGER',
+  'STORE_MANAGER',
+  'SALES_STAFF',
+  'SALES_CASHIER',
+  'CASHIER',
+] as const;
+
+export const canConfirmFitting = (user: {
+  roles?: string[] | null;
+  activeRole?: string | null;
+} | null | undefined): boolean => {
+  if (!user) return false;
+  const held = new Set<string>([
+    ...((user.roles as string[] | undefined) ?? []),
+    ...(user.activeRole ? [user.activeRole] : []),
+  ]);
+  return FITTING_ROLES.some((r) => held.has(r));
+};

@@ -31,6 +31,7 @@ import { printDocumentsApi } from '../../services/api/printDocuments';
 import { formatDateIST, formatTimeIST } from '../../utils/datetime';
 import { useAuth } from '../../context/AuthContext';
 import { canCloseHandover, canMarkDelivered, canTakePayment } from './handoverRoles';
+import { OrderFittingAction } from './OrderFittingAction';
 import { useToast } from '../../context/ToastContext';
 import { Pagination } from '../../components/common/Pagination';
 import clsx from 'clsx';
@@ -888,6 +889,10 @@ export function OrdersPage() {
                 >
                   Send thank-you + review link (WhatsApp)
                 </button>
+
+                {/* Workshop waiting on the fitting: Sales confirms it HERE (the
+                    Workshop screen is not theirs) - DEC05-WORKSHOP-01. */}
+                <OrderFittingAction jobId={selectedOrder.workshop_job_id} />
 
                 {/* Shipping (Shiprocket) — book + track customer shipments */}
                 <OrderShippingCard
