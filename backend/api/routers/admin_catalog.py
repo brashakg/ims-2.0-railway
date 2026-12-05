@@ -35,7 +35,8 @@ from datetime import datetime
 import uuid
 
 from .admin import _require_admin_role
-from .auth import get_current_user
+from .auth import get_current_user, require_roles
+from .orders._shared import SALE_ROLES
 from ..services.gst_rates import (
     seed_hsn_gst_master,
     invalidate_cache as invalidate_gst_cache,
@@ -44,6 +45,14 @@ from ..services.gst_rates import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[Depends(_require_admin_role)])
+
+# DEC05-SALES-01: the Billing +Lens wizard READS the four lens masters (brands,
+# indices, coatings, add-ons). Those reads are open to every role that may ring
+# a sale (orders/_shared.SALE_ROLES), mounted at /api/v1/lens-masters; every
+# master WRITE stays on the ADMIN-gated `router` above. The masters are
+# chain-wide reference data (no store field), so there is no store scope to
+# narrow. Settings > Lens Master (Admin) reads through the same routes.
+lens_master_read_router = APIRouter(dependencies=[Depends(require_roles(*SALE_ROLES))])
 
 
 # ============================================================================
@@ -798,7 +807,7 @@ class LensPricingCreate(_LensNumbers):
 # ---------------- Lens brands ----------------
 
 
-@router.get("/lens/brands")
+@lens_master_read_router.get("/brands")
 async def list_lens_brands():
     return _list_envelope("lens_brand_masters", "brands", sort_field="name")
 
@@ -849,7 +858,7 @@ async def delete_lens_brand(brand_id: str):
 # ---------------- Lens indices ----------------
 
 
-@router.get("/lens/indices")
+@lens_master_read_router.get("/indices")
 async def list_lens_indices():
     return _list_envelope("lens_index_masters", "indices", sort_field="value")
 
@@ -883,7 +892,7 @@ async def delete_lens_index(index_id: str):
 # ---------------- Lens coatings ----------------
 
 
-@router.get("/lens/coatings")
+@lens_master_read_router.get("/coatings")
 async def list_lens_coatings():
     return _list_envelope("lens_coating_masters", "coatings", sort_field="name")
 
@@ -916,7 +925,7 @@ async def delete_lens_coating(coating_id: str):
 # ---------------- Lens add-ons ----------------
 
 
-@router.get("/lens/addons")
+@lens_master_read_router.get("/addons")
 async def list_lens_addons():
     return _list_envelope("lens_addon_masters", "addons", sort_field="name")
 
