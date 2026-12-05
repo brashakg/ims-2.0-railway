@@ -446,6 +446,51 @@ def test_a_damage_write_off_is_on_the_stock_loss_line_once_and_undone_by_a_rever
     assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 0.0}
 
 
+def test_a_damage_write_off_whose_loss_line_fails_is_booked_by_the_press_again_on_the_damage_day(
+    env, monkeypatch
+):
+    """D162 failure then retry. The first DAMAGE press moves the piece but its
+    stock-loss row does not save: 500, the piece DAMAGED, no row. The press
+    again writes ONE row dated on the DAMAGE event's day -- not the retry
+    day; a third press adds nothing."""
+    from datetime import datetime
+    from fastapi import HTTPException
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-DMG2")
+    _run(quarantine_in("U-DMG2", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    real = product_cost.book_stock_loss
+
+    def loss_store_down(*a, **k):
+        raise RuntimeError("loss store down")
+
+    monkeypatch.setattr(product_cost, "book_stock_loss", loss_store_down)
+    with pytest.raises(HTTPException) as exc:
+        _run(quarantine_release("U-DMG2", damage, _ADMIN))
+    monkeypatch.setattr(product_cost, "book_stock_loss", real)
+    assert exc.value.status_code == 500
+    assert env["stock_repo"].find_by_id("U-DMG2")["status"] == "DAMAGED"
+    shrink = db.get_collection("stock_shrinkage")
+    assert list(shrink.find({})) == []
+
+    (out,) = [e for e in _events(env, "U-DMG2") if e.get("to_state") == "DAMAGED"]
+    out["at"] = datetime(2026, 11, 20, 6, 0)  # damaged days before the retry
+    _run(quarantine_release("U-DMG2", damage, _ADMIN))
+    (row,) = shrink.find({})
+    assert (row["source"], row["store_id"], row["shrinkage_value"]) == ("QUARANTINE_DAMAGE", "S-A", 1500.0)
+    assert row["written_off_at"] == "2026-11-20T06:00:00+00:00"
+    assert product_cost.stock_loss_by(db, "store_id", from_day="2026-11-20", to_day="2026-11-20") == {"S-A": 1500.0}
+    _run(quarantine_release("U-DMG2", damage, _ADMIN))  # a third press
+    assert len(list(shrink.find({}))) == 1
+
+
 def test_a_store_manager_cannot_write_off_a_quarantined_piece_as_damaged(env):
     """Owner ruling 2026-08-25: a write-off is ADMIN / SUPERADMIN only, at
     every value. Releasing a quarantined piece as DAMAGE takes it off the

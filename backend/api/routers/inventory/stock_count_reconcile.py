@@ -1,5 +1,7 @@
 """Stock count: fetch a session, reconcile it, finish a stuck write-off."""
 
+from datetime import timedelta
+
 from api.utils.event_time import parse_event_utc, utc_event_iso
 
 from ._shared import (
@@ -79,30 +81,46 @@ def _ledger_void(db, unit, count_id, actor_id, *, at=None, recovered_by=None) ->
     write-off took. Idempotent: a row already there (the write-off reached it
     before a failure) is kept, never doubled. False when the row could not be
     written -- the caller then fails loudly and Finish restores it."""
-    try:
-        from ...services import item_events as ie
+    from ...services import item_events as ie
 
-        stock_id = str(unit.get("stock_id") or unit["_id"])
-        if db.get_collection("item_events").find_one({
-            "stock_id": stock_id, "event_type": ie.ItemEventType.VOID.value,
-            "source_type": "STOCK_COUNT", "source_id": count_id,
-        }):
-            return True
-        payload = {"void_reason": f"cycle-count-reconcile:{count_id}"}
-        if recovered_by:
-            # Written late by Finish: say so, and who restored it.
-            payload.update(recovered=True, recovered_by=recovered_by)
-        return ie.record_post_write_event(
-            db, event_type=ie.ItemEventType.VOID, actor_id=actor_id,
-            stock_id=stock_id,
-            from_state=ie.StockState.AVAILABLE, to_state=ie.StockState.VOID,
-            store_id=unit.get("store_id"), product_id=unit.get("product_id"),
-            source_type="STOCK_COUNT", source_id=count_id,
-            payload=payload, at=at,
-        ) is not None
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[INVENTORY] write-off ledger row failed: %s", e)
-        return False
+    payload = {"void_reason": f"cycle-count-reconcile:{count_id}"}
+    if recovered_by:
+        # Written late by Finish: say so, and who restored it.
+        payload.update(recovered=True, recovered_by=recovered_by)
+    return ie.record_once(
+        db, event_type=ie.ItemEventType.VOID, actor_id=actor_id,
+        stock_id=str(unit.get("stock_id") or unit["_id"]),
+        from_state=ie.StockState.AVAILABLE, to_state=ie.StockState.VOID,
+        store_id=unit.get("store_id"), product_id=unit.get("product_id"),
+        source_type="STOCK_COUNT", source_id=count_id,
+        payload=payload, at=at,
+    )
+
+
+# One writer at a time on a count's write-off (reconcile, or Finish). A claim
+# is a token on the count with an expiry: Finish is refused while a write-off
+# (or another Finish) holds a live one, so two Finishes never both restore a
+# ledger row and a Finish never closes a write-off that is still VOIDing.
+# A claim is released when its request ends, however it ends; one left by a
+# crashed process lapses after _RUN_LEASE.
+#
+# ponytail: a fixed lease. A write-off running longer than this can be
+# overlapped by a Finish; renew the lease per line if counts ever get that big.
+_RUN_LEASE = timedelta(minutes=15)
+
+
+def _lease(token: str) -> dict:
+    return {"run_token": token, "run_until": datetime.utcnow() + _RUN_LEASE}
+
+
+def _release(counts_coll, count_id: str, token: str) -> None:
+    try:
+        counts_coll.update_one(
+            {"count_id": count_id, "run_token": token},
+            {"$unset": {"run_token": "", "run_until": ""}},
+        )
+    except Exception as e:  # noqa: BLE001 -- the lease lapses on its own
+        logger.warning("[INVENTORY] count %s claim not released: %s", count_id, e)
 
 
 def _refuse_partial_scope(count_doc: dict) -> None:
@@ -196,6 +214,7 @@ async def reconcile_stock_count(
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
 
+    token = None  # this request's run claim, once it holds one
     try:
         counts_coll = db.get_collection("stock_counts")
         stock_coll = db.get_collection("stock_units")
@@ -268,16 +287,21 @@ async def reconcile_stock_count(
         # the stock. This flip is atomic, so exactly one caller proceeds.
         # Who approved, stamped with the claim: a Finish after a failure
         # attributes the restored ledger rows to this admin, not to itself.
+        # The claim also holds the count's run claim (_lease) until this
+        # request ends: a Finish pressed meanwhile is refused.
+        claim = str(uuid.uuid4())
         claimed = counts_coll.update_one(
             {"count_id": count_id, "status": "completed"},
             {"$set": {"status": "reconciling",
-                      "reconciling_by": current_user.get("user_id", "")}},
+                      "reconciling_by": current_user.get("user_id", ""),
+                      **_lease(claim)}},
         )
         if getattr(claimed, "modified_count", 0) != 1:
             raise HTTPException(
                 status_code=409,
                 detail="This count is already being written off",
             )
+        token = claim
 
         now = datetime.utcnow()
         costs = _product_costs(db, [v.get("product_id", "") for v in variances])
@@ -474,10 +498,12 @@ async def reconcile_stock_count(
         shrinkage_value_total = round(shrinkage_value_total, 2)
         itc_reversed = itc_totals(itc_lines)
 
-        # Mark count as reconciled
-        counts_coll.update_one(
-            {"count_id": count_id},
+        # Mark count as reconciled -- only while this request still holds
+        # its claim (a lapsed one may have been taken by a Finish).
+        done = counts_coll.update_one(
+            {"count_id": count_id, "run_token": token},
             {
+                "$unset": {"run_token": "", "run_until": ""},
                 "$set": {
                     "status": "reconciled",
                     "reconciled_at": utc_event_iso(now),
@@ -498,6 +524,12 @@ async def reconcile_stock_count(
                 }
             },
         )
+        if getattr(done, "modified_count", 0) != 1:
+            raise HTTPException(
+                status_code=500,
+                detail="This write-off ran past its time and was finished by another "
+                       "admin. Open the count to see what it took.",
+            )
 
         return {
             "message": "Stock count reconciled",
@@ -523,6 +555,11 @@ async def reconcile_stock_count(
         raise HTTPException(
             status_code=500, detail="Internal error during reconciliation"
         )
+    finally:
+        # Stopped part-way: the count stays "reconciling" for Finish, which
+        # may run from now on.
+        if token:
+            _release(counts_coll, count_id, token)
 
 
 @router.post("/stock-count/{count_id}/reconcile/finish")
@@ -549,6 +586,7 @@ async def finish_stuck_stock_count_reconcile(
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
 
+    token = None  # this request's run claim, once it holds one
     try:
         counts_coll = db.get_collection("stock_counts")
         shrinkage_coll = db.get_collection("stock_shrinkage")
@@ -567,6 +605,25 @@ async def finish_stuck_stock_count_reconcile(
                     f"(current status: {count_doc.get('status')})"
                 ),
             )
+        # CLAIM the stuck count before reading what it took: never while the
+        # write-off itself, or another Finish, still holds a live claim (two
+        # Finishes would both restore a ledger row; a Finish mid-write-off
+        # would close it on the pieces VOIDed so far).
+        claim = str(uuid.uuid4())
+        claimed = counts_coll.update_one(
+            {"count_id": count_id, "status": "reconciling",
+             "$or": [{"run_token": None}, {"run_until": {"$lt": datetime.utcnow()}}]},
+            {"$set": _lease(claim)},
+        )
+        if getattr(claimed, "modified_count", 0) != 1:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This write-off is still running, or another admin is finishing "
+                    "it. Open the count again in a few minutes."
+                ),
+            )
+        token = claim
 
         void_reason = f"cycle-count-reconcile:{count_id}"
         voided_by_product: Dict[str, int] = {}
@@ -595,8 +652,9 @@ async def finish_stuck_stock_count_reconcile(
             reason = ((request.notes if request else None) or "").strip()
             if not (request and request.close_without_write_off):
                 counts_coll.update_one(
-                    {"count_id": count_id, "status": "reconciling"},
-                    {"$set": {"status": "completed"}},
+                    {"count_id": count_id, "run_token": token},
+                    {"$set": {"status": "completed"},
+                     "$unset": {"run_token": "", "run_until": ""}},
                 )
                 return {
                     "message": (
@@ -729,8 +787,9 @@ async def finish_stuck_stock_count_reconcile(
 
         value_total = round(value_total, 2)
         claimed = counts_coll.update_one(
-            {"count_id": count_id, "status": "reconciling"},
+            {"count_id": count_id, "status": "reconciling", "run_token": token},
             {
+                "$unset": {"run_token": "", "run_until": ""},
                 "$set": {
                     "status": "reconciled",
                     "reconciled_at": utc_event_iso(now),
@@ -775,6 +834,9 @@ async def finish_stuck_stock_count_reconcile(
         raise HTTPException(
             status_code=500, detail="Could not finish the stuck write-off"
         )
+    finally:
+        if token:
+            _release(counts_coll, count_id, token)
 
 
 class WriteOffRequest(BaseModel):

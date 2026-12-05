@@ -613,6 +613,32 @@ def record_post_write_event(
     return doc
 
 
+def record_once(db, *, event_type, actor_id: str, **kw) -> bool:
+    """record_post_write_event for a write-off: exactly ONE row per (unit,
+    event type, source). A row already there -- the write-off reached it
+    before a failure -- is kept, never doubled, so pressing again (or a
+    stuck count's Finish) restores only what is missing. False when the row
+    could not be written: the caller fails loudly instead of closing the
+    write-off with the unit's history short (DEC05-TALLY-01).
+
+    ponytail: find-then-insert. Two writers for the same source at the same
+    instant can both insert: a stock count serialises them with its run
+    claim; two admins pressing one transfer piece's write-off together are
+    not -- add a unique index on the four keys if that ever shows up."""
+    et = event_type
+    try:
+        if db.get_collection("item_events").find_one({
+            "stock_id": kw.get("stock_id"),
+            "event_type": et.value if isinstance(et, ItemEventType) else et,
+            "source_type": kw.get("source_type"), "source_id": kw.get("source_id"),
+        }):
+            return True
+        return record_post_write_event(db, event_type=et, actor_id=actor_id, **kw) is not None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[ITEM_EVENTS] write-off ledger row failed: %s", e)
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Ledger read helper
 # ---------------------------------------------------------------------------

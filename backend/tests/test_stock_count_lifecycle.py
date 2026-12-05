@@ -1401,22 +1401,28 @@ class _VoidLedgerIsDown:
         return getattr(self._c, name)
 
 
-def _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, name, broken):
+def _post_with(client, mongo_db, monkeypatch, url, broken: dict):
+    """POST with the named collections swapped for broken stand-ins."""
     real_get = _DBProxy(mongo_db).get_collection
 
     class _Proxy:
         is_connected = True
 
         def get_collection(self, n):
-            return broken if n == name else real_get(n)
+            return broken[n] if n in broken else real_get(n)
 
         def __getattr__(self, n):
             return real_get(n)
 
     monkeypatch.setattr(inv_mod, "_get_db", lambda: _Proxy())
-    r = admin_client.post(f"/inventory/stock-count/{count_id}/reconcile", json={})
+    r = client.post(url, json={})
     monkeypatch.setattr(inv_mod, "_get_db", lambda: _DBProxy(mongo_db))
     return r
+
+
+def _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, name, broken):
+    return _post_with(admin_client, mongo_db, monkeypatch,
+                      f"/inventory/stock-count/{count_id}/reconcile", {name: broken})
 
 
 def _void_events(mongo_db, count_id):
@@ -1644,6 +1650,143 @@ def test_a_finish_racing_the_write_off_never_doubles_the_loss(admin_client, mong
     assert admin_client.post(f"/inventory/stock-count/{count_id}/reconcile", json={}).status_code == 200
     (row,) = mongo_db["stock_shrinkage"].find({"count_id": count_id})
     assert (row["units_voided"], row["shrinkage_value"], row.get("recovered")) == (3, 6000.0, None)
+
+
+def _itc_rows(mongo_db, count_id):
+    from api.services import writeoff_itc
+
+    return sorted(map(str, (r for r in mongo_db[writeoff_itc.COLLECTION].find(
+        {"source_id": count_id}, {"_id": 0}))))
+
+
+def test_a_finish_that_cannot_restore_the_ledger_fails_and_the_next_finish_adds_it_once(
+    admin_client, mongo_db, monkeypatch
+):
+    """The register's repeated recovery: the write-off's VOID ledger row did
+    not save, Finish is pressed while the ledger is STILL down (500, the count
+    stays 'reconciling', nothing new is written), then again once it is back:
+    exactly one VOID row, one 2000 loss row, the GST reversal untouched."""
+    from api.services import writeoff_itc
+
+    # The piece claimed input credit (the bill lookup is not under test).
+    monkeypatch.setattr(writeoff_itc, "_unit_credit", lambda *_a: {
+        "bill_id": "PB-1", "gstin": "20AAACZ1111C1ZQ", "entity_id": "ENT-Z",
+        **{h: 50.0 for h in writeoff_itc._HEADS}})
+    pid, count_id, _bc = _counted_short(admin_client, mongo_db, on_hand=2, counted=1)
+    down = _VoidLedgerIsDown(mongo_db["item_events"])
+    assert _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, "item_events", down).status_code == 500
+    before, itc = _books(mongo_db, count_id, pid), _itc_rows(mongo_db, count_id)
+    assert before[1] == [(pid, 1, 2000.0)] and before[2] == [] and len(itc) == 1
+
+    finish = f"/inventory/stock-count/{count_id}/reconcile/finish"
+    r = _post_with(admin_client, mongo_db, monkeypatch, finish, {"item_events": down})
+    assert r.status_code == 500, r.text
+    doc = mongo_db["stock_counts"].find_one({"count_id": count_id})
+    assert doc["status"] == "reconciling" and not doc.get("run_token"), "a failed Finish must free the count"
+    assert _books(mongo_db, count_id, pid) == before and _itc_rows(mongo_db, count_id) == itc
+
+    r = admin_client.post(finish, json={})
+    assert r.status_code == 200, r.text
+    voided, rows, events = _books(mongo_db, count_id, pid)
+    assert (len(voided), rows, len(events)) == (1, [(pid, 1, 2000.0)], 1)
+    assert _itc_rows(mongo_db, count_id) == itc
+    assert mongo_db["stock_counts"].find_one({"count_id": count_id})["status"] == "reconciled"
+
+
+def test_two_finishes_racing_restore_the_void_ledger_row_once(admin_client, mongo_db, monkeypatch):
+    """Finish #2 read the count as 'reconciling' and found no VOID row before
+    Finish #1 wrote anything. It must not restore the row a second time."""
+    pid, count_id, _bc = _counted_short(admin_client, mongo_db, on_hand=2, counted=1)
+    assert _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, "stock_units",
+                           _VoidAckLost(mongo_db["stock_units"])).status_code == 500
+    stale_doc = mongo_db["stock_counts"].find_one({"count_id": count_id})
+    assert admin_client.post(f"/inventory/stock-count/{count_id}/reconcile/finish", json={}).status_code == 200
+    first = _books(mongo_db, count_id, pid)
+    assert len(first[2]) == 1
+
+    class _Stale:
+        """The reads Finish #2 made before Finish #1 wrote."""
+
+        def __init__(self, coll, doc):
+            self._c, self._doc = coll, doc
+
+        def find_one(self, *a, **kw):
+            return dict(self._doc) if self._doc is not None else None
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+    r = _post_with(admin_client, mongo_db, monkeypatch, f"/inventory/stock-count/{count_id}/reconcile/finish", {
+        "stock_counts": _Stale(mongo_db["stock_counts"], stale_doc),
+        "item_events": _Stale(mongo_db["item_events"], None),
+    })
+    assert r.status_code == 409, r.text
+    assert _books(mongo_db, count_id, pid) == first, "the VOID ledger row was restored twice"
+
+
+class _VoidLedgerThenFinishThenDown:
+    """item_events where, after the 2nd VOID row lands, another admin presses
+    Finish; the 3rd VOID row then fails."""
+
+    def __init__(self, coll, press):
+        self._c, self._press = coll, press
+        self.voids, self.finish_status = 0, None
+
+    def insert_one(self, doc, *a, **kw):
+        if doc.get("event_type") == "void":
+            self.voids += 1
+            if self.voids == 3:
+                raise RuntimeError("ledger store unavailable")
+            res = self._c.insert_one(doc, *a, **kw)
+            if self.voids == 2:
+                self.finish_status = self._press()
+            return res
+        return self._c.insert_one(doc, *a, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._c, name)
+
+
+def test_a_finish_pressed_while_the_write_off_runs_is_refused(admin_client, mongo_db, monkeypatch):
+    """3 missing approved. Mid write-off a second admin presses Finish (the
+    screen offers it on every 'reconciling' count), then the 3rd unit's
+    ledger row fails. The Finish must not close the count on the 2 pieces
+    VOIDed so far: it is refused, and the Finish after the write-off stops
+    closes it with all 3 pieces, 3 VOID rows and one 6000 loss row."""
+    pid, count_id, _bc = _counted_short(admin_client, mongo_db, on_hand=4, counted=1)
+    other = _client(mongo_db, monkeypatch, ["ADMIN"], user_id="u-other")
+    finish = f"/inventory/stock-count/{count_id}/reconcile/finish"
+    hook = _VoidLedgerThenFinishThenDown(
+        mongo_db["item_events"], lambda: other.post(finish, json={}).status_code)
+    r = _reconcile_with(admin_client, mongo_db, monkeypatch, count_id, "item_events", hook)
+    assert hook.finish_status == 409, "a Finish closed a write-off that was still running"
+    assert r.status_code == 500
+    assert mongo_db["stock_counts"].find_one({"count_id": count_id})["status"] == "reconciling"
+
+    r = other.post(finish, json={})
+    assert r.status_code == 200, r.text
+    doc = mongo_db["stock_counts"].find_one({"count_id": count_id})
+    assert (doc["status"], doc["units_voided"], doc["units_not_voided"]) == ("reconciled", 3, 0)
+    voided, rows, events = _books(mongo_db, count_id, pid)
+    assert (len(voided), rows, len(events)) == (3, [(pid, 3, 6000.0)], 3)
+
+
+def test_a_claim_left_by_a_crashed_write_off_lapses(admin_client, mongo_db, monkeypatch):
+    """A write-off whose process died never releases its claim: Finish is
+    refused while it is live and runs once it has lapsed."""
+    from datetime import timedelta
+
+    pid, count_id, _bc = _stick_a_count(admin_client, mongo_db, monkeypatch)
+    live = datetime.utcnow() + timedelta(minutes=5)
+    mongo_db["stock_counts"].update_one({"count_id": count_id},
+                                        {"$set": {"run_token": "dead", "run_until": live}})
+    finish = f"/inventory/stock-count/{count_id}/reconcile/finish"
+    assert admin_client.post(finish, json={}).status_code == 409
+    mongo_db["stock_counts"].update_one({"count_id": count_id},
+                                        {"$set": {"run_until": live - timedelta(minutes=30)}})
+    assert admin_client.post(finish, json={}).status_code == 200
+    doc = mongo_db["stock_counts"].find_one({"count_id": count_id})
+    assert doc["status"] == "reconciled" and "run_token" not in doc
 
 
 # ============================================================================

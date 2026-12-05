@@ -772,6 +772,11 @@ def variance_by(db, field: Optional[str] = None, *, store_ids=None, from_day=Non
     return {k: _paise(v) for k, v in out.items()}
 
 
+# The by-category row that carries written-off stock (D162), on every
+# category view of cost of goods.
+STOCK_LOSS_CATEGORY = "Stock loss / shrinkage"
+
+
 def stock_loss_by(db, field: Optional[str] = None, *, store_ids=None, from_day=None, to_day=None) -> Dict:
     """THE stock-loss reader (owner D162, 2026-12-05): written-off stock is a
     separate 'Stock loss / shrinkage' line INSIDE cost of goods, at cost, on

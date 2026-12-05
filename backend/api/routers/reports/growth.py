@@ -255,11 +255,15 @@ async def profit_by_category(
             profit_by_cat[category]["cost"] += cost_price
             profit_by_cat[category]["profit"] += profit
 
-    # Pieces sold before their supplier bill (owner 2026-11-01 (a)).
-    for category, v in product_cost.variance_by(
-        get_db(), "category", store_ids=[active_store] if active_store else None,
-        from_day=from_date, to_day=to_date,
-    ).items():
+    # Pieces sold before their supplier bill (owner 2026-11-01 (a)), and
+    # written-off stock at cost as its own row (D162) -- as /pnl/by-category.
+    scope = dict(store_ids=[active_store] if active_store else None,
+                 from_day=from_date, to_day=to_date)
+    extra = product_cost.variance_by(get_db(), "category", **scope)
+    loss = product_cost.stock_loss_by(get_db(), **scope).get(None, 0.0)
+    if loss:
+        extra[product_cost.STOCK_LOSS_CATEGORY] = extra.get(product_cost.STOCK_LOSS_CATEGORY, 0.0) + loss
+    for category, v in extra.items():
         row = profit_by_cat.setdefault(category or "Other", {
             "category": category or "Other", "revenue": 0, "cost": 0, "profit": 0, "margin_percent": 0})
         row["cost"] += v

@@ -174,7 +174,7 @@ async def get_pnl_by_store(
 
 
 # The by-category row that carries written-off stock (D162).
-STOCK_LOSS_CATEGORY = "Stock loss / shrinkage"
+STOCK_LOSS_CATEGORY = product_cost.STOCK_LOSS_CATEGORY
 
 
 @router.get("/pnl/by-category")

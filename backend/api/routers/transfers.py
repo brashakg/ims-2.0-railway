@@ -2790,17 +2790,26 @@ async def write_off_missing_piece(
             "written_off_at": voided.get("voided_at") or now,
             "recorded_by": current_user.get("user_id"),
         })
-    try:
-        from ..services import item_events as ie
+    # The unit's VOID row in its item history: once per piece and transfer
+    # (a press again keeps the row a failed press wrote), dated when the
+    # piece was VOIDed. One that does not save keeps the piece open --
+    # never "written off" with the unit's history short (DEC05-TALLY-01).
+    from ..services import item_events as ie
+    from ..utils.event_time import parse_event_utc
 
-        ie.record_post_write_event(
-            db, event_type=ie.ItemEventType.VOID, actor_id=current_user.get("user_id", ""),
-            stock_id=stock_id, from_state=ie.StockState.TRANSFERRED, to_state=ie.StockState.VOID,
-            store_id=transfer.get("from_location_id"), product_id=piece.get("product_id"),
-            source_type="TRANSFER", source_id=tid, payload={"void_reason": reason_tag},
+    if not ie.record_once(
+        db, event_type=ie.ItemEventType.VOID, actor_id=current_user.get("user_id", ""),
+        stock_id=stock_id, from_state=ie.StockState.TRANSFERRED, to_state=ie.StockState.VOID,
+        store_id=transfer.get("from_location_id"), product_id=piece.get("product_id"),
+        source_type="TRANSFER", source_id=tid, payload={"void_reason": reason_tag},
+        at=parse_event_utc((units.find_one({"stock_id": stock_id}) or {}).get("voided_at")),
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail="Written off, but the piece's item history did not save. "
+                   "Press Write off again to finish it.",
         )
-    except Exception as exc:  # noqa: BLE001 - the ledger is additive
-        logger.warning("[TRANSFER] write-off ledger row failed: %s", exc)
+
     def _resolve(t: Dict) -> None:
         _open_missing(t, stock_id).update({
             "status": "written_off",
