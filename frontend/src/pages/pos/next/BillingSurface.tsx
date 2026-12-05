@@ -50,6 +50,9 @@ import {
   type DiscountApprovalNeed,
 } from '../../../components/pos/DiscountApprovalPanel';
 import { submitPosOrder, workshopItemsOf } from '../../../components/pos/submitOrder';
+import { HOME_DELIVERY_TAG, handOverTakeaway } from '../../../components/pos/takeawayHandover';
+import { orderApi } from '../../../services/api/sales';
+import { istDayString } from '../../../utils/datetime';
 import SaleCompleteScreen from './SaleCompleteScreen';
 import ProductResultsStrip from './ProductResultsStrip';
 import DeliveryOptionsRow from './DeliveryOptionsRow';
@@ -59,6 +62,15 @@ import {
   cartItemFromProduct,
   alreadyOnBillMessage,
 } from '../../../components/pos/productIntake';
+
+/** D157: what the customer walks out with now -- no lens line (a lens is a
+ *  workshop/Ready order), no home-delivery note, no later delivery date. */
+export function isTakeaway(bill: { cart?: any[] | null; cart_note?: string | null; delivery_date?: string | null }): boolean {
+  if (workshopItemsOf(bill.cart || []).lensItem) return false;
+  if ((bill.cart_note || '').includes(HOME_DELIVERY_TAG)) return false;
+  const today = istDayString(Date.now()) || '';
+  return !bill.delivery_date || bill.delivery_date <= today;
+}
 
 export function BillingSurface() {
   const { user } = useAuth();
@@ -82,6 +94,7 @@ export function BillingSurface() {
     orderNumber?: string;
     jobId?: string;
     fittingCoating?: string;
+    delivered?: boolean;
   } | null>(null);
   // The bill key of the last press and the bill it was for (THE fingerprint:
   // the order body the sale sends). A re-press of the same bill prefers it.
@@ -206,7 +219,25 @@ export function BillingSurface() {
       billFpRef.current = null;
       approvalIdRef.current = null;
       setApprovalNeed(null);
-      if (res.warning) setErrorMsg(res.warning);
+      // D157 (owner 2026-12-05): a FULLY PAID no-lens take-away sale is
+      // handed over at the till, exactly like the general counter's take-away
+      // (handOverTakeaway). A lens or workshop order, a bill with a later
+      // delivery/collection date, a home-delivery note or a balance still due
+      // keeps CONFIRMED -> Ready -> Delivery Counter.
+      let delivered = false;
+      let handoverWarning: string | undefined;
+      if (res.orderId && !res.fittingJobId && isTakeaway(live)) {
+        let paid = false;
+        try {
+          const o: any = await orderApi.getOrder(res.orderId);
+          paid = o?.orderStatus === 'CONFIRMED' && Number(o?.balanceDue ?? 1) <= 0;
+        } catch {
+          paid = false; // unreadable: leave it for the delivery queue
+        }
+        if (paid) ({ delivered, warning: handoverWarning } = await handOverTakeaway(res.orderId, res.orderNumber, user));
+      }
+      const notices = [res.warning, handoverWarning].filter(Boolean);
+      if (notices.length) setErrorMsg(notices.join(' '));
       // EVERY successful sale lands on the completion screen now. Until this
       // wiring, only a sale that happened to spawn a workshop job showed
       // anything at all - a plain frame sale completed silently, leaving the
@@ -217,6 +248,7 @@ export function BillingSurface() {
           orderNumber: res.orderNumber,
           jobId: res.fittingJobId,
           fittingCoating: res.fittingCoating,
+          delivered,
         });
       }
     } catch (e: any) {
@@ -297,6 +329,7 @@ export function BillingSurface() {
           orderNumber={completed.orderNumber}
           jobId={completed.jobId}
           fittingCoating={completed.fittingCoating}
+          delivered={completed.delivered}
           salespersonId={store.salesperson_id}
           salespersonName={store.salesperson_name}
           onDone={() => {

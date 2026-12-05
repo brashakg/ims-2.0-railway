@@ -104,7 +104,7 @@ describe('the general counter completion screen', () => {
     // or a take-away whose hand-over failed, never went through it.
     mount(<CounterCompleteScreen orderId="o-1" />);
     await screen.findByText(/Asha Verma/);
-    expect(screen.queryByText(/sent automatically/i)).toBeNull();
+    expect(screen.queryByText(/queued automatically|sent automatically/i)).toBeNull();
   });
 
   it('admits the message already went when the sale was handed over at the till', async () => {
@@ -113,7 +113,9 @@ describe('the general counter completion screen', () => {
     // not a first send (owner rule: never pretend a message was not sent).
     mount(<CounterCompleteScreen orderId="o-1" delivered />);
     await screen.findByText(/Asha Verma/);
-    expect(screen.getByText(/sent automatically/i)).toBeTruthy();
+    // DELIVERY-WA-WORDING: queued, never 'sent' (nothing leaves until dispatch is armed).
+    expect(screen.getByText(/queued automatically/i)).toBeTruthy();
+    expect(screen.queryByText(/sent automatically/i)).toBeNull();
   });
 
   it('sends the document under the registered ORDER_DELIVERED template', async () => {
