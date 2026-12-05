@@ -287,8 +287,10 @@ const loadJobs = async () => {
         newStatus === 'DELIVERED' && pickupName.trim()
           ? { picked_up_by_name: pickupName.trim() }
           : undefined;
-      await workshopApi.updateJobStatus(jobId, newStatus, undefined, pickup);
+      const res: any = await workshopApi.updateJobStatus(jobId, newStatus, undefined, pickup);
       toast.success(`Job status updated to ${newStatus}`);
+      // The job moved but its customer order could not follow (server says why).
+      if (res?.order_warning) toast.warning(res.order_warning);
       setPickupName('');
       setSelectedJob(null);
       await loadJobs();

@@ -560,6 +560,7 @@ def advance_lab_station(
             " the job to the customer."
         ),
         "SALES_CONFIRM_REQUIRED": " Status held: sales must confirm the fitting before work starts.",
+        "ORDER_ON_HOLD": " Status held: the order is on hold (prescription, stock or seller check) - clear it on the order first.",
         "DC_REQUIRED": (
             " Status held: no Delivery Challan logged for this lens. Ask the"
             " Store Manager to record the DC before work starts."

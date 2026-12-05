@@ -72,18 +72,58 @@ def env(monkeypatch):
     monkeypatch.setattr(wm, "get_order_repository", lambda: orepo)
     monkeypatch.setattr(payout_module, "get_db", lambda: db)
     monkeypatch.setattr(payout_module, "get_user_repository", lambda: None)
-    return {"db": db, "orders": orepo, "jobs": wrepo}
+    # Every other job door: label scan-advance and the lab-station scan read
+    # the SAME in-memory jobs (lab_routing resolves the repo via dependencies).
+    from api import dependencies
+    from api.routers import labels
+
+    monkeypatch.setattr(labels, "get_workshop_repository", lambda: wrepo)
+    monkeypatch.setattr(labels, "get_db", lambda: None)
+    monkeypatch.setattr(labels, "get_audit_repository", lambda: None)
+    monkeypatch.setattr(dependencies, "get_workshop_repository", lambda: wrepo)
+    monkeypatch.setattr(wm, "get_db", lambda: db)
+    monkeypatch.setattr(wm, "get_audit_repository", lambda: None)
+
+    async def _no_notify(job, user_id):
+        return {"whatsapp_status": "SKIPPED"}
+
+    monkeypatch.setattr(wm, "_perform_ready_notify", _no_notify)
+    # Money side: record every credit decision and token spend (never a real
+    # write); a token is single-use, exactly like the ApprovalEngine.
+    from api.services import approvals, credit_limit
+
+    spent = {"credit": [], "consumed": [], "valid": set()}
+
+    def _credit(order, user, supplied_db):
+        spent["credit"].append(order.get("order_id"))
+
+    class _Engine:
+        def __init__(self, db=None):
+            pass
+
+        def consume_approval(self, **kw):
+            spent["consumed"].append(kw)
+            token = kw.get("approval_token")
+            if token in spent["valid"] and kw.get("expected_context") == {"order_id": "O-1"}:
+                spent["valid"].discard(token)
+                return {"ok": True}
+            return {"ok": False, "error": "unknown or already used"}
+
+    monkeypatch.setattr(credit_limit, "record_handover_credit", _credit)
+    monkeypatch.setattr(approvals, "ApprovalEngine", _Engine)
+    return {"db": db, "orders": orepo, "jobs": wrepo, "spent": spent}
 
 
-def _seed(env, *, paid=1500.0, jobs=(("J-1", "COMPLETED"),)):
+def _seed(env, *, paid=1500.0, jobs=(("J-1", "COMPLETED"),), order_status="CONFIRMED", qc_done=(), **order_extra):
     env["orders"].create(
         {
+            **order_extra,
             "order_id": "O-1",
             "order_number": "ORD-T-1",
             "store_id": STORE,
             "customer_id": "c-1",
             "customer_name": "Synthetic Customer",
-            "status": "CONFIRMED",
+            "status": order_status,
             "order_type": "prescription_order",
             "items": [
                 {"item_type": "FRAME", "product_id": "p-f", "quantity": 1, "unit_price": 1000.0, "item_total": 1000.0},
@@ -92,8 +132,8 @@ def _seed(env, *, paid=1500.0, jobs=(("J-1", "COMPLETED"),)):
             "grand_total": 3000.0,
             "amount_paid": paid,
             "balance_due": 3000.0 - paid,
-            "payment_status": "PAID" if paid >= 3000 else "PARTIAL",
-            "payments": [{"payment_id": "pay-adv", "method": "CASH", "amount": 1500.0}]
+            "payment_status": "PAID" if paid >= 3000 else ("PARTIAL" if paid else "UNPAID"),
+            "payments": ([{"payment_id": "pay-adv", "method": "CASH", "amount": 1500.0}] if paid else [])
             + ([{"payment_id": "pay-bal", "method": "CASH", "amount": 1500.0}] if paid >= 3000 else []),
             "workshop_job_id": jobs[0][0],
         }
@@ -107,7 +147,7 @@ def _seed(env, *, paid=1500.0, jobs=(("J-1", "COMPLETED"),)):
                 "store_id": STORE,
                 "status": status,
                 "fitting_details": {"confirmed_by_sales": True},
-                "qc_passed": status == "READY",
+                "qc_passed": status in ("READY", "DELIVERED") or job_id in qc_done,
             }
         )
 
@@ -206,3 +246,271 @@ def test_workshop_mark_delivered_delivers_the_order_too(client, env):
     ).status_code == 400
     assert _order(env)["handover_record"] == order["handover_record"]
     assert len(_order(env)["payments"]) == 2
+
+
+# ---------------------------------------------------------------------------
+# Every job door (reviewer round 1): label scan-advance, lab-station scans and
+# the QC checklist carry the order exactly like QC pass and the status PATCH.
+# ---------------------------------------------------------------------------
+
+def _mgr():
+    return _headers(MANAGER, ["STORE_MANAGER"])
+
+
+def _bench():
+    return _headers(BENCH, ["WORKSHOP_STAFF"])
+
+
+def _cashier():
+    return _headers(CASHIER, ["CASHIER"])
+
+
+def test_qc_checklist_pass_puts_the_order_on_the_counter_queue(client, env):
+    _seed(env)
+    r = client.post(
+        "/api/v1/workshop/jobs/J-1/qc-checklist",
+        headers=_bench(),
+        json={"checklist": [{"key": "power", "label": "Power", "passed": True}]},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "READY"
+    assert _job(env)["status"] == "READY"
+    assert _order(env)["status"] == "READY"
+
+
+def test_label_scan_advance_ready_then_pickup_delivers_order_and_job_once(client, env):
+    _seed(env, paid=3000.0, qc_done=("J-1",))
+    r = client.post("/api/v1/workshop/jobs/J-1/scan-advance", headers=_bench(), json={"scanned_code": "WS-J-1", "station": "QC"})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert r.json()["order_status"] == "READY"
+    assert (_job(env)["status"], _order(env)["status"]) == ("READY", "READY")
+
+    r = client.post("/api/v1/workshop/jobs/J-1/scan-advance", headers=_cashier(), json={"scanned_code": "WS-J-1", "station": "PICKUP"})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert r.json()["order_status"] == "DELIVERED"
+    order = _order(env)
+    assert order["status"] == "DELIVERED" and order.get("delivered_at")
+    job = _job(env)
+    assert job["status"] == "DELIVERED"
+    assert [h["status"] for h in job.get("status_history") or []].count("DELIVERED") == 1
+    assert len(order["payments"]) == 2 and env["spent"]["credit"] == []
+
+
+def test_lab_station_dispatch_then_pickup_carries_the_order(client, env):
+    _seed(env, paid=3000.0, qc_done=("J-1",))
+    env["jobs"].update("J-1", {"current_station": "QC_LAB", "status": "COMPLETED"})
+    r = client.post("/api/v1/workshop/scan", headers=_bench(), json={"scanned_code": "WS-J-1", "station_code": "DISPATCH"})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert r.json()["advanced_status"] == "READY" and r.json()["order_status"] == "READY"
+    assert (_job(env)["status"], _order(env)["status"]) == ("READY", "READY")
+
+    r = client.post("/api/v1/workshop/scan", headers=_cashier(), json={"scanned_code": "WS-J-1", "station_code": "PICKUP"})
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert r.json()["advanced_status"] == "DELIVERED" and r.json()["order_status"] == "DELIVERED"
+    order = _order(env)
+    assert order["status"] == "DELIVERED" and order.get("delivered_at")
+    assert _job(env)["status"] == "DELIVERED"
+    assert [h["status"] for h in _job(env).get("status_history") or []].count("DELIVERED") == 1
+
+
+# ---------------------------------------------------------------------------
+# Refused BEFORE the job write: an order on hold never splits from its job.
+# ---------------------------------------------------------------------------
+
+
+def test_held_order_refuses_every_job_delivered_door_before_the_write(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), rx_pending=True, fulfillment_hold=True)
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(), json={"status": "DELIVERED"})
+    assert r.status_code == 400, r.text
+    r = client.post("/api/v1/workshop/jobs/J-1/scan-advance", headers=_mgr(), json={"scanned_code": "WS-J-1", "station": "PICKUP"})
+    assert r.json()["ok"] is False and r.json()["reason"] == "ORDER_ON_HOLD", r.text
+    env["jobs"].update("J-1", {"current_station": "DISPATCH"})
+    r = client.post("/api/v1/workshop/scan", headers=_mgr(), json={"scanned_code": "WS-J-1", "station_code": "PICKUP"})
+    assert r.json()["status_gate_blocked"] == "ORDER_ON_HOLD", r.text
+    job, order = _job(env), _order(env)
+    assert job["status"] == "READY" and not job.get("delivered_at")
+    assert order["status"] == "CONFIRMED" and not order.get("delivered_at")
+
+
+def test_a_pickup_phone_the_handover_record_refuses_is_refused_at_the_job_door(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    r = client.patch(
+        "/api/v1/workshop/jobs/J-1/status",
+        headers=_mgr(),
+        json={"status": "DELIVERED", "picked_up_by_phone": "+91 98765 43210 / 98765 00000"},
+    )
+    assert r.status_code == 422, r.text
+    assert _job(env)["status"] == "READY"
+    assert _order(env)["status"] == "READY"
+
+
+def test_a_shipped_order_is_left_to_the_courier_door(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="SHIPPED")
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(), json={"status": "DELIVERED"})
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "SHIPPED"
+    assert _job(env)["status"] == "DELIVERED"
+    order = _order(env)
+    assert order["status"] == "SHIPPED" and not order.get("delivered_at")
+
+
+# ---------------------------------------------------------------------------
+# Money: the job door's decision is the order's - taken once, never skipped.
+# ---------------------------------------------------------------------------
+
+
+def test_balance_due_workshop_staff_and_cashier_are_refused_nothing_moves(client, env):
+    _seed(env, paid=1500.0, jobs=(("J-1", "READY"),), order_status="READY")
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_bench(), json={"status": "DELIVERED"})
+    assert r.status_code == 403, r.text
+    r = client.post("/api/v1/workshop/jobs/J-1/scan-advance", headers=_cashier(), json={"scanned_code": "WS-J-1", "station": "PICKUP"})
+    assert r.json()["ok"] is False and r.json()["reason"] == "PAYMENT_DUE", r.text
+    job, order = _job(env), _order(env)
+    assert job["status"] == "READY" and not job.get("status_history")
+    assert order["status"] == "READY" and order["balance_due"] == 1500.0
+    assert env["spent"]["credit"] == []
+
+
+def test_balance_due_manager_delivers_once_with_one_credit_decision(client, env):
+    _seed(env, paid=1500.0, jobs=(("J-1", "READY"),), order_status="READY")
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(), json={"status": "DELIVERED"})
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "DELIVERED"
+    assert _order(env)["status"] == "DELIVERED"
+    assert env["spent"]["credit"] == ["O-1"]  # the gate's decision, not a second one
+
+
+def test_credit_delivery_token_is_spent_exactly_once_and_delivers_the_order(client, env):
+    _seed(env, paid=1500.0, jobs=(("J-1", "READY"),), order_status="READY")
+    env["spent"]["valid"].add("tok-1")
+    r = client.post(
+        "/api/v1/workshop/jobs/J-1/scan-advance",
+        headers=_cashier(),
+        json={"scanned_code": "WS-J-1", "station": "PICKUP", "approval_token": "tok-1"},
+    )
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+    assert r.json()["order_status"] == "DELIVERED"
+    assert len(env["spent"]["consumed"]) == 1
+    assert env["spent"]["credit"] == ["O-1"]
+    order = _order(env)
+    assert order["status"] == "DELIVERED"
+    assert [h["status"] for h in _job(env).get("status_history") or []].count("DELIVERED") == 1
+
+
+def test_an_order_the_gate_could_not_read_gets_the_money_rule_at_the_handover(client, env, monkeypatch):
+    from api.routers.workshop import gates
+
+    _seed(env, paid=0.0, jobs=(("J-1", "READY"),), order_status="READY")
+    monkeypatch.setattr(gates, "_resolve_job_order", lambda job: None)
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_bench(), json={"status": "DELIVERED"})
+    assert r.status_code == 200, r.text  # the job gate's own infrastructure fail-soft
+    assert r.json()["order_status"] == "READY"
+    assert "stayed READY" in r.json()["order_warning"]
+    order = _order(env)
+    assert order["status"] == "READY" and order["amount_paid"] == 0.0 and not order.get("delivered_at")
+    assert env["spent"]["credit"] == []
+
+
+# ---------------------------------------------------------------------------
+# Partial pickup: a sibling still in the lab, then the counter finishes it.
+# ---------------------------------------------------------------------------
+
+
+def test_sibling_in_lab_then_qc_then_counter_handover_finishes_the_order(client, env):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"), ("J-2", "COMPLETED")))
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(), json={"status": "DELIVERED"})
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "CONFIRMED" and "WS-J-2" in r.json()["order_warning"]
+    assert _job(env)["status"] == "DELIVERED"
+    assert _order(env)["status"] == "CONFIRMED"
+
+    r = client.post("/api/v1/workshop/jobs/J-2/qc?passed=true", headers=_bench())
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "READY"
+
+    r = client.post("/api/v1/orders/O-1/deliver", headers=_cashier(), json={"handover": {"picked_up_by_name": "Synthetic Pickup"}})
+    assert r.status_code == 200, r.text
+    assert _order(env)["status"] == "DELIVERED"
+    j2 = _job(env, "J-2")
+    assert j2["status"] == "DELIVERED" and j2["picked_up_by_name"] == "Synthetic Pickup"
+    assert [h["status"] for h in _job(env).get("status_history") or []].count("DELIVERED") == 1
+
+
+# ---------------------------------------------------------------------------
+# Concurrency: two doors racing for the same job land ONE handover.
+# ---------------------------------------------------------------------------
+
+
+def test_order_handover_never_re_delivers_a_job_a_door_delivered_meanwhile(env):
+    from api.routers.orders.delivery import _deliver_ready_jobs, HandoverDetails
+
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="DELIVERED")
+    stale = dict(_job(env))
+    env["jobs"].update_status("J-1", "DELIVERED", MANAGER, picked_up_by_name="Workshop Pickup")
+    env["jobs"].find_by_order = lambda order_id: [stale]  # the read just before the other door won
+    _deliver_ready_jobs(_order(env), {"user_id": CASHIER}, HandoverDetails(picked_up_by_name="Counter Pickup"))
+    job = _job(env)
+    assert job["picked_up_by_name"] == "Workshop Pickup"
+    assert [h["status"] for h in job.get("status_history") or []].count("DELIVERED") == 1
+
+
+def test_workshop_mark_delivered_loses_to_a_counter_handover_that_landed_first(client, env, monkeypatch):
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    stale = dict(_job(env))
+    env["jobs"].update_status("J-1", "DELIVERED", CASHIER, picked_up_by_name="Counter Pickup")
+    real = env["jobs"].find_by_id
+    reads = {"n": 0}
+
+    def first_read_stale(job_id):
+        reads["n"] += 1
+        return dict(stale) if reads["n"] == 1 else real(job_id)
+
+    monkeypatch.setattr(env["jobs"], "find_by_id", first_read_stale)
+    r = client.patch(
+        "/api/v1/workshop/jobs/J-1/status",
+        headers=_mgr(),
+        json={"status": "DELIVERED", "picked_up_by_name": "Second Door"},
+    )
+    assert r.status_code == 409, r.text
+    job = real("J-1")
+    assert job["picked_up_by_name"] == "Counter Pickup"
+    assert [h["status"] for h in job.get("status_history") or []].count("DELIVERED") == 1
+
+
+# ---------------------------------------------------------------------------
+# DEC05-WORKSHOP-01 boundary: Sales confirms the fitting (the Orders action's
+# door); Workshop staff can never self-confirm it; a foreign shop is refused.
+# ---------------------------------------------------------------------------
+
+
+def _fitting():
+    return {
+        "fitting_details": {"dia": "65", "b_size": "35", "dbl": "18", "confirmed_by_sales": True}
+    }
+
+
+def test_fitting_confirmation_sales_yes_workshop_staff_never(client, env):
+    _seed(env, jobs=(("J-1", "PENDING"),))
+    env["jobs"].update("J-1", {"fitting_details": {"confirmed_by_sales": False}})
+    r = client.patch("/api/v1/workshop/jobs/J-1/fitting-details", headers=_bench(), json=_fitting())
+    assert r.status_code == 403, r.text
+    assert _job(env)["fitting_details"]["confirmed_by_sales"] is False
+
+    from api.routers.auth import create_access_token
+
+    foreign = {"Authorization": "Bearer " + create_access_token({
+        "user_id": "u-sales-b", "username": "u-sales-b", "roles": ["SALES_STAFF"],
+        "store_ids": ["BV-OTHER-02"], "active_store_id": "BV-OTHER-02",
+    })}
+    r = client.patch("/api/v1/workshop/jobs/J-1/fitting-details", headers=foreign, json=_fitting())
+    assert r.status_code in (403, 404), r.text
+    assert _job(env)["store_id"] == STORE  # the job exists; the refusal is the shop boundary
+    assert _job(env)["fitting_details"]["confirmed_by_sales"] is False
+
+    r = client.patch(
+        "/api/v1/workshop/jobs/J-1/fitting-details",
+        headers=_headers("u-sales", ["SALES_STAFF"]),
+        json=_fitting(),
+    )
+    assert r.status_code == 200, r.text
+    assert _job(env)["fitting_details"]["confirmed_by_sales"] is True

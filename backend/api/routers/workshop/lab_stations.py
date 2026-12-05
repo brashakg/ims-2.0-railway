@@ -264,7 +264,7 @@ async def lab_scan(
     if result.get("advanced_status") in ("READY", "DELIVERED"):
         from ..orders.delivery import sync_order_with_job
 
-        await sync_order_with_job(job, result["advanced_status"], current_user)
+        result.update(await sync_order_with_job(job, result["advanced_status"], current_user))
 
     # Auto-notify on DISPATCH -> READY (fail-soft; MUST NOT roll back the scan).
     if result.get("auto_notify"):

@@ -78,7 +78,19 @@ SCAN_GATE_MESSAGES = {
         "manager (or a manager-approved credit-delivery PIN token) must "
         "authorise handing it over on credit."
     ),
+    "ORDER_ON_HOLD": (
+        "This job's order is on hold (prescription, stock or online seller "
+        "check), so it cannot be handed over yet - clear the hold on the order "
+        "first."
+    ),
 }
+
+# Set on the job dict (request-local, never persisted) by gate_job_handover_payment
+# once it has run the money rule on the job's resolved order. sync_order_with_job
+# skips the order's own money check ONLY for that order: the door's single-use
+# CREDIT_DELIVERY token is already spent. No marker (order unresolvable, or a
+# door without the caller's token) -> the order handover runs the money rule.
+MONEY_CLEARED_KEY = "_handover_money_cleared_order_id"
 
 # PATIENT-FACING statuses. READY parks the job on the pickup shelf; DELIVERED is
 # the physical handover to the patient. BOTH require a QC pass or an explicit,
@@ -510,6 +522,21 @@ def undo_handover_if_order_refunded(repo, job: dict, previous_status: str) -> bo
     return True
 
 
+def assert_job_order_not_held(job: dict) -> None:
+    """400 when the job's ORDER still carries an active hold (Rx / stock /
+    online seller check). The order's own handover (orders.delivery._deliver)
+    refuses a held order, so a job DELIVERED door must refuse BEFORE its job
+    write - otherwise the job reads DELIVERED while the order stays behind
+    (DEC05-WORKSHOP-02 split brain). Unresolvable order or one already
+    DELIVERED -> pass (the same skips as gate_job_handover_payment)."""
+    order = _resolve_job_order(job)
+    if order is None or (order.get("status") or "").strip().upper() == "DELIVERED":
+        return
+    from ..orders._shared import assert_no_active_rx_hold
+
+    assert_no_active_rx_hold(order)
+
+
 def gate_job_handover_payment(
     job: dict,
     current_user: dict,
@@ -556,6 +583,8 @@ def gate_job_handover_payment(
         current_user=current_user,
         db=db,
     )
+    if isinstance(job, dict):
+        job[MONEY_CLEARED_KEY] = order.get("order_id")
 
 
 def evaluate_scan_transition_gate(
@@ -626,6 +655,10 @@ def evaluate_scan_transition_gate(
     # Orders-screen deliver door. Same helper, never re-derived. A missing
     # current_user is never-privileged (see docstring).
     if target == "DELIVERED":
+        try:
+            assert_job_order_not_held(job)
+        except HTTPException:
+            return "ORDER_ON_HOLD"
         try:
             gate_job_handover_payment(
                 job, current_user or {"roles": []}, approval_token, db=None

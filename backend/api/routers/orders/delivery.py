@@ -150,11 +150,11 @@ async def _deliver(
     money_cleared: bool = False,
 ):
     """The ONE customer handover (deliver_order's body). `money_cleared` is
-    set ONLY by sync_order_with_job, whose workshop door ran the SAME money
-    rule (services.delivery_gate via gate_job_handover_payment) for this
-    order moments earlier in the same request -- running it again would
-    spend that door's single-use CREDIT_DELIVERY token twice. Never a
-    parameter of the HTTP route."""
+    set ONLY by sync_order_with_job, and only when its workshop door ran the
+    SAME money rule (services.delivery_gate via gate_job_handover_payment) on
+    this very order earlier in the same request (gates.MONEY_CLEARED_KEY) --
+    running it again would spend that door's single-use CREDIT_DELIVERY
+    token twice. Never a parameter of the HTTP route."""
     # RBAC: previously ANY authenticated role could deliver. HANDOVER_ROLES (not
     # POS_WRITE_ROLES) -- see its definition for why the front-desk CASHIER must
     # keep this.
@@ -344,9 +344,11 @@ async def _deliver(
 def _deliver_ready_jobs(order: dict, current_user: dict, handover=None) -> None:
     """After the order's DELIVERED claim: every linked job still READY (the
     QC gate above already cleared each one) moves to DELIVERED with the same
-    pickup record. Fail-soft and logged -- the customer has the goods; a job
-    left READY is visible on the Workshop board and its own Mark Delivered
-    still works (the order-side gates skip a DELIVERED order)."""
+    pickup record. Compare-and-set on READY: a workshop door racing this one
+    for the same job lands at most one DELIVERED (one history entry, one
+    pickup). Fail-soft and logged -- the customer has the goods; a job left
+    READY is visible on the Workshop board and its own Mark Delivered still
+    works (the order-side gates skip a DELIVERED order)."""
     from ..workshop import gates as workshop_gates  # its repo getter, as the QC gate reads it
 
     jobs = [
@@ -368,6 +370,7 @@ def _deliver_ready_jobs(order: dict, current_user: dict, handover=None) -> None:
                 "DELIVERED",
                 current_user.get("user_id"),
                 f"handed over with order {order.get('order_number') or order.get('order_id')}",
+                expected_status="READY",
                 **pickup,
             )
         except Exception as exc:  # noqa: BLE001
@@ -379,8 +382,10 @@ def _deliver_ready_jobs(order: dict, current_user: dict, handover=None) -> None:
 
 async def sync_order_with_job(
     job: dict, new_status: str, current_user: dict, pickup: Optional[dict] = None
-) -> None:
-    """Carry the customer ORDER along after a workshop JOB status write.
+) -> dict:
+    """Carry the customer ORDER along after a workshop JOB status write, and
+    say where it ended up: {"order_status": ..., "order_warning": ...} for
+    the door's response (empty when the job has no order).
 
     Called by every door that lands a job on READY (QC pass, QC checklist,
     status PATCH, label scan, lab-station DISPATCH) or DELIVERED (status
@@ -389,38 +394,58 @@ async def sync_order_with_job(
         every linked job QC-cleared + atomic claim), so the Delivery Counter
         finds it. A sibling job still in the lab keeps it CONFIRMED.
       * DELIVERED: the job door IS a physical handover of the order's goods,
-        so the order is delivered through the same handover (_deliver: Rx
-        hold, QC union, atomic claim, then the shared tail - sibling jobs,
-        lens holds, NPS, ORDER_DELIVERED queue). Money: the door just ran
-        the same rule; see _deliver.money_cleared.
-    Fail-soft: the job write already stood, so a refusal is logged and the
-    order simply stays where staff can still finish it (the counter queue,
-    or Orders). An order already DELIVERED/CANCELLED is left alone - no
-    second handover."""
+        so a READY order is delivered through the same handover (_deliver:
+        Rx hold, QC union, money, atomic claim, then the shared tail -
+        sibling jobs, lens holds, NPS, ORDER_DELIVERED queue). A SHIPPED
+        order is left to the courier door. Money: skipped ONLY when this
+        request's door ran the money rule on this very order
+        (gates.MONEY_CLEARED_KEY) - its single-use token is spent; otherwise
+        _deliver runs it.
+    The DELIVERED doors refuse a held order BEFORE their job write
+    (gates.assert_job_order_not_held), so a refusal here is the rare kind
+    (a sibling job not yet QC'd, a lost race, an unreadable order at the
+    gate): logged at WARNING and returned as order_warning - the order stays
+    where staff can still finish it (the counter queue, or Orders). An order
+    already DELIVERED/CANCELLED is left alone - no second handover."""
     order_id = (job or {}).get("order_id")
     if not order_id or new_status not in ("READY", "DELIVERED"):
-        return
+        return {}
     repo = get_order_repository()
     order = repo.find_by_id(order_id) if repo is not None else None
     if not isinstance(order, dict):
-        return
+        return {}
     status = (order.get("status") or "").upper()
     try:
+        # Built first: a pickup the handover record refuses fails here,
+        # before anything moved (the job door validates the same limits).
+        handover = DeliverRequest(handover=HandoverDetails(**(pickup or {})))
         if status in ("CONFIRMED", "PROCESSING"):
             await mark_ready(order_id, current_user)
             status = "READY"
-        if new_status == "DELIVERED" and status in ("READY", "SHIPPED"):
+        if new_status == "DELIVERED" and status == "READY":
+            from ..workshop.gates import MONEY_CLEARED_KEY
+
             await _deliver(
                 order_id,
-                DeliverRequest(handover=HandoverDetails(**(pickup or {}))),
+                handover,
                 current_user,
-                money_cleared=True,
+                money_cleared=job.get(MONEY_CLEARED_KEY) == order_id,
             )
-    except (HTTPException, ValueError) as exc:  # ValueError: a pickup the handover record refuses
-        logger.info(
+            status = "DELIVERED"
+    except (HTTPException, ValueError) as exc:  # ValueError: pydantic refusal
+        reason = getattr(exc, "detail", None) or str(exc)
+        logger.warning(
             "[ORDERS] order %s not moved with job %s -> %s: %s",
-            order_id, job.get("job_id"), new_status, getattr(exc, "detail", exc),
+            order_id, job.get("job_id"), new_status, reason,
         )
+        return {
+            "order_status": status,
+            "order_warning": (
+                f"The job is {new_status} but its order {order.get('order_number') or order_id} "
+                f"stayed {status}: {reason}"
+            ),
+        }
+    return {"order_status": status}
 
 
 class DeliverWithPaymentRequest(BaseModel):

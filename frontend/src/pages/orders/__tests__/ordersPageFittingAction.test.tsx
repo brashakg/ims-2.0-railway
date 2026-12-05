@@ -1,0 +1,115 @@
+// ============================================================================
+// DEC05-WORKSHOP-01 reachability: the fitting action is MOUNTED on the Orders
+// detail and fed the order's workshop_job_id (the real OrdersPage, the real
+// OrderFittingAction; only the API and heavy side cards are stubbed).
+// Sales opens the order -> the action is there for a PENDING unconfirmed job;
+// Workshop staff opening the same order never see it; a refused save keeps the
+// action and says why.
+// ============================================================================
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const { getOrders, getOrder, getJob, updateFittingDetails, toastError, row } = vi.hoisted(() => ({
+  getOrders: vi.fn(),
+  getOrder: vi.fn(),
+  getJob: vi.fn(),
+  updateFittingDetails: vi.fn(),
+  toastError: vi.fn(),
+  row: {
+    id: 'ord-fit-1',
+    orderNumber: 'ORD-FIT-1',
+    customerName: 'Fitting Buyer',
+    customerPhone: '9000000111',
+    orderStatus: 'CONFIRMED',
+    paymentStatus: 'PARTIAL',
+    grandTotal: 3000,
+    balanceDue: 1500,
+    items: [],
+    createdAt: '2026-12-05T10:00:00',
+    // Passed through unrenamed by order_to_frontend (no key_map entry).
+    workshop_job_id: 'job-fit-1',
+  },
+}));
+
+let currentUser: Record<string, unknown> = {};
+vi.mock('../../../context/AuthContext', () => ({
+  useAuth: () => ({ user: currentUser, hasRole: () => false }),
+}));
+vi.mock('../../../context/ToastContext', () => ({
+  useToast: () => ({ success: vi.fn(), error: toastError, info: vi.fn(), warning: vi.fn() }),
+}));
+vi.mock('../../../services/api', () => ({
+  orderApi: {
+    getOrders: (...a: unknown[]) => getOrders(...a),
+    getOrder: (...a: unknown[]) => getOrder(...a),
+  },
+}));
+vi.mock('../../../services/api/sales', () => ({
+  workshopApi: {
+    getJob: (...a: unknown[]) => getJob(...a),
+    updateFittingDetails: (...a: unknown[]) => updateFittingDetails(...a),
+  },
+}));
+vi.mock('../../../services/api/marketing', () => ({ marketingApi: {} }));
+vi.mock('../../../services/api/printDocuments', () => ({ printDocumentsApi: {} }));
+vi.mock('../../../components/orders/OrderNotificationTracker', () => ({ OrderNotificationTracker: () => null }));
+vi.mock('../../../components/orders/OrderStatusTimeline', () => ({ OrderStatusTimeline: () => null }));
+vi.mock('../../../components/orders/OrderShippingCard', () => ({ OrderShippingCard: () => null }));
+vi.mock('../../../components/orders/OnlineOrderFacts', () => ({ OnlineOrderFacts: () => null }));
+vi.mock('../../../components/orders/OrderTrackingQR', () => ({ OrderTrackingQR: () => null }));
+vi.mock('../../../components/pos/LensFittingFormModal', () => ({
+  LensFittingFormModal: (p: { onSave: (v: unknown) => void }) => (
+    <button type="button" onClick={() => p.onSave({ dia: '65', confirmed_by_sales: true })}>save-fitting</button>
+  ),
+}));
+
+import OrdersPage from '../OrdersPage';
+
+const ACTION = /confirm fitting details/i;
+
+async function openOrderDetail() {
+  render(
+    <MemoryRouter initialEntries={['/orders']}>
+      <OrdersPage />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: /^view$/i }));
+  expect(await screen.findByText('Order ORD-FIT-1')).toBeInTheDocument();
+}
+
+beforeEach(() => {
+  getOrders.mockReset().mockResolvedValue({ orders: [row] });
+  getOrder.mockReset().mockResolvedValue(row);
+  getJob.mockReset().mockResolvedValue({ status: 'PENDING', fitting_details: null });
+  updateFittingDetails.mockReset().mockResolvedValue({});
+  toastError.mockReset();
+});
+
+describe('Orders detail: Confirm fitting details is reachable', () => {
+  it('Sales opens the order and finds the action for its PENDING unconfirmed job', async () => {
+    currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'], activeStoreId: 'S1' };
+    await openOrderDetail();
+    expect(await screen.findByRole('button', { name: ACTION })).toBeInTheDocument();
+    expect(getJob).toHaveBeenCalledWith('job-fit-1');
+  });
+
+  it('Workshop staff opening the same order never see it', async () => {
+    currentUser = { id: 'u-w', activeRole: 'WORKSHOP_STAFF', roles: ['WORKSHOP_STAFF'], activeStoreId: 'S1' };
+    await openOrderDetail();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getJob).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: ACTION })).toBeNull();
+  });
+
+  it('a refused save keeps the action and shows the server reason', async () => {
+    currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'], activeStoreId: 'S1' };
+    updateFittingDetails.mockRejectedValue(Object.assign(new Error('Job is already started'), { detail: 'Job is already started' }));
+    await openOrderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: ACTION }));
+    fireEvent.click(screen.getByText('save-fitting'));
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    expect(String(toastError.mock.calls[0][0])).toMatch(/already started|fitting details/i);
+    expect(screen.getByRole('button', { name: ACTION })).toBeInTheDocument();
+  });
+});

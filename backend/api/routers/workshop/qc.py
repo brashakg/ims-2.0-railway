@@ -63,15 +63,17 @@ async def qc_job(
             current_user.get("user_id"),
         ):
             status = "READY" if passed else "QC_FAILED"
+            order_outcome = {}
             if passed:
                 from ..orders.delivery import sync_order_with_job
 
-                await sync_order_with_job(job, "READY", current_user)
+                order_outcome = await sync_order_with_job(job, "READY", current_user)
             return {
                 "job_id": job_id,
                 "status": status,
                 "qc_passed": passed,
                 "message": "QC recorded",
+                **order_outcome,
             }
 
         raise HTTPException(status_code=500, detail="Failed to record QC")
@@ -191,11 +193,13 @@ async def qc_checklist(
         waive_reason=payload.waive_reason,
     ):
         target_status = "READY" if effective_pass else "QC_FAILED"
+        order_outcome = {}
         if effective_pass:
             from ..orders.delivery import sync_order_with_job
 
-            await sync_order_with_job(job, "READY", current_user)
+            order_outcome = await sync_order_with_job(job, "READY", current_user)
         return {
+            **order_outcome,
             "job_id": job_id,
             "status": target_status,
             "qc_passed": effective_pass,

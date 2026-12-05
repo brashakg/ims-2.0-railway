@@ -64,10 +64,20 @@ import {
 } from '../../../components/pos/productIntake';
 
 /** D157: what the customer walks out with now -- no lens line (a lens is a
- *  workshop/Ready order), no home-delivery note, no later delivery date. */
-export function isTakeaway(bill: { cart?: any[] | null; cart_note?: string | null; delivery_date?: string | null }): boolean {
+ *  workshop/Ready order), no home-delivery note, no later delivery date, no
+ *  booked collection/delivery window and no raised priority (both mean the
+ *  goods leave later, so the order waits on the Delivery Counter). */
+export function isTakeaway(bill: {
+  cart?: any[] | null;
+  cart_note?: string | null;
+  delivery_date?: string | null;
+  delivery_time_slot?: string | null;
+  delivery_priority?: string | null;
+}): boolean {
   if (workshopItemsOf(bill.cart || []).lensItem) return false;
   if ((bill.cart_note || '').includes(HOME_DELIVERY_TAG)) return false;
+  if ((bill.delivery_time_slot || '').trim()) return false;
+  if ((bill.delivery_priority || 'NORMAL') !== 'NORMAL') return false;
   const today = istDayString(Date.now()) || '';
   return !bill.delivery_date || bill.delivery_date <= today;
 }

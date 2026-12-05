@@ -1,8 +1,9 @@
 // ============================================================================
 // D157 (owner 2026-12-05): a FULLY PAID no-lens take-away Billing sale is handed
 // over at the till (DELIVERED), like the general counter's take-away rule.
-// Lens / workshop orders, home delivery, a later delivery date and a balance
-// still due keep Ready -> Delivery Counter. Codex re-audit POLICY-QUICK-FRAME.
+// Lens / workshop orders, home delivery, a later delivery date, a booked
+// delivery/collection window, a raised priority and a balance still due keep
+// Ready -> Delivery Counter. Codex re-audit POLICY-QUICK-FRAME.
 // ============================================================================
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -172,6 +173,20 @@ describe('D157: paid no-lens Billing take-away is handed over at the till', () =
     expect(isTakeaway({ cart: [{ category: 'FRAME' }, { category: 'OPTICAL_LENS' }] })).toBe(false);
     expect(isTakeaway({ cart: [{ category: 'FRAME' }], cart_note: '[HOME DELIVERY] gate 2' })).toBe(false);
     expect(isTakeaway({ cart: [{ category: 'FRAME' }], delivery_date: '2999-01-01' })).toBe(false);
+    // A booked same-day window or a raised priority means the goods leave later.
+    expect(isTakeaway({ cart: [{ category: 'FRAME' }], delivery_time_slot: '18:00-20:00' })).toBe(false);
+    expect(isTakeaway({ cart: [{ category: 'FRAME' }], delivery_priority: 'URGENT' })).toBe(false);
+    expect(isTakeaway({ cart: [{ category: 'FRAME' }], delivery_priority: 'NORMAL', delivery_time_slot: '' })).toBe(true);
+  });
+
+  it('a paid frame with a booked collection window today is NOT handed over', async () => {
+    seed(['FRAME']);
+    usePOSStore.getState().setDeliveryTimeSlot('18:00-20:00');
+    render(<BillingSurface />);
+    await completeSale();
+    expect(await screen.findByText('sale-complete:o-1:open')).toBeTruthy();
+    expect(markReady).not.toHaveBeenCalled();
+    expect(deliverOrder).not.toHaveBeenCalled();
   });
 
   it('a failed handover is loud but the sale stays complete', async () => {

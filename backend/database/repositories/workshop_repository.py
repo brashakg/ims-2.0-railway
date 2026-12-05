@@ -126,7 +126,12 @@ class WorkshopJobRepository(BaseRepository):
         notes: str = None,
         picked_up_by_name: str = None,
         picked_up_by_phone: str = None,
+        expected_status: str = None,
     ) -> bool:
+        """``expected_status``: compare-and-set -- the write lands only while
+        the stored job still reads that status (False otherwise, nothing
+        written). A handover door passes it so two racing doors cannot both
+        hand the same job over (one DELIVERED history entry, one pickup)."""
         now = utc_now().replace(tzinfo=None)
         update: Dict[str, Any] = {"status": status, "status_updated_at": now}
         if by_user:
@@ -151,6 +156,8 @@ class WorkshopJobRepository(BaseRepository):
             existing = self.find_by_id(job_id)
         except Exception:
             existing = None
+        if expected_status and isinstance(existing, dict) and existing.get("status") != expected_status:
+            return False
         if isinstance(existing, dict):
             entry: Dict[str, Any] = {"status": status, "at": utc_event_iso(now)}
             if by_user:
@@ -165,6 +172,8 @@ class WorkshopJobRepository(BaseRepository):
             update["status_history"] = list(
                 existing.get("status_history") or []
             ) + [entry]
+        if expected_status:
+            return self.update(job_id, update, expected={"status": expected_status})
         return self.update(job_id, update)
 
     def assign_technician(self, job_id: str, technician_id: str) -> bool:

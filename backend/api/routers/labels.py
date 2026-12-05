@@ -434,7 +434,7 @@ async def scan_advance(
     # The customer order follows the job (Delivery Counter queue / handover).
     from .orders.delivery import sync_order_with_job
 
-    await sync_order_with_job(job, target, current_user)
+    order_outcome = await sync_order_with_job(job, target, current_user)
 
     # E3w-NOT-WIRED: scan-advance moves a WORKSHOP JOB through its stage spine
     # (workshop_jobs.status) -- it does NOT change a stock_units state and there
@@ -452,6 +452,7 @@ async def scan_advance(
         "station": station,
         "stamped_at": utc_event_iso(now),
         "message": f"Advanced to {STAGE_LABELS.get(target, target)}.",
+        **order_outcome,
     }
 
 
