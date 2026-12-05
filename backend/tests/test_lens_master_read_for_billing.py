@@ -101,3 +101,34 @@ def test_policy_rows_mirror_sale_roles():
         row = rbac_policy.policy_for("GET", f"/api/v1/lens-masters/{kind}")
         assert row is not None and sorted(row["allowed"]) == sorted(SALE_ROLES)
         assert rbac_policy.policy_for("POST", f"/api/v1/lens-masters/{kind}") is None
+
+
+@pytest.mark.parametrize("kind", list(MASTERS))
+@pytest.mark.parametrize("failure", ["db_offline", "query_raises"])
+def test_outage_is_503_not_an_empty_setup(client, monkeypatch, kind, failure):
+    """A DB outage must not reach the +Lens wizard as 200 [] ("nothing set
+    up, ask your Admin"): it is a 503, which the wizard shows as unavailable."""
+    from api.routers import admin_catalog as mod
+
+    class _Broken:
+        def find(self, *_a, **_k):
+            raise RuntimeError("mongo down")
+
+    monkeypatch.setattr(mod, "_coll", lambda name: None if failure == "db_offline" else _Broken())
+    r = client.get(f"/api/v1/lens-masters/{kind}", headers={"Authorization": f"Bearer {_token('SALES_STAFF')}"})
+    assert r.status_code == 503, r.text
+
+
+def test_genuinely_empty_master_is_still_200(client, monkeypatch):
+    from api.routers import admin_catalog as mod
+
+    class _Empty:
+        def find(self, *_a, **_k):
+            return self
+
+        def sort(self, *_a, **_k):
+            return iter([])
+
+    monkeypatch.setattr(mod, "_coll", lambda name: _Empty())
+    r = client.get("/api/v1/lens-masters/brands", headers={"Authorization": f"Bearer {_token('SALES_STAFF')}"})
+    assert r.status_code == 200 and r.json() == {"brands": [], "total": 0}

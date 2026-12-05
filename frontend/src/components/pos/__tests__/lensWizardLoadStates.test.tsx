@@ -7,7 +7,7 @@
 // Real path: the real adminLensApi adapter over a mocked axios client, so the
 // test also pins the read routes the wizard calls.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('../../../services/api/client', async (original) => ({
@@ -61,5 +61,41 @@ describe('+Lens window load states', () => {
     open();
     expect(await screen.findByText(LENS_LOAD_MESSAGES.empty)).toBeInTheDocument();
     expect(LENS_LOAD_MESSAGES.empty).toMatch(/Admin/);
+  });
+
+  it.each([500, 503])('a server error (%i) says unavailable, not "no configuration"', async (status) => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/lens-masters/brands') throw httpError(status);
+      return { data: ok[url] };
+    });
+    open();
+    expect(await screen.findByText(LENS_LOAD_MESSAGES.unavailable)).toBeInTheDocument();
+    expect(screen.queryByText(LENS_LOAD_MESSAGES.empty)).not.toBeInTheDocument();
+  });
+
+  it.each([403, 503])('after a %i, Retry on a healthy server shows the brands and clears the error', async (status) => {
+    let healthy = false;
+    get.mockImplementation(async (url: string) => {
+      if (!healthy && url === '/lens-masters/brands') throw httpError(status);
+      return { data: ok[url] };
+    });
+    open();
+    const msg = status === 403 ? LENS_LOAD_MESSAGES.denied : LENS_LOAD_MESSAGES.unavailable;
+    expect(await screen.findByText(msg)).toBeInTheDocument();
+    healthy = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Synth Lens')).toBeInTheDocument();
+    expect(screen.queryByText(msg)).not.toBeInTheDocument();
+  });
+
+  it('empty, then an Admin configures, then Retry shows the brands', async () => {
+    let configured = false;
+    get.mockImplementation(async (url: string) => ({ data: configured ? ok[url] : {} }));
+    open();
+    expect(await screen.findByText(LENS_LOAD_MESSAGES.empty)).toBeInTheDocument();
+    configured = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Synth Lens')).toBeInTheDocument();
+    expect(screen.queryByText(LENS_LOAD_MESSAGES.empty)).not.toBeInTheDocument();
   });
 });

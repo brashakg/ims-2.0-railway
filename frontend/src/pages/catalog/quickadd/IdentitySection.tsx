@@ -6,7 +6,7 @@
 // travelled as ONE unit, injections intact, and nothing about the order,
 // the copy or the classes changed.
 
-import { Fragment, useContext, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ChevronDown,
@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useToast } from '../../../context/ToastContext';
-import AuthContext from '../../../context/AuthContext';
+import { useAuth } from '../../../context/AuthContext';
 import { productApi } from '../../../services/api/products';
 import { hsnOptions } from '../../../constants/gstRuntime';
 import {
@@ -49,9 +49,8 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
     copyFromLastFields, copyFromLast, lastSaved, images,
   } = form;
   // Brand Master (settingsSections 'brands') is SUPERADMIN/ADMIN only; hasRole
-  // passes both. Read the context softly: the section also renders in tests
-  // without an AuthProvider, where nobody may manage brands.
-  const canManageBrands = useContext(AuthContext)?.hasRole(['ADMIN']) ?? false;
+  // passes both.
+  const canManageBrands = useAuth().hasRole(['ADMIN']);
   // "Auto-fill with AI" (description) round-trip in flight.
   const [generatingDesc, setGeneratingDesc] = useState(false);
   // A finished product's category is locked in the editor; an ordered draft's is not.

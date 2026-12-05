@@ -94,10 +94,17 @@ def _list_envelope(
     plural_key: str,
     filter_: Optional[Dict] = None,
     sort_field: str = "name",
+    strict: bool = False,
 ) -> Dict:
-    """Standard list-response shape for any master-data collection."""
+    """Standard list-response shape for any master-data collection.
+
+    strict=True (the sale-role lens-master reads, DEC05-SALES-01): an offline
+    DB or a failing query is a 503, never a 200 empty list - the +Lens wizard
+    must not tell staff "nothing is set up" during an outage."""
     coll = _coll(coll_name)
     if coll is None:
+        if strict:
+            raise HTTPException(status_code=503, detail="Database not available")
         return {plural_key: [], "total": 0}
     docs: List[Dict] = []
     try:
@@ -106,8 +113,10 @@ def _list_envelope(
             scrubbed = _scrub(doc)
             if scrubbed is not None:
                 docs.append(scrubbed)
-    except Exception:
-        pass
+    except Exception as exc:
+        if strict:
+            logger.warning("master list read failed for %s: %s", coll_name, exc)
+            raise HTTPException(status_code=503, detail="Lens list could not be read") from exc
     return {plural_key: docs, "total": len(docs)}
 
 
@@ -809,7 +818,7 @@ class LensPricingCreate(_LensNumbers):
 
 @lens_master_read_router.get("/brands")
 async def list_lens_brands():
-    return _list_envelope("lens_brand_masters", "brands", sort_field="name")
+    return _list_envelope("lens_brand_masters", "brands", sort_field="name", strict=True)
 
 
 @router.post("/lens/brands", status_code=201)
@@ -860,7 +869,7 @@ async def delete_lens_brand(brand_id: str):
 
 @lens_master_read_router.get("/indices")
 async def list_lens_indices():
-    return _list_envelope("lens_index_masters", "indices", sort_field="value")
+    return _list_envelope("lens_index_masters", "indices", sort_field="value", strict=True)
 
 
 @router.post("/lens/indices", status_code=201)
@@ -894,7 +903,7 @@ async def delete_lens_index(index_id: str):
 
 @lens_master_read_router.get("/coatings")
 async def list_lens_coatings():
-    return _list_envelope("lens_coating_masters", "coatings", sort_field="name")
+    return _list_envelope("lens_coating_masters", "coatings", sort_field="name", strict=True)
 
 
 @router.post("/lens/coatings", status_code=201)
@@ -927,7 +936,7 @@ async def delete_lens_coating(coating_id: str):
 
 @lens_master_read_router.get("/addons")
 async def list_lens_addons():
-    return _list_envelope("lens_addon_masters", "addons", sort_field="name")
+    return _list_envelope("lens_addon_masters", "addons", sort_field="name", strict=True)
 
 
 @router.post("/lens/addons", status_code=201)

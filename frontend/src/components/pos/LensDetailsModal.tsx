@@ -7,6 +7,7 @@
 import { useState, useEffect } from 'react';
 import { X, Eye, ChevronRight, ChevronLeft, Check, AlertCircle } from 'lucide-react';
 import { adminLensApi } from '../../services/api';
+import { getErrorStatus } from '../../utils/errorHandler';
 
 export interface LensDetails {
   brandId: string;
@@ -116,7 +117,7 @@ export function LensDetailsModal({ onClose, onSave }: LensDetailsModalProps) {
       adminLensApi.getLensAddons(),
     ]);
     const statuses = settled.map((r) =>
-      r.status === 'rejected' ? (r.reason as { response?: { status?: number } })?.response?.status ?? 0 : 200,
+      r.status === 'rejected' ? getErrorStatus(r.reason) ?? 0 : 200,
     );
     if (statuses.some((st) => st === 401 || st === 403)) {
       setError(LENS_LOAD_MESSAGES.denied);

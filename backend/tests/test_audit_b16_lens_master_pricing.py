@@ -146,7 +146,11 @@ def test_infinite_price_put_is_422_and_the_list_still_loads(monkeypatch):
     r = client.put(path.replace("{coating_id}", "C1"), json={"price": "Infinity"})
     assert r.status_code == 422
     assert db.lens_coating_masters.find_one({"coating_id": "C1"})["price"] == 500.0
-    assert client.get(path.rsplit("/", 1)[0]).status_code == 200
+    # DEC05-SALES-01: the coatings LIST read moved to the sale-role
+    # lens_master_read_router; the PUT stays on the Admin router.
+    app.include_router(admin_catalog.lens_master_read_router, prefix="/lens-masters")
+    app.dependency_overrides[admin_catalog.lens_master_read_router.dependencies[0].dependency] = lambda: USER
+    assert client.get("/lens-masters/coatings").status_code == 200
 
 
 @pytest.fixture
