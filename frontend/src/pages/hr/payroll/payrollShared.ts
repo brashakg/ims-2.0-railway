@@ -25,6 +25,9 @@ interface SalaryBreakdown {
   conveyance: number;
   medical: number;
   special_allowance: number;
+  /** Earned incentive for the month; gross_salary already includes it. Absent
+   *  on a payslip from the old salary writer. */
+  incentive?: number;
   gross_salary: number;
   pf_employee: number;
   pf_employer: number;
@@ -106,6 +109,8 @@ interface PayrollOutletContext {
   payslip: Payslip | null;
   isLoading: boolean;
   payslipLoading: boolean;
+  /** The payslip read FAILED (not "no payslip"): the section offers Retry. */
+  payslipError: string | null;
   noAccess: string | null;
   showAdvanceForm: boolean;
   setShowAdvanceForm: (open: boolean) => void;

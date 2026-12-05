@@ -81,6 +81,9 @@ export function PayrollLayout() {
   // the salary-sheet reload on every month change, and whichever answered
   // first used to decide what the Payslips section showed.
   const [payslipLoading, setPayslipLoading] = useState(false);
+  // A failed payslip read is shown in the Payslips section with Retry, never
+  // as "No payslip found" (DEC05 HQ-UX11).
+  const [payslipError, setPayslipError] = useState<string | null>(null);
   const payslipRequest = useRef(0);
   const advancesRequest = useRef(0);
   const salarySheetRequest = useRef(0);
@@ -104,6 +107,7 @@ export function PayrollLayout() {
     setEmployee(employeeId);
     setAdvances([]);
     setPayslip(null);
+    setPayslipError(null);
   };
 
   // The picked employee belongs to the shop they were picked in. The shop
@@ -176,6 +180,7 @@ export function PayrollLayout() {
     const request = ++payslipRequest.current;
     setPayslip(null);
     setPayslipLoading(true);
+    setPayslipError(null);
     setError(null);
     setNoAccess(null);
     try {
@@ -188,7 +193,7 @@ export function PayrollLayout() {
           forbiddenDetail(err, "Another employee's payslip is restricted to administrators.")
         );
       } else {
-        setError('Failed to load payslip');
+        setPayslipError('This payslip could not be loaded just now. It may exist - try again.');
       }
     } finally {
       if (request === payslipRequest.current) setPayslipLoading(false);
@@ -215,11 +220,11 @@ export function PayrollLayout() {
   };
 
   const exportSalarySheet = () => {
-    let csv = 'Name,Basic,HRA,Allowances,Gross,PF,ESI,PT,TDS,LWP,Advance,Net Pay\n';
+    let csv = 'Name,Basic,HRA,Allowances,Incentive,Gross,PF,ESI,PT,TDS,LWP,Advance,Net Pay\n';
     const BOM = '﻿'; // UTF-8 BOM for Excel compatibility
     salarySheet.forEach((salary: any) => {
       // Flat rows from GET /payroll/salary-sheet (no nested breakdown).
-      csv += `${neutralizeFormula(salary.employee_name)},${salary.basic ?? 0},${salary.hra ?? 0},${salary.allowances ?? 0},${salary.gross_salary ?? 0},${salary.pf_employee ?? 0},${salary.esi ?? 0},${salary.professional_tax ?? 0},${salary.tds ?? 0},${salary.lwp_deduction ?? 0},${salary.advance_deduction ?? 0},${salary.net_pay ?? 0}\n`;
+      csv += `${neutralizeFormula(salary.employee_name)},${salary.basic ?? 0},${salary.hra ?? 0},${salary.allowances ?? 0},${salary.incentive ?? 0},${salary.gross_salary ?? 0},${salary.pf_employee ?? 0},${salary.esi ?? 0},${salary.professional_tax ?? 0},${salary.tds ?? 0},${salary.lwp_deduction ?? 0},${salary.advance_deduction ?? 0},${salary.net_pay ?? 0}\n`;
     });
     const blob = new Blob([BOM + csv], { type: 'text/csv;charset=utf-8;' });
     const url = window.URL.createObjectURL(blob);
@@ -235,7 +240,7 @@ export function PayrollLayout() {
     selectedYear, setSelectedYear,
     selectedEmployee, setSelectedEmployee,
     salarySheet, advances, payslip,
-    isLoading, payslipLoading, noAccess,
+    isLoading, payslipLoading, payslipError, noAccess,
     showAdvanceForm, setShowAdvanceForm,
     advanceForm, setAdvanceForm,
     loadAdvances, loadPayslip, handleRecordAdvance, exportSalarySheet,

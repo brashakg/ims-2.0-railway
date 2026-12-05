@@ -5,12 +5,13 @@
 import { useEffect } from 'react';
 import { Loader2 } from 'lucide-react';
 import { PayrollAccessNotice } from '../../../components/hr/PayrollAccessNotice';
+import { SettingsLoadError } from '../../../components/settings/SettingsLoadError';
 import { MONTHS, PAYSLIP_STATUS_LABEL, payslipStatusBadge, usePayrollContext } from './payrollShared';
 
 export function PayslipsSection() {
   const {
     currentYear, selectedMonth, setSelectedMonth, selectedYear, setSelectedYear,
-    selectedEmployee, setSelectedEmployee, salarySheet, payslip, payslipLoading, noAccess,
+    selectedEmployee, setSelectedEmployee, salarySheet, payslip, payslipLoading, payslipError, noAccess,
     loadPayslip,
   } = usePayrollContext();
 
@@ -110,6 +111,16 @@ export function PayslipsSection() {
                     <span className="text-gray-600">Medical</span>
                     <span className="text-gray-900">₹{payslip.breakdown.medical.toLocaleString()}</span>
                   </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-600">Special Allowance</span>
+                    <span className="text-gray-900">₹{(payslip.breakdown.special_allowance ?? 0).toLocaleString()}</span>
+                  </div>
+                  {payslip.breakdown.incentive != null && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-600">Incentive</span>
+                      <span className="text-gray-900">₹{payslip.breakdown.incentive.toLocaleString()}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-gray-200 pt-2 mt-2">
                     <span className="text-gray-600 font-medium">Gross Salary</span>
                     <span className="text-green-600 font-bold">
@@ -158,6 +169,8 @@ export function PayslipsSection() {
           </div>
         ) : noAccess ? (
           <PayrollAccessNotice message={noAccess} what="this payslip" />
+        ) : payslipError ? (
+          <SettingsLoadError message={payslipError} onRetry={() => loadPayslip(selectedEmployee)} />
         ) : (
           <div className="text-center py-8 text-gray-500">
             No payslip found for selected month
