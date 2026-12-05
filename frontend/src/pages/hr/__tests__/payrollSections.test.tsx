@@ -305,6 +305,27 @@ describe('payslips: a failed read says so, with Retry, never "No payslip found"'
     expect(get).toHaveBeenLastCalledWith(expect.stringMatching(/^\/payroll\/payslip\/EMP-2\/\d+\/\d+$/));
   });
 
+  it('a 403 shows the access notice, not the read-failed alert, no Retry, no "No payslip found"', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) {
+        throw Object.assign(new Error('403'), {
+          response: { status: 403, data: { detail: "Another employee's payslip is restricted to administrators." } },
+        });
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('You do not have access to payroll data')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No payslip found for selected month')).not.toBeInTheDocument();
+  });
+
   it('a genuine empty answer stays "No payslip found", with no error and no Retry', async () => {
     get.mockImplementation(async (url: string) => {
       if (url === '/payroll/salary-sheet') return { data: SHEET };

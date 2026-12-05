@@ -173,6 +173,28 @@ def test_flatten_gross_without_total_earnings_adds_the_incentive():
     assert _flatten_payroll_row(row)["gross_salary"] == 20100
 
 
+def test_flatten_gross_is_zero_for_a_month_of_unpaid_leave():
+    """A month spent entirely on unpaid leave earns 0. The engine stores
+    total_earnings 0.0 and earned_gross 0.0; a stored 0 is a figure, not a
+    missing value, so the flat gross is 0 and gross - deductions = net (it
+    used to fall back to the full contracted 20,000 beside a net of 0)."""
+    from api.routers.payroll import _flatten_payroll_row
+    from api.services.payroll_engine import compute_payroll
+    bd = compute_payroll(
+        {"employee_id": "emp-001", "basic": 15000, "hra": 5000,
+         "pf_applicable": False, "esi_applicable": False, "pt_applicable": False},
+        month=11, year=2026, lwp_days=30,
+    )
+    assert bd["earnings"]["total_earnings"] == 0.0
+    assert bd["earnings"]["full_gross"] == 20000
+    flat = _flatten_payroll_row({"payroll_id": "pr-lwp", "employee_id": "emp-001",
+                                 "status": "PAID", "breakdown": bd})
+    for shape in (flat, flat["breakdown"]):
+        assert shape["gross_salary"] == 0.0
+    out = flat["breakdown"]
+    assert out["gross_salary"] - out["total_deductions"] == out["net_pay"] == 0.0
+
+
 # ---------------------------------------------------------------------------
 # Commission calculation logic (HR-3)
 # ---------------------------------------------------------------------------
