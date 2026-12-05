@@ -172,6 +172,14 @@ def test_flatten_gross_without_total_earnings_adds_the_incentive():
     row["breakdown"]["earnings"]["incentive"] = 100
     assert _flatten_payroll_row(row)["gross_salary"] == 20100
 
+    # Same older row shape for a month of unpaid leave: earned_gross is a
+    # stored 0, not a missing key, so it must not fall back to full_gross.
+    lwp = _make_run_row(earned_gross=0, net_pay=0, pf_employee=0,
+                        esi_employee=0, professional_tax=0)
+    del lwp["breakdown"]["earnings"]["total_earnings"]
+    lwp["breakdown"]["earnings"]["full_gross"] = 20000
+    assert _flatten_payroll_row(lwp)["gross_salary"] == 0
+
 
 def test_flatten_gross_is_zero_for_a_month_of_unpaid_leave():
     """A month spent entirely on unpaid leave earns 0. The engine stores
