@@ -32,7 +32,8 @@ import { mapGst, mapRevenue } from './financeUtils';
 // The backend returns aggregate/summary shapes; the panels expect these
 // normalised types. Each mapper is defensive (handles missing fields) so a
 // thin/empty response renders an honest empty panel rather than crashing.
-function mapPnl(d: any, from: string, to: string): ProfitLossStatement | null {
+// eslint-disable-next-line react-refresh/only-export-components -- exported for its test
+export function mapPnl(d: any, from: string, to: string): ProfitLossStatement | null {
   if (!d) return null;
   const revenue = Number(d.revenue || 0);
   const cogs = d.cogs == null ? null : Number(d.cogs);

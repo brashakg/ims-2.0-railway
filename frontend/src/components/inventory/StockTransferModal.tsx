@@ -23,6 +23,7 @@ import { inventoryApi } from '../../services/api';
 import { storeApi } from '../../services/api/stores';
 import { isOnlineStore } from '../../utils/storeMode';
 import { stockRowMatches } from '../../utils/stockSearch';
+import { nextStep } from './transferPermissions';
 
 interface StockTransferModalProps {
   isOpen: boolean;
@@ -238,7 +239,7 @@ export function StockTransferModal({ isOpen, onClose, onTransferCreated }: Stock
   const handleSubmit = async () => {
     setIsSending(true);
     try {
-      await inventoryApi.createTransfer({
+      const created = await inventoryApi.createTransfer({
         fromStoreId: user?.activeStoreId || '',
         fromStoreName,
         toStoreId: destinationStore,
@@ -252,7 +253,9 @@ export function StockTransferModal({ isOpen, onClose, onTransferCreated }: Stock
         })),
       });
 
-      toast.success('Transfer request sent. Next: an Admin or Area Manager approves it (Inventory > Operations > Transfers).');
+      // The status it was created in names who acts next: an Admin's own
+      // request is approved at once, so the next step is the packing.
+      toast.success(['Transfer request sent.', nextStep(created?.transfer?.status ?? '')].filter(Boolean).join(' '));
       onTransferCreated();
       onClose();
     } catch (error: any) {
