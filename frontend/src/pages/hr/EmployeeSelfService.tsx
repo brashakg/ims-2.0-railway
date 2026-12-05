@@ -26,6 +26,7 @@ import type {
 } from '../../services/api/hr';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 import { PAYSLIP_STATUS_LABEL, payslipStatusBadge } from './payroll/payrollShared';
 
 // Leave types offered in the picker. The SERVER's _VALID_LEAVE_TYPES whitelist
@@ -105,6 +106,8 @@ export function EmployeeSelfService() {
   // The payslip read failed: said so, never "No payslip generated yet".
   const [payslipFailed, setPayslipFailed] = useState(false);
   const [leaves, setLeaves] = useState<MyLeaves | null>(null);
+  // STORE-B4-01: the leave read failed -- never "Taken 0 / No leaves".
+  const [leavesFailed, setLeavesFailed] = useState(false);
   const [loadingMonth, setLoadingMonth] = useState(false);
   const [loadingStatic, setLoadingStatic] = useState(true);
 
@@ -127,14 +130,16 @@ export function EmployeeSelfService() {
   const loadStatic = useCallback(async () => {
     setLoadingStatic(true);
     try {
+      let leavesReadFailed = false;
       const [slip, lv] = await Promise.all([
         hrApi.getMyPayslip().catch(() => null),
-        hrApi.getMyLeaves({ year: now.getFullYear() }).catch(() => null),
+        hrApi.getMyLeaves({ year: now.getFullYear() }).catch(() => { leavesReadFailed = true; return null; }),
       ]);
       setPayslipFailed(slip === null);
       setPayslip(slip?.payslip ?? null);
       setPayslipNotReady(slip?.not_ready ?? null);
       setLeaves(lv);
+      setLeavesFailed(leavesReadFailed);
     } finally {
       setLoadingStatic(false);
     }
@@ -457,14 +462,14 @@ export function EmployeeSelfService() {
                 <div className="bg-blue-50 rounded-lg p-3 text-center">
                   <p className="text-xs text-gray-500 mb-1">Taken (approved)</p>
                   <p className="text-3xl font-bold text-blue-700">
-                    {leaves?.summary.approved_days ?? 0}
+                    {leavesFailed ? '—' : leaves?.summary.approved_days ?? 0}
                   </p>
                   <p className="text-[11px] text-gray-400 mt-0.5">days</p>
                 </div>
                 <div className="bg-amber-50 rounded-lg p-3 text-center">
                   <p className="text-xs text-gray-500 mb-1">Pending</p>
                   <p className="text-3xl font-bold text-amber-700">
-                    {leaves?.summary.pending_days ?? 0}
+                    {leavesFailed ? '—' : leaves?.summary.pending_days ?? 0}
                   </p>
                   <p className="text-[11px] text-gray-400 mt-0.5">days</p>
                 </div>
@@ -603,7 +608,14 @@ export function EmployeeSelfService() {
                   ))}
                 </div>
               )}
-              {(!leaves || leaves.leaves.length === 0) && (
+              {leavesFailed ? (
+                <div className="mt-3">
+                  <SettingsLoadError
+                    message="Your leave history could not be loaded. Taken and pending days are unknown until it loads."
+                    onRetry={loadStatic}
+                  />
+                </div>
+              ) : (!leaves || leaves.leaves.length === 0) && (
                 <p className="text-sm text-gray-400 mt-3">No leaves recorded this year.</p>
               )}
             </>

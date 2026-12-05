@@ -18,6 +18,7 @@ import {
   type Segment,
 } from '../../services/api/marketing';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 // Templates the backend sender knows how to populate (notification_service.TEMPLATES).
 const TEMPLATE_OPTIONS: { id: string; label: string }[] = [
@@ -63,6 +64,9 @@ export function CampaignManager() {
   const [summary, setSummary] = useState<CampaignSummary | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [loading, setLoading] = useState(false);
+  // HQ-UX10: the list read failed -- a lasting notice with Retry, never
+  // "No campaigns yet" / zero figures over a saved draft.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selectedCampaign, setSelectedCampaign] = useState<string | null>(null);
   const [analytics, setAnalytics] = useState<CampaignAnalytics | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -73,7 +77,9 @@ export function CampaignManager() {
       const res = await campaignsApi.list({ store_id: storeId });
       setCampaigns(res.campaigns || []);
       setSummary(res.summary || null);
+      setLoadFailed(false);
     } catch {
+      setLoadFailed(true);
       toast.error('Could not load campaigns');
     } finally {
       setLoading(false);
@@ -211,18 +217,26 @@ export function CampaignManager() {
 
       {activeTab === 'campaigns' && (
         <div className="space-y-4">
+          {loadFailed && (
+            <SettingsLoadError
+              message={campaigns.length > 0
+                ? 'Campaigns could not be refreshed. The list below may be out of date.'
+                : 'Campaigns could not be loaded. Saved campaigns are not shown and the figures are unknown.'}
+              onRetry={() => { loadCampaigns(); }}
+            />
+          )}
           {/* Summary */}
           <div className="grid grid-cols-2 tablet:grid-cols-4 gap-4">
-            <SummaryCard label="Active" value={summary?.active ?? 0} tone="text-blue-600" />
-            <SummaryCard label="Total Sent" value={summary?.total_sent ?? 0} tone="text-gray-900" />
-            <SummaryCard label="Open Rate" value={`${summary?.open_rate ?? 0}%`} tone="text-green-600" />
-            <SummaryCard label="Conversion" value={`${summary?.conversion ?? 0}%`} tone="text-purple-600" />
+            <SummaryCard label="Active" value={loadFailed ? '—' : summary?.active ?? 0} tone="text-blue-600" />
+            <SummaryCard label="Total Sent" value={loadFailed ? '—' : summary?.total_sent ?? 0} tone="text-gray-900" />
+            <SummaryCard label="Open Rate" value={loadFailed ? '—' : `${summary?.open_rate ?? 0}%`} tone="text-green-600" />
+            <SummaryCard label="Conversion" value={loadFailed ? '—' : `${summary?.conversion ?? 0}%`} tone="text-purple-600" />
           </div>
 
           {/* Campaign List */}
           <div className="space-y-3">
             {loading && <div className="text-center text-gray-500 py-10 text-sm">Loading campaigns…</div>}
-            {!loading && campaigns.length === 0 && (
+            {!loading && !loadFailed && campaigns.length === 0 && (
               <div className="text-center text-gray-500 py-10 text-sm">
                 No campaigns yet. Use the Campaign Builder to create one.
               </div>

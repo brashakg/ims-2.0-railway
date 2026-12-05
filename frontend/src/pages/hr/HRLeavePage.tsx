@@ -14,6 +14,7 @@ import { Calendar, User, AlertTriangle, Loader2 } from 'lucide-react';
 import { hrApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useLeaveRequests, type LeaveStatus } from './hrQueries';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 const LEAVE_STATUS_CONFIG: Record<LeaveStatus, { label: string; class: string }> = {
   PENDING: { label: 'Pending', class: 'badge-warning' },
@@ -27,7 +28,7 @@ const formatDate = (dateStr: string) =>
 export function HRLeavePage() {
   const { user, hasRole } = useAuth();
   const queryClient = useQueryClient();
-  const { data, isPending } = useLeaveRequests(user?.activeStoreId);
+  const { data, isPending, isError, refetch } = useLeaveRequests(user?.activeStoreId);
   const leaveRequests = data ?? [];
 
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -59,11 +60,22 @@ export function HRLeavePage() {
         </div>
       )}
 
+      {/* HQ-FINAL-HR-01: a failed read is said, with Retry -- never "No leave
+          requests". Rows from an earlier good read stay, under this notice. */}
+      {isError && (
+        <SettingsLoadError
+          message={data
+            ? 'Leave requests could not be refreshed. The list below may be out of date.'
+            : 'Leave requests could not be loaded. This is not an empty list.'}
+          onRetry={() => { void refetch(); }}
+        />
+      )}
+
       {isPending ? (
         <div className="card flex items-center justify-center py-12">
           <Loader2 className="w-8 h-8 animate-spin text-bv-red-600" />
         </div>
-      ) : leaveRequests.length === 0 ? (
+      ) : isError && !data ? null : leaveRequests.length === 0 ? (
         <div className="card text-center py-12 text-gray-500">
           <Calendar className="w-12 h-12 mx-auto mb-2 opacity-50" />
           <p>No leave requests</p>

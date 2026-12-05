@@ -8,7 +8,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Plus, UserX, Filter, Loader2, RefreshCw, X, BarChart3 } from 'lucide-react';
-import { useToast } from '../../context/ToastContext';
 import { walkoutsApi } from '../../services/api';
 import {
   WALKOUT_REASONS,
@@ -20,19 +19,22 @@ import {
 import { WalkoutIntakeModal } from './WalkoutIntakeModal';
 import { WalkoutResultBadge } from './ResultPanel';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 const RESULT_OPTIONS = ['DUE', 'NEGATIVE', 'CONVERTED', 'none'] as const;
 type ResultOption = typeof RESULT_OPTIONS[number];
 const PAGE_SIZE = 50;
 
 export function WalkoutsPage() {
-  const toast = useToast();
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [items, setItems] = useState<Walkout[]>([]);
   const [total, setTotal] = useState(0);
   const [skip, setSkip] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  // STORE-F03: a failed read is never shown as "0 total / No walkouts". The
+  // last good rows stay on screen (stale) under a lasting error with Retry.
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Filters
   const [dateFrom, setDateFrom] = useState('');
@@ -57,15 +59,17 @@ export function WalkoutsPage() {
       const resp = await walkoutsApi.listWalkouts(params);
       setItems(resp.items || []);
       setTotal(resp.total || 0);
+      setLoadError(null);
     } catch (e: any) {
       const msg = getErrorMessage(e, 'Could not load walkouts');
-      toast.error(typeof msg === 'string' ? msg : 'Could not load walkouts');
-      setItems([]);
-      setTotal(0);
+      setLoadError(
+        `Walkouts could not be loaded (${typeof msg === 'string' ? msg : 'server unavailable'}). ` +
+          'The list and total below are not up to date.',
+      );
     } finally {
       setIsLoading(false);
     }
-  }, [params, toast]);
+  }, [params]);
 
   useEffect(() => {
     loadList();
@@ -103,7 +107,8 @@ export function WalkoutsPage() {
             Walkouts
           </h1>
           <p className="text-gray-500 mt-1 text-sm">
-            Customers who left without buying. {total} total in the current view.
+            Customers who left without buying.{' '}
+            {loadError ? 'Total unknown until the list loads.' : `${total} total in the current view.`}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -210,6 +215,11 @@ export function WalkoutsPage() {
 
         {/* List */}
         <main className="col-span-12 lg:col-span-9">
+          {loadError && (
+            <div className="mb-3">
+              <SettingsLoadError message={loadError} onRetry={loadList} />
+            </div>
+          )}
           <div className="card overflow-hidden">
             <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-sm">
@@ -235,7 +245,7 @@ export function WalkoutsPage() {
                 ) : items.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="px-4 py-12 text-center text-gray-500">
-                      No walkouts match the current filter.
+                      {loadError ? 'Walkouts unavailable.' : 'No walkouts match the current filter.'}
                     </td>
                   </tr>
                 ) : items.map(w => (
@@ -271,7 +281,7 @@ export function WalkoutsPage() {
           </div>
 
           {/* Pagination */}
-          {total > 0 && (
+          {total > 0 && !loadError && (
             <div className="flex items-center justify-between mt-3 text-sm text-gray-600">
               <div>
                 Showing <span className="font-medium">{pageStart}</span>–
