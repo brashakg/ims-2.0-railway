@@ -1792,9 +1792,13 @@ export function useQuickAddForm() {
               ? `Product ${editId} does not exist any more.`
               : `Could not open product ${editId}.`,
           );
-          // Walking the list: drop the product that will not open and move
-          // on -- never leave the last product in the form as the Save target.
-          const stash = fromList ? readReviewQueue(EDIT_QUEUE_KEY) : null;
+          // Walking the list: a product that is GONE (404) is dropped and the
+          // walk moves on -- never leave the last product in the form as the
+          // Save target. A read that merely FAILED (503, network) is not a
+          // gone product: skipping it re-fetched the same list, landed on the
+          // same id and left an empty Add Product with no Retry (STORE-B9-01).
+          // It keeps this product and shows the lasting panel below instead.
+          const stash = fromList && notFound ? readReviewQueue(EDIT_QUEUE_KEY) : null;
           const at = stash ? stash.ids.indexOf(editId) : -1;
           const after = stash && at >= 0 ? removeFromReviewQueue(editId, EDIT_QUEUE_KEY) : null;
           if (stash && after) {
