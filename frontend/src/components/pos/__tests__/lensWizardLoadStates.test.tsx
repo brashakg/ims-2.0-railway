@@ -5,9 +5,14 @@
 // screen they cannot open while the masters were in fact configured.
 //
 // Real path: the real adminLensApi adapter over a mocked axios client, so the
-// test also pins the read routes the wizard calls.
+// test also pins the read routes the wizard calls. A failed read rejects the
+// way the real client's response interceptor does: with buildApiError's
+// ApiError (.status, no .response) - never a hand-built axios shape, which a
+// `.response.status` reader would pass while the real 403 shows "unavailable".
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { AxiosError } from 'axios';
+import { buildApiError } from '../../../services/api/client';
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock('../../../services/api/client', async (original) => ({
@@ -23,7 +28,11 @@ const ok = {
   '/lens-masters/coatings': { coatings: [] },
   '/lens-masters/addons': { addons: [] },
 } as Record<string, unknown>;
-const httpError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { response: { status } });
+const httpError = (status: number) =>
+  buildApiError({ isAxiosError: true, message: `HTTP ${status}`, config: { method: 'get' },
+                  response: { status, data: {} } } as unknown as AxiosError);
+const networkError = () =>
+  buildApiError({ isAxiosError: true, message: 'Network Error', config: { method: 'get' } } as unknown as AxiosError);
 
 const open = () => render(<LensDetailsModal onClose={() => undefined} onSave={() => undefined} />);
 
@@ -47,9 +56,15 @@ describe('+Lens window load states', () => {
     expect(screen.queryByText(LENS_LOAD_MESSAGES.empty)).not.toBeInTheDocument();
   });
 
+  it('the rejection is the real client ApiError (status on .status, no .response)', () => {
+    const e = httpError(403) as unknown as Record<string, unknown>;
+    expect(e.status).toBe(403);
+    expect(e.response).toBeUndefined();
+  });
+
   it('an unreachable server says retry, not "no configuration"', async () => {
     get.mockImplementation(async (url: string) => {
-      if (url === '/lens-masters/indices') throw new Error('Network Error');
+      if (url === '/lens-masters/indices') throw networkError();
       return { data: ok[url] };
     });
     open();
