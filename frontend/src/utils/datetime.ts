@@ -60,6 +60,11 @@ export function formatTimeIST(value: Parameters<typeof toDate>[0], fallback = 'â
   return fmt(value, { hour: 'numeric', minute: '2-digit', hour12: true }, fallback);
 }
 
+/** Day, month and clock in IST, e.g. "05 Dec, 11:40 am" (till/drawer rows). */
+export function formatDayTimeIST(value: Parameters<typeof toDate>[0], fallback = 'â€”'): string {
+  return fmt(value, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }, fallback);
+}
+
 /** IST calendar date of a backend timestamp as "YYYY-MM-DD", or null if
  *  unparseable. Used by day-scoped reports (e.g. Day-End close) to pin rows
  *  to the exact IST business day, belt-and-braces on top of the server-side

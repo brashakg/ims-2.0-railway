@@ -40,20 +40,12 @@ import {
   type DenomRow,
 } from '../../utils/denominations';
 import { getErrorDetail, getErrorMessage, getErrorStatus } from '../../utils/errorHandler';
+import { formatDayTimeIST, formatTimeIST } from '../../utils/datetime';
 
 const inr = (n?: number | null) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 
-function fmtDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
+// Till instants are stored naive UTC: read and shown in IST (DEC05-TILL-TIME-01).
+const fmtDateTime = formatDayTimeIST;
 
 export default function CashRegisterPage() {
   const { user } = useAuth();
@@ -514,7 +506,7 @@ function ReconcileView({
     <>
       {/* KPI strip — only what the counter already knows (no system figures) */}
       <div className="grid grid-cols-2 md:grid-cols-3 gap-3 mb-4">
-        <Stat label="Open since" value={fmtTime(session.opened_at)} sub={session.shift || ''} />
+        <Stat label="Open since" value={formatTimeIST(session.opened_at)} sub={session.shift || ''} />
         <Stat label="Opening float" value={inr(session.opening_float)} />
         <Stat label="Expected cash" value="Hidden" sub="revealed after the count is submitted" />
       </div>
@@ -727,9 +719,3 @@ function VarianceChip({ session }: { session: CashRegisterSession }) {
   );
 }
 
-function fmtTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-}

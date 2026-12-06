@@ -44,13 +44,10 @@ import {
   hasCount,
   type DenomRow,
 } from '../../utils/denominations';
+import { formatDayTimeIST } from '../../utils/datetime';
 
-function fmtDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
-}
+// Till instants are stored naive UTC: read and shown in IST (DEC05-TILL-TIME-01).
+const fmtDateTime = formatDayTimeIST;
 
 function MANAGER_PLUS(roles: string[]): boolean {
   return roles.some((r) => ['SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'ACCOUNTANT'].includes(r));

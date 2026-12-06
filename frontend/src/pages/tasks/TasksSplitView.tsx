@@ -39,7 +39,7 @@ import {
 } from './tasksQueries';
 import { canSeeTeamTasks } from './taskRoles';
 import { getErrorMessage } from '../../utils/errorHandler';
-import { formatDateTimeIST } from '../../utils/datetime';
+import { formatDateTimeIST, formatDayTimeIST } from '../../utils/datetime';
 
 const PRI_VAR: Record<PCode, string> = {
   P0: 'var(--p0)',
@@ -396,6 +396,9 @@ function TaskDetailPanel({
       onClose();
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to complete task'));
+      // An unconfirmed completion may have landed (TASK-COMPLETE-ACK): re-read
+      // so the stored state shows instead of an open task a re-press refuses.
+      onChanged();
     }
   };
 
@@ -451,14 +454,7 @@ function TaskDetailPanel({
   const minLeft = dueSane ? Math.max(0, task.dueInMin) : 0;
   const minLeftLabel = dueSane ? humanizeMinutes(minLeft) : '-';
   const showTimer = task.pCode === 'P0' || task.pCode === 'P1';
-  const created = task.createdDate
-    ? new Date(task.createdDate).toLocaleString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        day: '2-digit',
-        month: 'short',
-      })
-    : '-';
+  const created = formatDayTimeIST(task.createdAt, '-');
 
   return (
     <>
@@ -565,7 +561,7 @@ function TaskDetailPanel({
             </p>
             {task.completedDate && (
               <div style={{ fontSize: 11, color: 'var(--ink-4)', marginTop: 4 }}>
-                Completed {task.completedDate}
+                Completed {formatDayTimeIST(task.completedDate, '-')}
               </div>
             )}
           </div>

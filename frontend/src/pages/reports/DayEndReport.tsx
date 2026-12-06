@@ -8,7 +8,7 @@ import { useStorePrintInfo } from '../../hooks/useStorePrintInfo';
 import { useIsOnlineStore } from '../../hooks/useIsOnlineStore';
 import { orderApi, reportsApi } from '../../services/api';
 import type { DayEndClose } from '../../services/api/reports';
-import { istDayString } from '../../utils/datetime';
+import { formatDateTimeIST, istDayString } from '../../utils/datetime';
 import {
   IndianRupee, CreditCard, Phone, FileText,
   TrendingUp, Package, Printer,
@@ -576,7 +576,7 @@ export default function DayEndReport() {
               {closeInfo ? (
                 <>
                   <p className="text-sm text-green-600 mt-1">
-                    Closed {new Date(closeInfo.closed_at).toLocaleString('en-IN')}
+                    Closed {formatDateTimeIST(closeInfo.closed_at)}
                   </p>
                   {(closeInfo.till_drawers_on_day ?? 1) > 1 ? (
                     // D53: several drawers. No whole-day comparison: each

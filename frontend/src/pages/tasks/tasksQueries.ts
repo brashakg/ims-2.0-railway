@@ -72,7 +72,7 @@ export interface Task {
   /** Minutes until due. Negative = overdue. Computed at map time. */
   dueInMin: number;
   dueDate: string;
-  createdDate: string;
+  createdAt: string;
   completedDate?: string;
   storeId: string;
   category: string;
@@ -152,8 +152,12 @@ export function normaliseTask(t: Record<string, any>): Task {
     sopId: t.sop_id || t.source?.sop_id,
     dueInMin: minutesUntil(t.due_at || t.due_date),
     dueDate: t.due_at ? String(t.due_at).split('T')[0] : '',
-    createdDate: t.created_at ? String(t.created_at).split('T')[0] : '',
-    completedDate: t.completed_at ? String(t.completed_at).split('T')[0] : undefined,
+    // The saved INSTANT (naive UTC), not its date: a date alone renders as
+    // 05:30 am IST (DEC05 STORE-B4-03).
+    createdAt: t.created_at ? String(t.created_at) : '',
+    // Same rule: keep the instant; cutting it to its UTC date showed the
+    // previous India day for anything completed before 05:30 am IST.
+    completedDate: t.completed_at ? String(t.completed_at) : undefined,
     storeId: t.store_id || '',
     category: t.category || 'ADHOC',
     completionNotes: t.completion_notes,

@@ -41,7 +41,7 @@ import {
 } from '../../services/api/cashReconciliation';
 import { OFF_TILL_EXPENSE_NOTICE } from './offTillExpenseCopy';
 import { getErrorMessage } from '../../utils/errorHandler';
-import { istDayString } from '../../utils/datetime';
+import { formatDayTimeIST, istDayString } from '../../utils/datetime';
 
 const inr = (n?: number | null) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 
@@ -53,17 +53,8 @@ function signedInr(n?: number | null): string {
   return `${sign}₹${Math.abs(v).toLocaleString('en-IN')}`;
 }
 
-function fmtDateTime(iso?: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
+// Till instants are stored naive UTC: read and shown in IST (DEC05-TILL-TIME-01).
+const fmtDateTime = formatDayTimeIST;
 
 function fmtDay(day?: string | null): string {
   if (!day) return '—';
