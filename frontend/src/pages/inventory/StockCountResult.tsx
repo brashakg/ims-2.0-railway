@@ -133,6 +133,11 @@ export function StockCountResult() {
   const missingValue = showCost ? missing.reduce((s, m) => s + (m.unit_cost || 0), 0) : undefined;
   const noCost = missing.some((m) => !m.unit_cost);
   const request = doc.write_off_request;
+  // UXP-10: what a request / write-off would cover, said BEFORE the button.
+  const scope = doc.zone
+    ? `zone ${doc.zone} (a zone count is shown, never written off)`
+    : doc.category && doc.category !== 'All' ? `category ${doc.category}` : 'whole shop';
+  const countedZero = lines.filter((l) => l.typed_quantity === 0).length;
 
   const writeOff = async (includeNoneFound = false) => {
     if (missing.length > 0 && !window.confirm(
@@ -364,6 +369,32 @@ export function StockCountResult() {
 
       {/* Each person's own door. */}
       <div className="card p-4 space-y-2">
+        {doc.status === 'completed' && (
+          <div className="text-sm space-y-1" data-testid="count-request-summary">
+            <p>
+              Scope: {scope}. Coverage:{' '}
+              {doc.coverage_percentage == null
+                ? 'unknown'
+                : `${doc.coverage_percentage}% (${doc.products_counted} of ${doc.products_expected} styles counted)`}.
+            </p>
+            <ul className="list-disc pl-5 space-y-0.5">
+              <li>
+                Confirmed missing: {missing.length} piece{missing.length === 1 ? '' : 's'} of styles that were counted
+                {countedZero > 0 && ` (${countedZero} style${countedZero === 1 ? '' : 's'} counted as zero)`}.
+              </li>
+              <li>
+                Not counted: {doc.products_missed ?? 0} style{doc.products_missed === 1 ? '' : 's'}
+                {noneFoundPieces > 0 && `, ${noneFoundPieces} piece${noneFoundPieces === 1 ? '' : 's'} on our books with nothing found`}.
+                {noneFoundPieces > 0 && ' Only an admin can write these off, with a second confirmation, and only when the count covered enough of the styles (the floor Superadmin sets, 90% by default).'}
+              </li>
+            </ul>
+            {!canWriteOff && (
+              <p style={{ color: 'var(--ink-4)' }}>
+                Sending to the admin moves no stock: every piece stays as it is until the admin decides.
+              </p>
+            )}
+          </div>
+        )}
         {doc.status === 'completed' && !zoneCount && missing.length + noneFoundPieces > 0 && (
           canWriteOff ? (
             <>

@@ -158,4 +158,32 @@ describe('review round 1', () => {
     expect(box.reconcile).toHaveBeenCalledWith('C1', undefined, true);
     confirm.mockRestore();
   });
+  it('UXP-10: before the request it says scope, coverage, missing vs counted-zero vs not counted, and that a request moves no stock', async () => {
+    auth.role = 'STORE_MANAGER';
+    box.doc = {
+      ...DOC, coverage_percentage: 95.83, write_off_allowed: true,
+      variances: [...DOC.variances, { product_id: 'P2', product_name: 'Oakley', sku: 'OK1', typed_quantity: 0,
+        missing_units: [{ unit_id: 'u2', barcode: 'BV00000OK001' }] }],
+      none_found: [{ product_id: 'P9', product_name: 'Carrera 5003', sku: 'C5003',
+        missing_units: [{ unit_id: 'u9', barcode: 'BV00000NF001' }] }],
+    };
+    renderAt();
+    const summary = await screen.findByTestId('count-request-summary');
+    expect(summary).toHaveTextContent('Scope: whole shop. Coverage: 95.83% (46 of 48 styles counted).');
+    expect(summary).toHaveTextContent('Confirmed missing: 2 pieces of styles that were counted (1 style counted as zero).');
+    expect(summary).toHaveTextContent('Not counted: 2 styles, 1 piece on our books with nothing found.');
+    expect(summary).toHaveTextContent(/Only an admin can write these off, with a second confirmation/);
+    expect(summary).toHaveTextContent('Sending to the admin moves no stock');
+    // The button itself and its count are unchanged (S1).
+    expect(screen.getByText('Send 3 pieces to admin for write-off')).toBeInTheDocument();
+  });
+
+  it('UXP-10: a zone count names its scope as never written off; an admin is not told about a request', async () => {
+    auth.role = 'ADMIN';
+    box.doc = { ...DOC, zone: 'Wall A', write_off_allowed: false, coverage_percentage: null };
+    renderAt();
+    const summary = await screen.findByTestId('count-request-summary');
+    expect(summary).toHaveTextContent('Scope: zone Wall A (a zone count is shown, never written off). Coverage: unknown.');
+    expect(summary).not.toHaveTextContent('moves no stock');
+  });
 });
