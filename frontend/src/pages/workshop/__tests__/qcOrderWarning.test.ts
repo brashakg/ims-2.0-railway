@@ -7,13 +7,15 @@
 import { renderHook, act } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
 
-const { qcJob, toast } = vi.hoisted(() => ({
+const { qcJob, updateJobStatus, toast } = vi.hoisted(() => ({
   qcJob: vi.fn(),
+  updateJobStatus: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
 vi.mock('../../../services/api', () => ({
   workshopApi: {
     qcJob: (...a: unknown[]) => qcJob(...a),
+    updateJobStatus: (...a: unknown[]) => updateJobStatus(...a),
     getJobs: () => Promise.resolve({ jobs: [] }),
     getDashboardKpis: () => Promise.resolve({}),
   },
@@ -37,5 +39,33 @@ describe('QC submit shows an order that could not follow the job', () => {
     });
     expect(toast.success).toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledWith(warning);
+  });
+});
+
+// Residual pass (r3:1): the Workshop board's detail-button "Mark Delivered" is
+// the exact door where the register saw job DELIVERED / order CONFIRMED. Its
+// order_warning must reach the screen, and a clean handover must not warn.
+describe('Workshop Mark Delivered shows an order that could not follow the job', () => {
+  it('a DELIVERED job whose order stayed behind warns with the server reason', async () => {
+    toast.warning.mockClear();
+    const warning = 'The job is DELIVERED but its order ORD-1 stayed READY: balance due';
+    updateJobStatus.mockResolvedValue({ status: 'DELIVERED', order_status: 'READY', order_warning: warning });
+    const { result } = renderHook(() => useWorkshopPage());
+    await act(async () => {
+      await result.current.handleStatusChange('J-1', 'DELIVERED');
+    });
+    expect(updateJobStatus).toHaveBeenCalledWith('J-1', 'DELIVERED', undefined, undefined);
+    expect(toast.success).toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith(warning);
+  });
+
+  it('a clean handover (order DELIVERED too) does not warn', async () => {
+    toast.warning.mockClear();
+    updateJobStatus.mockResolvedValue({ status: 'DELIVERED', order_status: 'DELIVERED' });
+    const { result } = renderHook(() => useWorkshopPage());
+    await act(async () => {
+      await result.current.handleStatusChange('J-1', 'DELIVERED');
+    });
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 });

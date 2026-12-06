@@ -70,6 +70,16 @@ export function workshopItemsOf(cart: any[]): { frameItem?: any; lensItem?: any 
   };
 }
 
+/** Does this bill need the lab (a workshop job)? An Rx on the bill plus a
+ *  frame/sunglass or lens line. ONE predicate for the job creator below,
+ *  BillingSurface's sale_type derivation and its D157 take-away rule, so a
+ *  sale that needs a job is never handed over at the till -- even when the
+ *  job auto-create itself failed. */
+export function needsWorkshopJob(bill: { cart?: any[] | null; prescription?: unknown }): boolean {
+  const { frameItem, lensItem } = workshopItemsOf(bill.cart || []);
+  return !!bill.prescription && !!(frameItem || lensItem);
+}
+
 /** "Ask a manager to approve": re-send THIS bill with request_approval. The
     SERVER prices it and raises the discount_override request from its own
     figures (the cashier adds only a note). Never creates an order. */
@@ -405,7 +415,7 @@ async function pressOnce(
     // SPECTACLE_LENS). We also no longer silently swallow errors.
     const cartItems = store.cart || [];
     const { frameItem, lensItem } = workshopItemsOf(cartItems);
-    if (store.sale_type === 'prescription_order' && store.prescription && (frameItem || lensItem)) {
+    if (store.sale_type === 'prescription_order' && store.prescription && needsWorkshopJob(store)) {
       try {
         const jobResp = await workshopApi.createJob({
           order_id: result.order_id,

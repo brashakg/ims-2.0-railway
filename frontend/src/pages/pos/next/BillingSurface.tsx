@@ -49,7 +49,7 @@ import {
   DiscountApprovalPanel,
   type DiscountApprovalNeed,
 } from '../../../components/pos/DiscountApprovalPanel';
-import { submitPosOrder, workshopItemsOf } from '../../../components/pos/submitOrder';
+import { submitPosOrder, workshopItemsOf, needsWorkshopJob } from '../../../components/pos/submitOrder';
 import { HOME_DELIVERY_TAG, handOverTakeaway } from '../../../components/pos/takeawayHandover';
 import { orderApi } from '../../../services/api/sales';
 import { istDayString } from '../../../utils/datetime';
@@ -63,18 +63,20 @@ import {
   alreadyOnBillMessage,
 } from '../../../components/pos/productIntake';
 
-/** D157: what the customer walks out with now -- no lens line (a lens is a
- *  workshop/Ready order), no home-delivery note, no later delivery date, no
+/** D157: what the customer walks out with now -- no lens line and no
+ *  workshop job needed (an Rx with a frame/lens: decided from the bill, never
+ *  from whether the job auto-create succeeded), no home-delivery note, no later delivery date, no
  *  booked collection/delivery window and no raised priority (both mean the
  *  goods leave later, so the order waits on the Delivery Counter). */
 export function isTakeaway(bill: {
   cart?: any[] | null;
+  prescription?: unknown;
   cart_note?: string | null;
   delivery_date?: string | null;
   delivery_time_slot?: string | null;
   delivery_priority?: string | null;
 }): boolean {
-  if (workshopItemsOf(bill.cart || []).lensItem) return false;
+  if (workshopItemsOf(bill.cart || []).lensItem || needsWorkshopJob(bill)) return false;
   if ((bill.cart_note || '').includes(HOME_DELIVERY_TAG)) return false;
   if ((bill.delivery_time_slot || '').trim()) return false;
   if ((bill.delivery_priority || 'NORMAL') !== 'NORMAL') return false;
@@ -186,10 +188,7 @@ export function BillingSurface() {
       // accessory-only bill with an Rx attached stays a quick sale, so it can
       // never dead-end on "requires a lens item" with no switch to flip.
       const live = usePOSStore.getState();
-      const { frameItem, lensItem } = workshopItemsOf(live.cart || []);
-      live.setSaleType(
-        live.prescription && (frameItem || lensItem) ? 'prescription_order' : 'quick_sale',
-      );
+      live.setSaleType(needsWorkshopJob(live) ? 'prescription_order' : 'quick_sale');
       // The bill key is kept with the cart (localStorage), so a reload after a
       // lost answer presses the SAME bill again -- never a second sale. Taken
       // AFTER the writes above: the fingerprint is the body the sale sends.

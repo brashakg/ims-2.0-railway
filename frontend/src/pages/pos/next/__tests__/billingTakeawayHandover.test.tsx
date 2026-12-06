@@ -174,6 +174,24 @@ describe('D157: paid no-lens Billing take-away is handed over at the till', () =
     expect(deliverOrder).not.toHaveBeenCalled();
   });
 
+  it('a paid frame + Rx whose workshop job auto-create FAILED is still NOT handed over', async () => {
+    // submitPosOrder answers ok with no fittingJobId and a "add it manually"
+    // warning: the frame stays for fitting, so the till must not deliver it.
+    submitPosOrder.mockResolvedValue({
+      ok: true, orderId: 'o-1', orderNumber: 'ORD-1',
+      warning: 'Order saved, but workshop job auto-create failed',
+    });
+    seed(['FRAME'], { rx: true });
+    render(<BillingSurface />);
+    await completeSale();
+    expect(await screen.findByText('sale-complete:o-1:open')).toBeTruthy();
+    expect(markReady).not.toHaveBeenCalled();
+    expect(deliverOrder).not.toHaveBeenCalled();
+    expect(isTakeaway({ cart: [{ category: 'FRAME' }], prescription: { id: 'rx-1' } })).toBe(false);
+    // An Rx on an accessory-only bill needs no lab: still a take-away.
+    expect(isTakeaway({ cart: [{ category: 'ACCESSORIES' }], prescription: { id: 'rx-1' } })).toBe(true);
+  });
+
   it('a lens line, a home-delivery note or a later date keeps Ready -> Delivery Counter', () => {
     expect(isTakeaway({ cart: [{ category: 'FRAME' }] })).toBe(true);
     expect(isTakeaway({ cart: [{ category: 'ACCESSORIES' }], delivery_date: null })).toBe(true);

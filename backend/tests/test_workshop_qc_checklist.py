@@ -175,6 +175,7 @@ class FakeRepo:
         checklist_items=None,
         waived=False,
         waive_reason=None,
+        expected_status=None,
     ) -> bool:
         target = "READY" if (passed or waived) else "QC_FAILED"
         qc_fields: Dict[str, Any] = {

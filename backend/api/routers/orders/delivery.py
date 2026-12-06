@@ -411,7 +411,9 @@ async def sync_order_with_job(
     QC_FAILED (a re-QC on a job already on the pickup shelf failed): the job
     goes back to the bench, so a READY order leaves the counter queue
     (READY -> PROCESSING, atomic claim) and comes back through the READY leg
-    when the rework passes QC. The response says so (order_warning)."""
+    when the rework passes QC. The response says so (order_warning). An
+    order already DELIVERED/SHIPPED is not moved, but the warning is loud:
+    the customer has goods that just failed QC."""
     order_id = (job or {}).get("order_id")
     if not order_id or new_status not in ("READY", "DELIVERED", "QC_FAILED"):
         return {}
@@ -422,6 +424,15 @@ async def sync_order_with_job(
     status = (order.get("status") or "").upper()
     number = order.get("order_number") or order_id
     if new_status == "QC_FAILED":
+        if status in ("DELIVERED", "SHIPPED"):
+            logger.warning("[ORDERS] job %s failed QC but order %s is already %s", job.get("job_id"), order_id, status)
+            return {
+                "order_status": status,
+                "order_warning": (
+                    f"The job failed QC but order {number} is already {status} - "
+                    "the customer has the goods. Recall them for a check."
+                ),
+            }
         if status != "READY":
             return {"order_status": status}
         if _claim_order_status(repo, order_id, "PROCESSING", "READY", current_user.get("user_id")):

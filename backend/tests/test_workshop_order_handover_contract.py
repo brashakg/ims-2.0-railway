@@ -612,3 +612,113 @@ def test_fitting_confirmation_sales_yes_workshop_staff_never(client, env):
     )
     assert r.status_code == 200, r.text
     assert _job(env)["fitting_details"]["confirmed_by_sales"] is True
+
+
+# ---------------------------------------------------------------------------
+# Residual pass (r3): a failed re-QC racing a counter handover, and the
+# job-to-order write path across the shop boundary.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("door", ["qc", "qc-checklist"])
+def test_failed_re_qc_loses_to_a_counter_handover_inside_its_write(client, env, door):
+    """The QC door read the job READY; the counter hands over inside its
+    write. The QC write is compare-and-set on READY, so the DELIVERED job is
+    never rewritten to QC_FAILED, and the bench is told loudly."""
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    _counter_lands_inside_the_write(env)
+    if door == "qc":
+        r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=false", headers=_bench())
+    else:
+        r = client.post("/api/v1/workshop/jobs/J-1/qc-checklist", headers=_bench(),
+                        json={"checklist": [{"key": "power", "label": "Power", "passed": False}]})
+    assert r.status_code == 409, r.text
+    assert "handed over to the customer" in r.json()["detail"]
+    job = _job(env)
+    assert job["status"] == "DELIVERED"
+    assert [h["status"] for h in job.get("status_history") or []] == ["DELIVERED"]
+    _one_counter_handover(env)
+    assert _order(env)["status"] == "DELIVERED"
+
+
+def test_failed_qc_on_a_job_whose_order_was_already_handed_over_is_loud(client, env):
+    """Order DELIVERED, its job still on the shelf (READY): a failed QC
+    leaves the order alone but says the customer has the goods."""
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="DELIVERED")
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=false", headers=_bench())
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "DELIVERED"
+    assert "customer has the goods" in r.json()["order_warning"]
+    assert _order(env)["status"] == "DELIVERED"
+
+
+FOREIGN = "BV-OTHER-02"
+
+_FOREIGN_DOORS = {
+    "qc-pass": ("post", "/api/v1/workshop/jobs/J-1/qc?passed=true", None, "_bench"),
+    "qc-checklist-pass": ("post", "/api/v1/workshop/jobs/J-1/qc-checklist",
+                          {"checklist": [{"key": "power", "label": "Power", "passed": True}]}, "_bench"),
+    "status-ready": ("patch", "/api/v1/workshop/jobs/J-1/status", {"status": "READY"}, "_mgr"),
+    "status-delivered": ("patch", "/api/v1/workshop/jobs/J-1/status",
+                         {"status": "DELIVERED", "picked_up_by_name": "Somebody"}, "_mgr"),
+    "label-pickup": ("post", "/api/v1/workshop/jobs/J-1/scan-advance",
+                     {"scanned_code": "WS-J-1", "station": "PICKUP"}, "_cashier"),
+    "lab-pickup": ("post", "/api/v1/workshop/scan",
+                   {"scanned_code": "WS-J-1", "station_code": "PICKUP"}, "_cashier"),
+}
+
+
+@pytest.mark.parametrize("door", sorted(_FOREIGN_DOORS))
+def test_a_job_door_never_writes_a_foreign_shop_order(client, env, door):
+    """A job stamped with this shop but attached to ANOTHER shop's order (the
+    cross-shop row the cloned fixture holds): every job door that would now
+    write the linked order as the job-door user refuses before any write -
+    the job is out of reach (THE store rule of a job is its own shop AND its
+    order's shop). The foreign order is unchanged in storage: status, money,
+    no delivery stamp, no handover record; the job did not move either."""
+    start = "COMPLETED" if door.startswith(("qc", "status-ready")) else "READY"
+    _seed(env, paid=3000.0, jobs=(("J-1", start),),
+          order_status="CONFIRMED" if start == "COMPLETED" else "READY")
+    env["jobs"].update("J-1", {"current_station": "DISPATCH"})
+    env["orders"].update("O-1", {"store_id": FOREIGN})
+    before = dict(_order(env))
+    method, url, body, who = _FOREIGN_DOORS[door]
+    headers = globals()[who]()
+    r = getattr(client, method)(url, headers=headers, **({"json": body} if body is not None else {}))
+    order = _order(env)
+    for key in ("status", "store_id", "amount_paid", "balance_due", "payments"):
+        assert order.get(key) == before.get(key), (key, r.text)
+    assert not order.get("delivered_at") and not order.get("handover_record"), r.text
+    assert _job(env)["status"] == start, r.text
+    assert "order_status" not in (r.json() if r.headers.get("content-type", "").startswith("application/json") else {}), r.text
+    assert r.status_code in (200, 403, 404), r.text
+
+
+@pytest.mark.parametrize("door", ["qc-pass", "status-delivered"])
+def test_the_order_write_itself_refuses_a_foreign_shop_order(client, env, monkeypatch, door):
+    """Defence in depth on the new job-to-order write path: even with the
+    job-reach rule out of the way (a future door that forgets it), the job
+    door's order write runs as the job-door user through mark_ready /
+    _deliver, whose store guard refuses another shop's order. The job may
+    move; the foreign order is unchanged in storage and the response says
+    so (order_warning)."""
+    from api.routers.workshop import helpers
+
+    monkeypatch.setattr(helpers, "_job_in_reach", lambda job, user: bool(job))
+    start = "COMPLETED" if door == "qc-pass" else "READY"
+    _seed(env, paid=3000.0, jobs=(("J-1", start),),
+          order_status="CONFIRMED" if start == "COMPLETED" else "READY")
+    env["orders"].update("O-1", {"store_id": FOREIGN})
+    before = dict(_order(env))
+    method, url, body, who = _FOREIGN_DOORS[door]
+    r = getattr(client, method)(url, headers=globals()[who](), **({"json": body} if body is not None else {}))
+    order = _order(env)
+    for key in ("status", "store_id", "amount_paid", "balance_due", "payments"):
+        assert order.get(key) == before.get(key), (key, r.text)
+    assert not order.get("delivered_at") and not order.get("handover_record"), r.text
+    if r.status_code == 200:
+        assert r.json().get("order_warning"), r.text
+        assert r.json()["order_status"] == before["status"], r.text
+    else:
+        assert r.status_code in (403, 404), r.text
+        assert _job(env)["status"] == start, r.text

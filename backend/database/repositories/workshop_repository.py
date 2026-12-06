@@ -194,8 +194,14 @@ class WorkshopJobRepository(BaseRepository):
         checklist_items: Optional[List[Dict]] = None,
         waived: bool = False,
         waive_reason: Optional[str] = None,
+        expected_status: Optional[str] = None,
     ) -> bool:
-        """Record a QC result and transition the job status via update_status so
+        """``expected_status``: compare-and-set on the status the QC door
+        judged -- both writes land only while the job still reads it, so a
+        job handed over at the counter meanwhile is never rewritten to
+        QC_FAILED/READY (False, status untouched).
+
+        Record a QC result and transition the job status via update_status so
         that all timestamp fields (status_updated_at, delivered_at, ...) are
         stamped consistently.
 
@@ -238,10 +244,15 @@ class WorkshopJobRepository(BaseRepository):
 
         # Write QC fields first, then transition status (separate update so
         # status_updated_at reflects the transition timestamp accurately).
-        ok = self.update(job_id, qc_update)
+        if expected_status:
+            ok = self.update(job_id, qc_update, expected={"status": expected_status})
+        else:
+            ok = self.update(job_id, qc_update)
         if not ok:
             return False
-        return self.update_status(job_id, target_status, by_user)
+        return self.update_status(
+            job_id, target_status, by_user, expected_status=expected_status
+        )
 
     def get_technician_workload(
         self, store_id: str, exclude_job_ids: Optional[List[str]] = None

@@ -145,6 +145,22 @@ describe('Orders detail: Mark ready', () => {
     expect(screen.queryByRole('button', { name: /^mark ready$/i })).toBeNull();
   });
 
+  it.each([
+    ['an Rx hold', { rx_pending: true, fulfillment_hold: true }],
+    ['a stock hold', { fulfillment_hold: true, stock_hold_reason: 'unit not claimed' }],
+  ])('an order on %s shows Mark ready disabled and never calls the server', async (_label, hold) => {
+    currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
+    getOrder.mockResolvedValue({ ...row, ...hold });
+    getOrders.mockResolvedValue({ orders: [{ ...row, ...hold }] });
+    await openOrderDetail();
+    const button = await screen.findByRole('button', { name: /^mark ready$/i });
+    expect(button).toBeDisabled();
+    expect(button.getAttribute('title')).toMatch(/clear the hold before marking it ready/);
+    fireEvent.click(button);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(markReady).not.toHaveBeenCalled();
+  });
+
   it('an optometrist (not a handover role) never sees it', async () => {
     currentUser = { id: 'u-o', activeRole: 'OPTOMETRIST', roles: ['OPTOMETRIST'], activeStoreId: 'S1' };
     await openOrderDetail();

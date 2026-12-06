@@ -27,6 +27,23 @@ from .models import QcChecklistBody
 from .helpers import _assert_job_store_access
 
 
+def _raise_if_job_moved(repo, job: dict) -> None:
+    """The QC write is compare-and-set on the status this door judged: a
+    job that moved meanwhile (typically handed over at the counter) was not
+    rewritten. Say so loudly instead of a bare 500."""
+    now = (repo.find_by_id(job.get("job_id")) or {}).get("status")
+    if now and now != job.get("status"):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"This job changed to {now} while QC was being recorded"
+                + (" - it was handed over to the customer meanwhile; recall the "
+                   "glasses for a check" if now == "DELIVERED" else "")
+                + ". Its status was not changed; refresh the board."
+            ),
+        )
+
+
 @router.post("/jobs/{job_id}/qc")
 async def qc_job(
     job_id: str,
@@ -61,6 +78,7 @@ async def qc_job(
             passed,
             notes or "",
             current_user.get("user_id"),
+            expected_status=job.get("status"),
         ):
             status = "READY" if passed else "QC_FAILED"
             # The order follows: a pass puts it on the counter queue; a failed
@@ -76,6 +94,7 @@ async def qc_job(
                 **order_outcome,
             }
 
+        _raise_if_job_moved(repo, job)
         raise HTTPException(status_code=500, detail="Failed to record QC")
 
     return {"message": "QC recorded", "status": "READY" if passed else "QC_FAILED"}
@@ -191,6 +210,7 @@ async def qc_checklist(
         checklist_items=stamped_items,
         waived=payload.waived,
         waive_reason=payload.waive_reason,
+        expected_status=job.get("status"),
     ):
         target_status = "READY" if effective_pass else "QC_FAILED"
         from ..orders.delivery import sync_order_with_job
@@ -211,6 +231,7 @@ async def qc_checklist(
             ),
         }
 
+    _raise_if_job_moved(repo, job)
     raise HTTPException(status_code=500, detail="Failed to record QC checklist")
 
 
