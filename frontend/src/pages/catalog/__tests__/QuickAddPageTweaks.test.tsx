@@ -384,3 +384,23 @@ describe('12 - the Website page (owner 2026-10-19)', () => {
     expect(payload.attributes.preorder_ship_days).toBe('10');
   });
 });
+
+describe('HQ-UX-03 (Codex 2026-12-05) - a filled-but-incompatible value is not "missing"', () => {
+  it('blank required fields read "Still missing"; a clip left on a clip-ready frame reads "Fix before saving" with the fix', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByText('Frame'));
+    const bar = () => screen.getByTestId('qa-still-missing');
+    expect(bar().textContent).toMatch(/^Still missing:/);
+
+    fill(screen.getByLabelText(/^Clip-On/), 'Clip(s) in box');
+    fill(screen.getByLabelText(/^Clip 1/), 'Clear');
+    fill(screen.getByLabelText(/^Clip-On/), 'Clip-ready, no clip in box');
+
+    expect(bar().textContent).toMatch(/^Fix before saving:/);
+    const clipChip = stillMissing().find((t) => t?.startsWith('Clip 1'));
+    expect(clipChip).toMatch(/Remove this clip: clips are recorded only when Clip-On is "Clip\(s\) in box"/);
+    // An empty required field keeps its plain label (no reason appended).
+    expect(stillMissing()).toContain('MRP');
+  });
+});

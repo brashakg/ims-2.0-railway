@@ -11,6 +11,11 @@ import { fieldLabelFor } from '../productAddShared';
 import { ReviewQueueBar } from './ReviewQueueBar';
 import type { QuickAddForm } from './useQuickAddForm';
 
+// An empty field the validator asks for ("X is required", "Pick an HSN code",
+// "Please select a category", "A Pre-order needs ...") vs a value that is
+// there but wrong (off-list, a clip on a clip-ready frame, offer above MRP).
+const isGap = (msg: string) => /required|needs|^Pick |select a/i.test(msg);
+
 export function SaveBar({ form }: { form: QuickAddForm }) {
   const {
     isReviewMode, queuePos, reviewDirty, isSubmitting, reviewApproving,
@@ -107,7 +112,10 @@ export function SaveBar({ form }: { form: QuickAddForm }) {
             className="flex flex-wrap items-center gap-1.5 text-xs text-gray-600"
             data-testid="qa-still-missing"
           >
-            Still missing:
+            {/* HQ-UX-03: a filled-but-incompatible value (a clip on a
+                clip-ready frame, offer above MRP) is not "missing" -- say so
+                and carry the validator's own reason, which names the fix. */}
+            {Object.values(liveErrors).every(isGap) ? 'Still missing:' : 'Fix before saving:'}
             {Object.keys(liveErrors).map((k) => (
               <button
                 key={k}
@@ -116,6 +124,7 @@ export function SaveBar({ form }: { form: QuickAddForm }) {
                 className="inline-flex min-h-9 items-center rounded-full bg-red-50 px-2.5 text-[11px] font-medium text-red-700 hover:bg-red-100"
               >
                 {fieldLabelFor(selectedCategory, k)}
+                {isGap(liveErrors[k]) ? '' : ` — ${liveErrors[k]}`}
               </button>
             ))}
             <span className="text-gray-400">— tap one to jump to it</span>

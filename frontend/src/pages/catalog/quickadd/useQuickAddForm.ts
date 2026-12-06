@@ -504,7 +504,11 @@ export function useQuickAddForm() {
         .then((r) => {
           if (!alive) return;
           skuAskedRef.current = { category: selectedCategory, typed, decides: r?.identity_fields };
-          setSkuPreview(!r?.sku ? '' : r.taken ? `${r.sku}-<number> (${r.sku} is in use)` : r.sku);
+          // HQ-UX-06: an identical product is refused (409 -> open it or add a
+          // variant); only a DIFFERENT product sharing the base gets a number.
+          setSkuPreview(!r?.sku ? '' : r.taken
+            ? `${r.sku} is already used — the same product: open it or add a variant; a different product gets a number added`
+            : r.sku);
         })
         .catch(() => { if (alive) setSkuPreview(''); });
     }, IDENTITY_DEBOUNCE_MS);
