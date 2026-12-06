@@ -9,6 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 
 let currentRoles: string[] = [];
 let listed: Record<string, unknown>[] = [];
@@ -148,16 +149,49 @@ describe('Codex 2026-12-05 naming residuals on these two doors', () => {
     expect(link.getAttribute('href')).toBe('/settings/users');
   });
 
-  it('HQ-FINAL-A11Y-01: Add New User close X has an accessible name and closes the draft', async () => {
-    currentRoles = ['ADMIN'];
-    render(<ToastProvider><UserManagementSection /></ToastProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: /Add User/ }));
-    const modal = screen.getByRole('heading', { name: 'Add New User' }).closest('div.bg-white') as HTMLElement;
-    const close = within(modal).getByRole('button', { name: 'Close' });
-    close.focus();
-    expect(close).toHaveFocus();
-    fireEvent.click(close);
+  // HQ-FINAL-A11Y-01: the X is reached and pressed from the KEYBOARD (Shift+Tab
+  // out of the first field, then Space / Enter), is announced as "Close", and
+  // closing a FILLED draft -- by the X or by Cancel -- creates nobody and the
+  // next Add User opens empty.
+  async function openFilledDraft(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /Add User/ }));
+    await user.type(screen.getByLabelText('Username *'), 'draft.person');
+    await user.type(screen.getByLabelText('Full Name *'), 'Draft Person');
+    await user.type(screen.getByLabelText('Email *'), 'draft@example.invalid');
+  }
+  const expectClosedAndClean = async (user: ReturnType<typeof userEvent.setup>) => {
     expect(screen.queryByRole('heading', { name: 'Add New User' })).toBeNull();
     expect(createUser).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: /Add User/ }));
+    expect((screen.getByLabelText('Username *') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Full Name *') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Email *') as HTMLInputElement).value).toBe('');
+  };
+
+  it.each([['{Enter}'], [' ']])('HQ-FINAL-A11Y-01: the X closes a filled draft from the keyboard (%s)', async (key) => {
+    currentRoles = ['ADMIN'];
+    const user = userEvent.setup();
+    render(<ToastProvider><UserManagementSection /></ToastProvider>);
+    await openFilledDraft(user);
+    const modal = screen.getByRole('heading', { name: 'Add New User' }).closest('div.bg-white') as HTMLElement;
+    const close = within(modal).getByRole('button', { name: 'Close' });
+    expect(close).toHaveAttribute('type', 'button');
+    expect(close.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    screen.getByLabelText('Username *').focus();
+    await user.tab({ shift: true });
+    expect(close).toHaveFocus();
+    await user.keyboard(key);
+    await expectClosedAndClean(user);
+  });
+
+  it('HQ-FINAL-A11Y-01: Cancel closes a filled draft from the keyboard, nothing created', async () => {
+    currentRoles = ['ADMIN'];
+    const user = userEvent.setup();
+    render(<ToastProvider><UserManagementSection /></ToastProvider>);
+    await openFilledDraft(user);
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    await user.keyboard('{Enter}');
+    await expectClosedAndClean(user);
   });
 });

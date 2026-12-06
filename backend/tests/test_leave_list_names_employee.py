@@ -64,3 +64,28 @@ def test_foreign_shop_leave_stays_out_of_reach(monkeypatch):
     body = _list(monkeypatch)
     assert "L9" not in {lv["leave_id"] for lv in body["leaves"]}
     assert "Foreign Person" not in str(body)
+
+
+class _BrokenUsers:
+    def find_many(self, *a, **k):
+        raise RuntimeError("users collection unavailable")
+
+
+def test_a_failed_name_lookup_falls_back_to_the_id_never_blank(monkeypatch):
+    monkeypatch.setattr(hr_mod, "get_leave_repository", lambda: _Repo(_LEAVES))
+    monkeypatch.setattr(hr_mod, "get_user_repository", lambda: _BrokenUsers())
+    body = asyncio.run(
+        hr_mod.list_leaves(employee_id=None, status=None, store_id=None, current_user=_MANAGER)
+    )
+    names = {lv["leave_id"]: lv["employee_name"] for lv in body["leaves"]}
+    assert names == {"L1": "E1", "L2": "E2", "L3": "GHOST"}
+
+
+def test_a_stored_employee_name_is_kept(monkeypatch):
+    rows = [dict(_LEAVES[0], employee_name="Asha (as filed)")]
+    monkeypatch.setattr(hr_mod, "get_leave_repository", lambda: _Repo(rows))
+    monkeypatch.setattr(hr_mod, "get_user_repository", lambda: _Repo(_USERS))
+    body = asyncio.run(
+        hr_mod.list_leaves(employee_id=None, status=None, store_id=None, current_user=_MANAGER)
+    )
+    assert [lv["employee_name"] for lv in body["leaves"]] == ["Asha (as filed)"]

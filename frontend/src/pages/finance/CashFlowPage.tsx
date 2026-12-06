@@ -669,6 +669,7 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
             className={`${cls} col-span-2`}
             value={billKind}
             onChange={(e) => { setBillKind(e.target.value as '' | 'GOODS' | 'SERVICES'); setReceiptId(''); }}
+            aria-label="This bill is for"
           >
             <option value="">This bill is for…</option>
             <option value="GOODS">Goods (frames, lenses, stock — needs the goods receipt)</option>
@@ -695,10 +696,19 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
               testId="bill-shop"
             />
           )}
-          <input className={cls} placeholder="Bill / invoice no" onChange={(e) => set('bill_number', e.target.value)} />
-          <input className={cls} type="date" defaultValue={today} onChange={(e) => set('bill_date', e.target.value)} />
-          <input className={cls} type="number" placeholder="Taxable amount" onChange={(e) => set('taxable_amount', e.target.value)} />
-          <input className={cls} type="number" placeholder="Tax (GST)" onChange={(e) => set('tax_amount', e.target.value)} />
+          {/* HQ-UX-04: the bill's fields keep a visible name once filled, like the payment's. */}
+          <label className="text-xs text-gray-600">Bill / invoice no
+            <input className={cls} placeholder="Bill / invoice no" onChange={(e) => set('bill_number', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Bill date
+            <input className={cls} type="date" defaultValue={today} onChange={(e) => set('bill_date', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Taxable amount
+            <input className={cls} type="number" placeholder="Taxable amount" onChange={(e) => set('taxable_amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Tax (GST)
+            <input className={cls} type="number" placeholder="Tax (GST)" onChange={(e) => set('tax_amount', e.target.value)} />
+          </label>
           {canTick175 && (
             <select
               className={`${cls} col-span-2`}
@@ -801,9 +811,15 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
           {creditType === 'RETURN_CN' ? <p className="col-span-2 text-sm text-gray-600">
             Use the matching vendor return to record the supplier’s actual credit note and original bill details.
           </p> : <>
-          <input className={cls} type="number" placeholder="Amount" onChange={(e) => set('amount', e.target.value)} />
-          <input className={cls} type="date" defaultValue={today} onChange={(e) => set('date', e.target.value)} />
-          <input className={`${cls} col-span-2`} placeholder="Reason for adjustment" onChange={(e) => set('reason', e.target.value)} />
+          <label className="text-xs text-gray-600">Amount
+            <input className={cls} type="number" placeholder="Amount" onChange={(e) => set('amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Note date
+            <input className={cls} type="date" defaultValue={today} onChange={(e) => set('date', e.target.value)} />
+          </label>
+          <label className="col-span-2 text-xs text-gray-600">Reason for adjustment
+            <input className={cls} placeholder="Reason for adjustment" onChange={(e) => set('reason', e.target.value)} />
+          </label>
           <PurchaseShopField
             value={moneyShop}
             onChange={setMoneyShop}
