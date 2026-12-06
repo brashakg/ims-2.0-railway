@@ -700,34 +700,46 @@ def undo_writeoff(db, unit: dict) -> None:
 
 UNDO_UNFINISHED = ("Quarantined, but its damage write-off was not taken back. "
                    "Press Quarantine again to finish it.")
+UNDO_STUCK = ("Quarantined, but part of its damage write-off was not taken back and pressing "
+              "again will not finish it. Ask the Accountant to check its GST write-off.")
 
 
 def finish_undo(db, unit: dict) -> None:
-    """undo_writeoff for a quarantine door, whose move has already saved: a
-    failure is a 500 naming the press that finishes it -- Quarantine again on
-    the now-QUARANTINED piece re-runs this (undo_unfinished), each step
-    idempotent, so nothing is taken back twice."""
+    """undo_writeoff for a quarantine door, whose move has already saved. A
+    failure is a 500; it names the Quarantine re-press only when that press
+    will finish the job -- undo_unfinished reads it off what is stored, and
+    the re-press re-runs every step, each idempotent, so nothing is taken
+    back twice."""
     try:
         undo_writeoff(db, unit)
     except Exception:  # noqa: BLE001
         logger.error("[WRITEOFF_ITC] %s quarantined, its write-off NOT taken back", _sid(unit), exc_info=True)
         from fastapi import HTTPException
 
-        raise HTTPException(status_code=500, detail=UNDO_UNFINISHED)
+        again = undo_unfinished(db, {**unit, "status": "QUARANTINED"})
+        raise HTTPException(status_code=500, detail=UNDO_UNFINISHED if again else UNDO_STUCK)
 
 
 def undo_unfinished(db, unit: dict) -> bool:
-    """A QUARANTINED piece back from DAMAGED whose undo did not finish: a
-    damage loss row of it still has no reversal (undo_writeoff takes the GST
-    row back first, the loss row second, so an open loss row covers a
-    failure at either step)."""
-    from .item_events import StockState, canonical_state
+    """A QUARANTINED piece whose damage write-off is not all taken back, read
+    off what is stored (a held piece carries none of these): its GST reversal
+    row still active, a damage loss row with no reversal, or its ledger still
+    ending at DAMAGED (the press that moved it stopped before recording the
+    move). The reversal row covers a piece damaged before the loss rows
+    existed (D162)."""
+    from .item_events import StockState, canonical_state, unit_history
 
     if db is None or canonical_state(unit.get("status")) != StockState.QUARANTINED:
         return False
+    sid = _sid(unit)
+    if db.get_collection(COLLECTION).find_one({"_id": sid}):
+        return True
     coll = db.get_collection("stock_shrinkage")
-    return any(not coll.find_one({"line_key": f"undo:{r.get('line_key')}"})
-               for r in coll.find({"source": "QUARANTINE_DAMAGE", "stock_id": _sid(unit)}, {"line_key": 1}))
+    if any(not coll.find_one({"line_key": f"undo:{r.get('line_key')}"})
+           for r in coll.find({"source": "QUARANTINE_DAMAGE", "stock_id": sid}, {"line_key": 1})):
+        return True
+    last = unit_history(db, sid)[-1:]
+    return bool(last) and last[0].get("to_state") == StockState.DAMAGED.value
 
 
 def _undo_reversal(db, unit: dict) -> None:

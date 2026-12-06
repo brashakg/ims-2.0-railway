@@ -191,8 +191,12 @@ async def quarantine_in(
     from ..services.writeoff_itc import finish_undo, undo_unfinished
 
     if undo_unfinished(db, unit):
-        # Pressed again after its undo did not save: finish it (idempotent).
-        finish_undo(db, unit)
+        # Pressed again after a damaged piece's move saved but its tail did
+        # not: the one tail both doors share finishes it (idempotent).
+        from .inventory.quarantine import finish_quarantine
+
+        await finish_quarantine(db, unit, current_user, reason=(req.reason or "").strip().upper(),
+                                notes=req.notes)
         return {"event": None, "message": "Damage write-off taken back"}
     ok, ev = ie.record_event_atomic(
         db,

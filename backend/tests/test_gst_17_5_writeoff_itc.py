@@ -575,23 +575,49 @@ def test_a_damaged_piece_brought_back_after_its_month_is_filed_is_reclaimed(worl
     assert (rul["camt"], oth["camt"], portal["itc_net"]["camt"]) == (77.5, 77.5, 0.0)
 
 
-@pytest.mark.parametrize("fails", ["gst", "loss"])
+def _press(door, sid):
+    if door == "item":
+        return _run(iev.quarantine_in(sid, iev.QuarantineInRequest(reason="DEFECTIVE"), ADMIN))
+    return _requarantine(sid)
+
+
+def _history(db, sid):
+    """The piece's ledger (event type, to state) in order, and its
+    STOCK_QUARANTINED audit rows."""
+    rows = sorted(db.item_events.find({"stock_id": sid}), key=lambda e: e.get("event_seq") or 0)
+    return ([(e.get("event_type"), e.get("to_state")) for e in rows],
+            db.audit_logs.count_documents({"entity_id": sid, "action": "STOCK_QUARANTINED"}))
+
+
+def _recorded_once(db, sid, door):
+    """The move into QUARANTINED is on record exactly once: the ledger ends
+    there with ONE quarantine.in, and the PATCH door's own audit row (the
+    /items door's audit is its ledger write's) is there once."""
+    ledger, audits = _history(db, sid)
+    assert ledger[-1] == ("quarantine.in", "QUARANTINED"), ledger
+    assert [t for t, _ in ledger].count("quarantine.in") == 1, ledger
+    assert audits == (1 if door == "inventory" else 0), audits
+
+
+@pytest.mark.parametrize("fails", ["gst", "loss", "legacy-gst"])
 @pytest.mark.parametrize("door", ["item", "inventory"])
 def test_a_damage_undo_that_did_not_save_is_finished_by_pressing_quarantine_again(world, october, monkeypatch,
                                                                                     door, fails):
-    """Residual f5. The quarantine move saves, then its undo raises (at the
-    GST step or the loss step): the 500 names the press that finishes it,
-    and that press -- on the now-QUARANTINED piece -- takes back both the
-    GST reversal and the loss line, once. Pressed a third time it is a plain
-    'already quarantined' again."""
+    """Residual f5 + pass 2. The quarantine move saves, then its undo raises
+    (at the GST step or the loss step): the 500 names the press that
+    finishes it, and that press -- on the now-QUARANTINED piece -- takes back
+    both the GST reversal and the loss line, once, with the move on record
+    once (ledger + audit: the PATCH door records it BEFORE the undo, rr5).
+    legacy-gst: a piece damaged before the D162 loss rows (none to find)
+    whose GST step fails -- its still-active reversal row is what the
+    re-press finds (rr5). Pressed a third time it is a plain 'already
+    quarantined' again."""
     from fastapi import HTTPException
 
     from api.services import product_cost, writeoff_itc as wo
 
     def press():
-        if door == "item":
-            return _run(iev.quarantine_in(sid, iev.QuarantineInRequest(reason="DEFECTIVE"), ADMIN))
-        return _requarantine(sid)
+        return _press(door, sid)
 
     db = world["db"]
     _stocked(db, "GRN-WO-0031")
@@ -599,13 +625,15 @@ def test_a_damage_undo_that_did_not_save_is_finished_by_pressing_quarantine_agai
     sid = "SU-GRN-WO-0031-0"
     _damage(db, sid)
     assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 1
-    loss = product_cost.stock_loss_by(db)[None]
-    assert loss > 0
+    if fails == "legacy-gst":
+        db.stock_shrinkage.delete_many({"stock_id": sid})  # damaged before D162: no loss row
+    loss = product_cost.stock_loss_by(db).get(None, 0.0)
+    assert (loss > 0) == (fails != "legacy-gst")
 
     def _boom(*_a, **_k):
         raise RuntimeError("did not save")
     with monkeypatch.context() as m:
-        if fails == "gst":
+        if fails in ("gst", "legacy-gst"):
             m.setattr(wo, "_undo_reversal", _boom)
         else:
             m.setattr(product_cost, "reverse_stock_loss", _boom)
@@ -613,19 +641,82 @@ def test_a_damage_undo_that_did_not_save_is_finished_by_pressing_quarantine_agai
             press()
     assert err.value.status_code == 500 and err.value.detail == wo.UNDO_UNFINISHED
     assert db.stock_units.find_one({"stock_id": sid})["status"] == "QUARANTINED"
-    assert product_cost.stock_loss_by(db)[None] == loss  # stuck: still a loss
+    assert product_cost.stock_loss_by(db).get(None, 0.0) == loss  # stuck: still a loss
+
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == (0 if fails == "loss" else 1)
+    _recorded_once(db, sid, door)  # recorded before the undo ran
 
     out = press()  # the press the 500 names
     assert out["message"] == "Damage write-off taken back"
     assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
     assert _written_off(r3b._compute_gstr3b(OCTOBER, STORE)) == 0.0
-    assert product_cost.stock_loss_by(db)[None] == 0.0
-    rows = db.stock_shrinkage.count_documents({})
+    assert product_cost.stock_loss_by(db).get(None, 0.0) == 0.0
+    _recorded_once(db, sid, door)
+    rows, history = db.stock_shrinkage.count_documents({}), _history(db, sid)
     with pytest.raises(HTTPException) as again:
         press()  # nothing left to finish: a plain double press
     assert again.value.status_code == 409
-    assert db.stock_shrinkage.count_documents({}) == rows
-    assert product_cost.stock_loss_by(db)[None] == 0.0
+    assert db.stock_shrinkage.count_documents({}) == rows and _history(db, sid) == history
+    assert product_cost.stock_loss_by(db).get(None, 0.0) == 0.0
+
+
+@pytest.mark.parametrize("door", ["item", "inventory"])
+def test_a_quarantine_press_that_stopped_before_recording_its_move_is_finished_by_pressing_again(
+        world, october, door):
+    """Pass 2: the PATCH door's status write saved and the press stopped
+    there (no audit row, no ledger row, no undo). The ledger still ends at
+    DAMAGED: a press on either door puts the move on record once and takes
+    the write-off back; a further press is the plain 409, nothing added."""
+    from fastapi import HTTPException
+
+    from api.services import product_cost
+
+    db = world["db"]
+    _stocked(db, "GRN-WO-0033")
+    _line_bill("GRN-WO-0033", "TAX-WO-33")
+    sid = "SU-GRN-WO-0033-0"
+    _damage(db, sid)
+    db.stock_units.update_one({"stock_id": sid}, {"$set": {"status": "QUARANTINED"}})  # stopped here
+    assert _history(db, sid)[0][-1] == ("quarantine.out", "DAMAGED")
+    assert _press(door, sid)["message"] == "Damage write-off taken back"
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
+    assert product_cost.stock_loss_by(db).get(None, 0.0) == 0.0
+    _recorded_once(db, sid, "inventory")  # the shared tail writes the PATCH door's audit row
+    history = _history(db, sid)
+    with pytest.raises(HTTPException) as again:
+        _press(door, sid)
+    assert again.value.status_code == 409 and _history(db, sid) == history
+
+
+@pytest.mark.parametrize("door", ["item", "inventory"])
+def test_a_failed_undo_names_the_re_press_only_when_it_will_finish_it(world, october, monkeypatch, door):
+    """Pass 2 (rr5): a legacy piece (no loss row) whose GST true-up fails
+    AFTER its reversal row went has nothing a re-press can find or redo, so
+    the 500 does not tell the user to press again (a re-press is the plain
+    409)."""
+    from fastapi import HTTPException
+
+    from api.services import writeoff_itc as wo
+
+    db = world["db"]
+    _stocked(db, "GRN-WO-0034")
+    _line_bill("GRN-WO-0034", "TAX-WO-34")
+    sid = "SU-GRN-WO-0034-0"
+    _damage(db, sid)
+    db.stock_shrinkage.delete_many({"stock_id": sid})
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("did not save")
+    with monkeypatch.context() as m:
+        m.setattr(wo, "_trim_top_up", _boom)
+        with pytest.raises(HTTPException) as err:
+            _press(door, sid)
+    assert err.value.status_code == 500 and "Press Quarantine again" not in str(err.value.detail)
+    assert err.value.detail == getattr(wo, "UNDO_STUCK", None)
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
+    with pytest.raises(HTTPException) as again:
+        _press(door, sid)
+    assert again.value.status_code == 409
 
 
 @pytest.mark.parametrize("door", ["restock", "lift"])

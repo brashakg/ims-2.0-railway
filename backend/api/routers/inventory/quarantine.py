@@ -109,6 +109,73 @@ def _quarantine_audit(action: str, stock_id: str, store_id, user_id,
         logger.warning("[INVENTORY] quarantine audit failed: %s", e)
 
 
+async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, notes: Optional[str] = "",
+                            rtv_vendor_id: Optional[str] = None, left: Optional[str] = None) -> None:
+    """THE tail of a move into QUARANTINED whose status write has saved: the
+    PATCH door's every press, and both doors' re-press of a damaged piece
+    whose tail did not finish (writeoff_itc.undo_unfinished).
+
+    1. On record -- STOCK_QUARANTINED audit row, QUARANTINE_IN ledger row,
+       stock.quarantined dispatch (TASKMASTER's RTV chase), each fail-soft --
+       when the ledger lacks the move: `left` is the state this press moved
+       the piece out of; a re-press (left=None) reads it off the ledger,
+       which still ends there when the first press stopped before recording
+       (a ledger already ending at QUARANTINED records nothing again).
+    2. Then a damaged piece's write-off is taken back (writeoff_itc.
+       finish_undo, each step idempotent): a failure there is a 500 that
+       names the re-press only when the re-press will finish it, with the
+       move already on record.
+    """
+    from ...services import item_events as ie
+    from ...services.writeoff_itc import finish_undo
+
+    stock_id, store_id = unit.get("stock_id"), unit.get("store_id")
+    undo = left is None or ie.canonical_state(left) == ie.StockState.DAMAGED
+    if left is None:
+        last = ie.unit_history(db, stock_id)[-1:]
+        left = last[0].get("to_state") if last and last[0].get("to_state") != ie.StockState.QUARANTINED.value else None
+    if left is not None:
+        actor = current_user.get("user_id")
+        notes = (notes or "")[:200]
+        _quarantine_audit(
+            "STOCK_QUARANTINED", stock_id, store_id, actor,
+            {"status": left},
+            {"status": STOCK_STATUS_QUARANTINED, "quarantine_reason": reason},
+            {"notes": notes, "rtv_vendor_id": rtv_vendor_id},
+        )
+        # E3w: a PURELY ADDITIVE ledger row (no CAS, no projection) so
+        # /items/{id}/events sees the move. Fail-soft: it never undoes it.
+        try:
+            if db is not None:
+                ie.record_post_write_event(
+                    db,
+                    event_type=ie.ItemEventType.QUARANTINE_IN,
+                    actor_id=actor,
+                    stock_id=stock_id,
+                    from_state=ie.canonical_state(left) or left,
+                    to_state=ie.StockState.QUARANTINED,
+                    store_id=store_id,
+                    product_id=unit.get("product_id"),
+                    source_type="F21",
+                    payload={"quarantine_reason": reason, "notes": notes, "rtv_vendor_id": rtv_vendor_id},
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[INVENTORY] quarantine ledger emit failed: %s", e)
+        # Event bus (fail-soft): lets TASKMASTER raise an RTV follow-up after 7 days.
+        try:
+            from agents.registry import dispatch_event
+
+            await dispatch_event(
+                "stock.quarantined",
+                {"stock_id": stock_id, "store_id": store_id, "reason": reason, "actor_id": actor},
+                source="inventory_router",
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[INVENTORY] stock.quarantined dispatch failed: %s", e)
+    if undo:
+        finish_undo(db, unit)
+
+
 @router.patch("/stock/{stock_id}/quarantine")
 async def quarantine_stock_unit(
     stock_id: str,
@@ -144,12 +211,15 @@ async def quarantine_stock_unit(
         )
 
     current_status = (unit.get("status") or "AVAILABLE").strip().upper()
-    from ...services.writeoff_itc import finish_undo, undo_unfinished
+    from ...services.writeoff_itc import undo_unfinished
 
     if undo_unfinished(_get_db(), unit):
-        # Pressed again after its undo did not save: finish it (idempotent).
-        finish_undo(_get_db(), unit)
-        return mask_cost({"stock_unit": unit, "message": "Damage write-off taken back"}, current_user, "product")
+        # Pressed again after a damaged piece's move saved but its tail did
+        # not: finish it (every step idempotent).
+        await finish_quarantine(_get_db(), unit, current_user, reason=reason, notes=req.notes,
+                                rtv_vendor_id=req.rtv_vendor_id)
+        updated = stock_repo.find_by_id(stock_id) or unit
+        return mask_cost({"stock_unit": updated, "message": "Damage write-off taken back"}, current_user, "product")
     if current_status == STOCK_STATUS_QUARANTINED:
         raise HTTPException(
             status_code=409,
@@ -208,12 +278,6 @@ async def quarantine_stock_unit(
 
     if not stock_repo.update_if(stock_id, _quarantine_snapshot(unit), update):
         raise _stock_changed()
-    if current_status == "DAMAGED":
-        # Back from its write-off: the GST credit it reversed is claimed again
-        # (services/writeoff_itc) -- written off again later, it reverses
-        # again. A failure names the press that finishes it.
-        finish_undo(_get_db(), unit)
-
     # Per-store online stock (owner ruling 2026-09-06): an AVAILABLE unit just
     # left this shop's shelf, so its Shopify location goes down now, like a
     # POS sale. Fire-and-forget, fail-soft (never raises into the quarantine).
@@ -227,60 +291,10 @@ async def quarantine_stock_unit(
         except Exception as e:  # noqa: BLE001
             logger.debug("[INVENTORY] quarantine online stock write-back skipped: %s", e)
 
-    _quarantine_audit(
-        "STOCK_QUARANTINED",
-        stock_id,
-        store_id,
-        actor,
-        {"status": current_status},
-        {"status": STOCK_STATUS_QUARANTINED, "quarantine_reason": reason},
-        {"notes": update["quarantine_notes"], "rtv_vendor_id": req.rtv_vendor_id},
-    )
-
-    # E3w: converge this legacy F21 write-path onto the item-event ledger. The
-    # conditional status write + audit above already succeeded; this is a PURELY ADDITIVE
-    # ledger row (no CAS, no projection) recording the AVAILABLE/DAMAGED ->
-    # QUARANTINED transition so /items/{id}/events sees it. Fail-soft: any error
-    # is logged and swallowed -- it can never undo the quarantine just written.
-    try:
-        from ...services import item_events as ie
-
-        db_le = _get_db()
-        if db_le is not None:
-            frm = ie.canonical_state(current_status) or current_status
-            ie.record_post_write_event(
-                db_le,
-                event_type=ie.ItemEventType.QUARANTINE_IN,
-                actor_id=actor,
-                stock_id=stock_id,
-                from_state=frm,
-                to_state=ie.StockState.QUARANTINED,
-                store_id=store_id,
-                product_id=unit.get("product_id"),
-                source_type="F21",
-                payload={"quarantine_reason": reason,
-                         "notes": update["quarantine_notes"],
-                         "rtv_vendor_id": req.rtv_vendor_id},
-            )
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[INVENTORY] quarantine ledger emit failed: %s", e)
-
-    # Event bus (fail-soft): lets TASKMASTER raise an RTV follow-up after 7 days.
-    try:
-        from agents.registry import dispatch_event
-
-        await dispatch_event(
-            "stock.quarantined",
-            {
-                "stock_id": stock_id,
-                "store_id": store_id,
-                "reason": reason,
-                "actor_id": actor,
-            },
-            source="inventory_router",
-        )
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[INVENTORY] stock.quarantined dispatch failed: %s", e)
+    # On record (audit row, ledger row, RTV chase), THEN a damaged piece's
+    # write-off taken back: a failed undo leaves the move recorded.
+    await finish_quarantine(_get_db(), unit, current_user, reason=reason, notes=req.notes,
+                            rtv_vendor_id=req.rtv_vendor_id, left=current_status)
 
     updated = stock_repo.find_by_id(stock_id) or {**unit, **update}
     return mask_cost({"stock_unit": updated, "message": "Stock unit quarantined"}, current_user, "product")
