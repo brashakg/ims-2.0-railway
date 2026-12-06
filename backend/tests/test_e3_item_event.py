@@ -75,7 +75,10 @@ class CasCollection(FakeCollection):
     def find(self, filter=None, projection=None):
         return _CasCursor(d for d in self.docs if _cas_matches(d, filter))
 
-    def find_one(self, filter=None, projection=None):
+    def find_one(self, filter=None, projection=None, sort=None):
+        if sort:  # the newest-first reads (writeoff_itc._lost_at)
+            hits = list(self.find(filter).sort(*sort[0]))
+            return hits[0] if hits else None
         if not filter:
             return self.docs[0] if self.docs else None
         for d in self.docs:
@@ -408,6 +411,137 @@ def test_quarantine_release_dispositions(env, disposition, final_status, restore
     rows = _events(env, sid)
     assert len(rows) == 2
     assert {r["event_type"] for r in rows} == {"quarantine.in", "quarantine.out"}
+
+
+def test_a_damage_write_off_is_on_the_stock_loss_line_once_and_undone_by_a_reversing_row(env):
+    """D162: a quarantine release as DAMAGED is a write-off, so it is on the
+    P&L's Stock loss / shrinkage line -- at cost, on its shop, once (pressing
+    Damage again adds nothing). The piece back in play takes it back with ONE
+    negative row (the damage row is never edited); a repeated undo adds none."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost, writeoff_itc
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-DMG")
+    _run(quarantine_in("U-DMG", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _run(quarantine_release("U-DMG", damage, _ADMIN))
+    shrink = db.get_collection("stock_shrinkage")
+    assert [(r["source"], r["store_id"], r["shrinkage_value"]) for r in shrink.find({})] == [
+        ("QUARANTINE_DAMAGE", "S-A", 1500.0)]
+    _run(quarantine_release("U-DMG", damage, _ADMIN))  # pressed again
+    assert len(list(shrink.find({}))) == 1
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
+
+    unit = db.get_collection("stock_units").find_one({"stock_id": "U-DMG"})
+    writeoff_itc.undo_writeoff(db, unit)
+    writeoff_itc.undo_writeoff(db, unit)
+    rows = list(shrink.find({}))
+    assert [(r["source"], r["shrinkage_value"]) for r in rows] == [
+        ("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE_UNDONE", -1500.0)]
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 0.0}
+
+
+def test_a_damage_write_off_whose_loss_line_fails_is_booked_by_the_press_again_on_the_damage_day(
+    env, monkeypatch
+):
+    """D162 failure then retry. The first DAMAGE press moves the piece but its
+    stock-loss row does not save: 500, the piece DAMAGED, no row. The press
+    again writes ONE row dated on the DAMAGE event's day -- not the retry
+    day; a third press adds nothing."""
+    from datetime import datetime
+    from fastapi import HTTPException
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-DMG2")
+    _run(quarantine_in("U-DMG2", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    real = product_cost.book_stock_loss
+
+    def loss_store_down(*a, **k):
+        raise RuntimeError("loss store down")
+
+    monkeypatch.setattr(product_cost, "book_stock_loss", loss_store_down)
+    with pytest.raises(HTTPException) as exc:
+        _run(quarantine_release("U-DMG2", damage, _ADMIN))
+    monkeypatch.setattr(product_cost, "book_stock_loss", real)
+    assert exc.value.status_code == 500
+    assert env["stock_repo"].find_by_id("U-DMG2")["status"] == "DAMAGED"
+    shrink = db.get_collection("stock_shrinkage")
+    assert list(shrink.find({})) == []
+
+    (out,) = [e for e in _events(env, "U-DMG2") if e.get("to_state") == "DAMAGED"]
+    out["at"] = datetime(2026, 11, 20, 6, 0)  # damaged days before the retry
+    _run(quarantine_release("U-DMG2", damage, _ADMIN))
+    (row,) = shrink.find({})
+    assert (row["source"], row["store_id"], row["shrinkage_value"]) == ("QUARANTINE_DAMAGE", "S-A", 1500.0)
+    assert row["written_off_at"] == "2026-11-20T06:00:00+00:00"
+    assert product_cost.stock_loss_by(db, "store_id", from_day="2026-11-20", to_day="2026-11-20") == {"S-A": 1500.0}
+    _run(quarantine_release("U-DMG2", damage, _ADMIN))  # a third press
+    assert len(list(shrink.find({}))) == 1
+
+
+def test_a_damaged_piece_re_quarantined_and_damaged_again_is_one_loss(env):
+    """D162 residual (r3:0, r3:2). DAMAGED -> QUARANTINED through this door
+    is the piece back from its write-off, as on the inventory door: its loss
+    row is taken back then (one negative row). Damaged again it books one new
+    row -- so one piece is ONE cost on the stock-loss line, never two."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-RE")
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _run(quarantine_in("U-RE", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    _run(quarantine_release("U-RE", damage, _ADMIN))
+    _run(quarantine_in("U-RE", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 0.0}  # back from its write-off
+    _run(quarantine_release("U-RE", damage, _ADMIN))
+    _run(quarantine_release("U-RE", damage, _ADMIN))  # pressed again
+    assert env["stock_repo"].find_by_id("U-RE")["status"] == "DAMAGED"
+    rows = list(db.get_collection("stock_shrinkage").find({}))
+    assert sorted((r["source"], r["shrinkage_value"]) for r in rows) == [
+        ("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE_UNDONE", -1500.0)]
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
+
+
+def test_a_damaged_piece_whose_loss_undo_failed_elsewhere_is_one_loss_when_damaged_again(env):
+    """D162 residual (r3:2). A door moved the piece out of DAMAGED but its
+    loss undo did not save (inventory/quarantine.py writes the status first).
+    The next DAMAGE takes the open row back before booking its own: still one
+    cost, and a press again adds nothing."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-ORPH")
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _run(quarantine_in("U-ORPH", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    _run(quarantine_release("U-ORPH", damage, _ADMIN))
+    # Re-quarantined by a door whose loss undo failed: status moved, row open.
+    db.get_collection("stock_units").update_one({"stock_id": "U-ORPH"}, {"$set": {"status": "QUARANTINED"}})
+    _run(quarantine_release("U-ORPH", damage, _ADMIN))
+    _run(quarantine_release("U-ORPH", damage, _ADMIN))
+    assert len(list(db.get_collection("stock_shrinkage").find({}))) == 3
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
 
 
 def test_a_store_manager_cannot_write_off_a_quarantined_piece_as_damaged(env):

@@ -84,6 +84,9 @@ export interface RevenueData {
 export interface ProfitLossStatement {
   revenue: number;
   cost_of_goods: number | null;
+  // Inside cost_of_goods (owner D162): written-off stock at cost. Absent for
+  // roles that do not see cost.
+  stock_loss?: number | null;
   gross_profit: number | null;
   operating_expenses: number;
   operating_profit: number | null;

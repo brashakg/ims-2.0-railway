@@ -772,6 +772,99 @@ def variance_by(db, field: Optional[str] = None, *, store_ids=None, from_day=Non
     return {k: _paise(v) for k, v in out.items()}
 
 
+# The by-category row that carries written-off stock (D162), on every
+# category view of cost of goods.
+STOCK_LOSS_CATEGORY = "Stock loss / shrinkage"
+
+
+def stock_loss_by(db, field: Optional[str] = None, *, store_ids=None, from_day=None, to_day=None) -> Dict:
+    """THE stock-loss reader (owner D162, 2026-12-05): written-off stock is a
+    separate 'Stock loss / shrinkage' line INSIDE cost of goods, at cost, on
+    the store the pieces were written off at, on the approval day (IST). Read
+    from `stock_shrinkage` -- one row per write-off line (a count's product
+    line, a piece lost on a transfer), written once and never doubled by a
+    retry or a stuck-count Finish -- so the P&L line IS the written-off stock
+    at cost. A Finish-rebuilt row carries `written_off_at` (when the units
+    were VOIDed, or the DAMAGE event); a transfer write-off row carries it
+    too, from the unit's void stamp, so a pressed-again retry never moves
+    the loss to the retry day. A write-off undone (a damaged piece back in
+    play) books a NEGATIVE row on the undo day -- never an edit. Rows are
+    written only through book_stock_loss. Summed per `field` (None: one
+    total under None; "store_id"), to the paisa.
+
+    ponytail: the day filter runs in Python over the shop's rows -- index a
+    stored IST day if the collection ever grows large."""
+    from api.utils.ist import ist_date_str_from_stored
+
+    out: Dict = {}
+    if db is None:
+        return out
+    q: dict = {}
+    if store_ids is not None:
+        q["store_id"] = {"$in": list(store_ids)}
+    lo, hi = (str(from_day)[:10] if from_day else ""), (str(to_day)[:10] if to_day else "")
+    for row in db.get_collection("stock_shrinkage").find(
+        q, {"store_id": 1, "shrinkage_value": 1, "written_off_at": 1, "recorded_at": 1}
+    ):
+        day = ist_date_str_from_stored(row.get("written_off_at") or row.get("recorded_at"))
+        if (lo and day < lo) or (hi and day > hi):
+            continue
+        k = row.get(field) if field else None
+        out[k] = out.get(k, Decimal(0)) + _d(row.get("shrinkage_value"))
+    return {k: _paise(v) for k, v in out.items()}
+
+
+def book_stock_loss(db, line_key: str, row: dict, *, replace: bool = False) -> bool:
+    """THE stock-loss writer (D162): one `stock_shrinkage` row per write-off
+    line, keyed by `line_key` under a unique index, so two presses, a retry,
+    or a stuck-count Finish racing the write-off it recovers never book a
+    line twice. `replace`: the write-off itself -- its row is the truth and
+    replaces a part row a racing Finish wrote. Otherwise the row is written
+    only when the line has none. True when this call wrote a new row. A
+    failed write raises: a write-off must not lose its loss quietly.
+
+    ponytail: the index is made on first use (a no-op once it exists); rows
+    from before the key carry none and are matched by their callers."""
+    coll = db.get_collection("stock_shrinkage")
+    coll.create_index("line_key", unique=True, sparse=True)
+    doc = {**row, "line_key": line_key}
+    if replace:
+        res = coll.replace_one({"line_key": line_key}, doc, upsert=True)
+    else:
+        res = coll.update_one({"line_key": line_key}, {"$setOnInsert": doc}, upsert=True)
+    return getattr(res, "upserted_id", None) is not None
+
+
+def reverse_stock_loss(db, stock_id: str, keep: Optional[str] = None) -> None:
+    """A piece back from a damage write-off (writeoff_itc.undo_writeoff):
+    every damage loss row of it not yet reversed gets ONE negative row on
+    its shop, dated now -- never an edit, so the damage day keeps its loss
+    and the undo day takes it back. Keyed off the row it reverses, so a
+    repeated undo adds nothing. `keep`: the line_key of the damage being
+    booked now (item_events._book_damage_loss closes any row an earlier
+    damage left open, never its own). Raises when a row cannot be written."""
+    from api.utils.event_time import utc_now_iso
+
+    coll = db.get_collection("stock_shrinkage")
+    for row in list(coll.find({"source": "QUARANTINE_DAMAGE", "stock_id": stock_id})):
+        if keep is not None and row.get("line_key") == keep:
+            continue
+        now = utc_now_iso()
+        book_stock_loss(db, f"undo:{row.get('line_key')}", {
+            "source": "QUARANTINE_DAMAGE_UNDONE",
+            "reverses": row.get("line_key"),
+            "stock_id": stock_id,
+            "store_id": row.get("store_id"),
+            "product_id": row.get("product_id"),
+            "voided_stock_ids": [stock_id],
+            "shrinkage_quantity": -1,
+            "unit_cost": row.get("unit_cost"),
+            "shrinkage_value": -float(row.get("shrinkage_value") or 0),
+            "written_off_at": now,
+            "recorded_at": now,
+        })
+
+
 def mark(db, product_id: str, key: str) -> None:
     """Record that bill `key` is in this product's average although it moved
     nothing (one guarded single-document update, no average change): without

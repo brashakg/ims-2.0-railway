@@ -2760,11 +2760,12 @@ async def write_off_missing_piece(
         # retry after the average moved): the figure a later bill trues it up
         # from. Only the GST papers (the tax invoice and this credit note)
         # keep the cost frozen at ship.
-        from ..services.product_cost import written_off_cost
+        from ..services.product_cost import book_stock_loss, written_off_cost
 
         pid = piece.get("product_id")
-        piece_cost = written_off_cost(db, [units.find_one({"stock_id": stock_id}) or {}]).get(str(pid), 0.0)
-        shrink.insert_one({
+        voided = units.find_one({"stock_id": stock_id}) or {}
+        piece_cost = written_off_cost(db, [voided]).get(str(pid), 0.0)
+        book_stock_loss(db, f"transfer:{tid}:{stock_id}", {
             "shrinkage_id": str(uuid.uuid4()),
             "source": "TRANSFER_MISSING",
             "transfer_id": tid,
@@ -2784,19 +2785,31 @@ async def write_off_missing_piece(
             "itc_reversed": itc,
             "write_off_requested_by": piece.get("write_off_requested_by"),
             "recorded_at": now,
+            # The approval -- when the piece was VOIDed -- not a pressed-again
+            # retry: the P&L books the loss on this day (D162, stock_loss_by).
+            "written_off_at": voided.get("voided_at") or now,
             "recorded_by": current_user.get("user_id"),
         })
-    try:
-        from ..services import item_events as ie
+    # The unit's VOID row in its item history: once per piece and transfer
+    # (a press again keeps the row a failed press wrote), dated when the
+    # piece was VOIDed. One that does not save keeps the piece open --
+    # never "written off" with the unit's history short (DEC05-TALLY-01).
+    from ..services import item_events as ie
+    from ..utils.event_time import parse_event_utc
 
-        ie.record_post_write_event(
-            db, event_type=ie.ItemEventType.VOID, actor_id=current_user.get("user_id", ""),
-            stock_id=stock_id, from_state=ie.StockState.TRANSFERRED, to_state=ie.StockState.VOID,
-            store_id=transfer.get("from_location_id"), product_id=piece.get("product_id"),
-            source_type="TRANSFER", source_id=tid, payload={"void_reason": reason_tag},
+    if not ie.record_once(
+        db, event_type=ie.ItemEventType.VOID, actor_id=current_user.get("user_id", ""),
+        stock_id=stock_id, from_state=ie.StockState.TRANSFERRED, to_state=ie.StockState.VOID,
+        store_id=transfer.get("from_location_id"), product_id=piece.get("product_id"),
+        source_type="TRANSFER", source_id=tid, payload={"void_reason": reason_tag},
+        at=parse_event_utc((units.find_one({"stock_id": stock_id}) or {}).get("voided_at")),
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail="Written off, but the piece's item history did not save. "
+                   "Press Write off again to finish it.",
         )
-    except Exception as exc:  # noqa: BLE001 - the ledger is additive
-        logger.warning("[TRANSFER] write-off ledger row failed: %s", exc)
+
     def _resolve(t: Dict) -> None:
         _open_missing(t, stock_id).update({
             "status": "written_off",

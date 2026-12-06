@@ -334,8 +334,11 @@ class _VarDb(_Db):
         super().__init__(**colls)
         self.var = mongomock.MongoClient().v.cogs_variances
         self.var.insert_many(_scoped_variances())
+        self.shrink = mongomock.MongoClient().v.stock_shrinkage
 
     def get_collection(self, name):
+        if name == "stock_shrinkage":
+            return self.shrink
         return self.var if name == "cogs_variances" else super().get_collection(name)
 
 
@@ -379,6 +382,35 @@ def test_every_reader_keeps_the_variance_to_its_shop_and_dates(monkeypatch):
     by_store = asyncio.run(growth.profit_by_store(from_date=f, to_date=t, current_user=acc))
     assert {r["store_id"]: r["cost"] for r in by_store["data"]} == {"S1": 1260.0}
     assert _enterprise_kpis(monkeypatch, mdb, _till_orders())["gross_profit"] == 740.0
+
+    # D162: written-off stock is inside COGS on these doors too, on its shop
+    # and day, as on /pnl (the bill true-up of such a piece already was).
+    from api.utils.event_time import utc_now_iso
+
+    old = (ist_today() - timedelta(days=40)).isoformat() + "T06:00:00+00:00"
+    rows = [
+        {"store_id": "S1", "shrinkage_value": 50.0, "recorded_at": utc_now_iso()},
+        {"store_id": "S2", "shrinkage_value": 9.0, "recorded_at": utc_now_iso()},
+        {"store_id": "S1", "shrinkage_value": 3.0, "recorded_at": old},
+    ]
+    mdb.stock_shrinkage.insert_many([dict(r) for r in rows])
+    db.shrink.insert_many([dict(r) for r in rows])
+    by_store = asyncio.run(growth.profit_by_store(from_date=f, to_date=t, current_user=acc))
+    assert {r["store_id"]: r["cost"] for r in by_store["data"]} == {"S1": 1310.0}
+    assert _enterprise_kpis(monkeypatch, mdb, _till_orders())["gross_profit"] == 690.0
+    # Every COGS door agrees with the statement for the same shop and days:
+    # expense-vs-revenue's cost, and profit-by-category with the loss as its
+    # own row (as /pnl/by-category) adding up to it.
+    pnl = asyncio.run(pnl_mod.get_pnl(store_id="S1", from_date=f.isoformat(), to_date=t.isoformat(),
+                                      current_user=SU))
+    assert (pnl["stock_loss"], pnl["cogs"]) == (50.0, 1310.0)
+    evr = asyncio.run(rc.expense_vs_revenue(store_id="S1", from_date=f, to_date=t, current_user=SU))
+    assert evr["cost"] == pnl["cogs"]
+    by_cat = asyncio.run(growth.profit_by_category(store_id="S1", from_date=f, to_date=t, current_user=SU))
+    assert {r["category"]: r["cost"] for r in by_cat["data"]} == {
+        "FR": 660.0, "SG": 600.0, product_cost.STOCK_LOSS_CATEGORY: 50.0}
+    assert round(sum(r["cost"] for r in by_cat["data"]), 2) == pnl["cogs"]
+    assert by_cat["total_profit"] == evr["profit"]
 
 
 

@@ -146,8 +146,8 @@ def test_l3_04_a_services_bill_is_a_pnl_cost_when_booked(db):
 
 
 # --------------------------------------------------------------------------
-# RUN-04 (the refund and its GOOD-return cost; the stock write-off is a
-# separate policy question, not built here)
+# RUN-04 (the refund and its GOOD-return cost; the stock write-off is
+# owner D162, tested below)
 # --------------------------------------------------------------------------
 
 
@@ -206,6 +206,76 @@ def test_run_04_dated_by_the_return_and_only_good_restocked_pieces_give_cost_bac
     mgr = {"user_id": "m", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
     masked = asyncio.run(pnl_mod.get_pnl(store_id="S1", current_user=mgr, **RANGE))
     assert "returns_cogs_reversal" not in masked and "cogs" not in masked
+
+
+# --------------------------------------------------------------------------
+# RUN-04 / F-1423-F, owner D162 (2026-12-05): written-off stock is a separate
+# 'Stock loss / shrinkage' line INSIDE cost of goods, at cost, on the unit's
+# store and the approval day (IST).
+# --------------------------------------------------------------------------
+
+
+def _shrink(store, value, recorded_at, written_off_at=None, **extra):
+    row = {"shrinkage_id": uuid.uuid4().hex, "store_id": store, "shrinkage_value": value,
+           "recorded_at": recorded_at, **extra}
+    if written_off_at:
+        row["written_off_at"] = written_off_at
+    return row
+
+
+def test_d162_a_write_off_is_a_stock_loss_line_inside_cogs_on_its_shop_and_day(db):
+    _sale(db)
+    base = _pnl()
+    db.stock_shrinkage.insert_many([
+        # a count's write-off on S1, approved 4 Nov
+        _shrink("S1", 500.0, "2026-11-04T06:00:00+00:00", count_id="C1"),
+        # a piece lost on a transfer, the SENDING shop S2's loss
+        _shrink("S2", 300.0, "2026-11-10T06:00:00+00:00", source="TRANSFER_MISSING"),
+        # approved 31 Oct 20:00 UTC = 1 Nov 01:30 IST: November
+        _shrink("S1", 40.0, "2026-10-31T20:00:00+00:00", count_id="C2"),
+        # approved 30 Nov 19:00 UTC = 1 Dec IST: NOT November
+        _shrink("S1", 7.0, "2026-11-30T19:00:00+00:00", count_id="C3"),
+        # a stuck count finished in December: booked on the approval day
+        _shrink("S1", 60.0, "2026-12-03T06:00:00+00:00", "2026-11-20T06:00:00+00:00",
+                count_id="C4", recovered=True),
+        # finished in November, approved in October: not November
+        _shrink("S1", 9.0, "2026-11-02T06:00:00+00:00", "2026-10-30T06:00:00+00:00",
+                count_id="C5", recovered=True),
+    ])
+    pnl = _pnl()
+    assert pnl["stock_loss"] == 900.0  # 500 + 300 + 40 + 60
+    assert pnl["cogs"] == round(base["cogs"] + 900.0, 2)
+    assert round(base["gross_profit"] - pnl["gross_profit"], 2) == 900.0
+    assert round(base["net_profit"] - pnl["net_profit"], 2) == 900.0
+    # never an expense or a journal: inside cost of goods only
+    assert pnl["total_expenses"] == base["total_expenses"]
+    assert pnl["je_expense_adjustment"] == base["je_expense_adjustment"]
+    s1, s2 = _pnl(store_id="S1"), _pnl(store_id="S2")
+    assert (s1["stock_loss"], s2["stock_loss"]) == (600.0, 300.0)
+    rows = _by_store()
+    assert rows["S1"]["cogs"] == round(base["cogs"] + 600.0, 2)
+    assert rows["S2"]["cogs"] == 300.0
+    # the category view still adds up to the statement: its own row
+    cat = asyncio.run(pb.get_pnl_by_category(store_id=None, entity_id=None, current_user=SU, **RANGE))
+    crow = {c["category"]: c for c in cat["categories"]}
+    assert crow[pb.STOCK_LOSS_CATEGORY]["cogs"] == 900.0
+    assert round(sum(c["cogs"] for c in cat["categories"]), 2) == pnl["cogs"]
+    assert cat["total_gross_profit"] == pnl["gross_profit"]
+    # a damage write-off undone takes its loss back on the undo day, never an edit
+    db.stock_shrinkage.insert_many([
+        _shrink("S1", 200.0, "2026-11-05T06:00:00+00:00", "2026-11-05T06:00:00+00:00",
+                source="QUARANTINE_DAMAGE"),
+        _shrink("S1", -200.0, "2026-12-02T06:00:00+00:00", "2026-12-02T06:00:00+00:00",
+                source="QUARANTINE_DAMAGE_UNDONE"),
+    ])
+    assert _pnl()["stock_loss"] == 1100.0
+    dec = asyncio.run(pnl_mod.get_pnl(store_id=None, current_user=SU,
+                                      from_date="2026-12-01", to_date="2026-12-31"))
+    assert dec["stock_loss"] == -193.0  # the -200 undo and the 7 approved 1 Dec IST
+    # cost-only, like every other cost line
+    mgr = {"user_id": "m", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
+    masked = asyncio.run(pnl_mod.get_pnl(store_id="S1", current_user=mgr, **RANGE))
+    assert "stock_loss" not in masked
 
 
 # --------------------------------------------------------------------------
@@ -380,6 +450,235 @@ def test_run_04_a_damaged_piece_put_back_on_sale_gives_its_cost_back_when_releas
     assert pnl["returns_cogs_reversal"] == 500.0 and pnl["cogs"] == -500.0
     assert _by_store()["S1"]["cogs"] == -500.0
 
+
+def test_d162_a_returned_piece_set_aside_then_written_off_is_one_cost_in_cogs(db, monkeypatch):
+    """D162 residual (r3:2, rr1-2). A piece the customer returned and the
+    return set aside, written off as DAMAGE: its loss row is on the Stock
+    loss line on the damage day and its sale cost comes back that same day
+    (customer_return_adjustments reads the same row). Control: a piece the
+    same way released to sale first gave its cost back at the release, so
+    written off later it gives nothing back again. Each piece is in COGS
+    exactly once."""
+    from api.routers import item_events as ie_router
+    from database.repositories.product_repository import StockRepository
+
+    repo = StockRepository(db.stock_units)
+    monkeypatch.setattr(ie_router, "_get_db", lambda: db)
+    monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    nov = datetime(2026, 11, 4, 5, 0)
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    for oid, sid in (("O-KEPT", "U-KEPT"), ("O-BACK", "U-BACK")):
+        db.orders.insert_one(_order(oid, created_at=nov))
+        db.returns.insert_one({**_ret(f"R-{oid}", "2026-11-05T05:00:00+00:00", condition="DAMAGED",
+                                      applied=False), "order_id": oid, "quarantined_stock_ids": [sid]})
+        db.stock_units.insert_one({"stock_id": sid, "product_id": "P1", "store_id": "S1",
+                                   "status": "QUARANTINED", "barcode": f"BC-{sid}", "quantity": 1})
+    damage = ie_router.QuarantineReleaseRequest(disposition="DAMAGE")
+    # U-BACK goes back on sale (its cost comes back), is quarantined again, damaged.
+    asyncio.run(ie_router.quarantine_release("U-BACK", ie_router.QuarantineReleaseRequest(disposition="RESTOCK"), adm))
+    asyncio.run(ie_router.quarantine_in("U-BACK", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+    asyncio.run(ie_router.quarantine_release("U-BACK", damage, adm))
+    # U-KEPT is written off straight from the return's set-aside.
+    asyncio.run(ie_router.quarantine_release("U-KEPT", damage, adm))
+    asyncio.run(ie_router.quarantine_release("U-KEPT", damage, adm))  # pressed again
+    assert {u["stock_id"]: u["status"] for u in db.stock_units.find({})} == {
+        "U-KEPT": "DAMAGED", "U-BACK": "DAMAGED"}
+    pnl = _pnl_range("2026-11-01", "2099-12-31")
+    # Two sales at 500; each piece gave 500 back (U-BACK at its release,
+    # U-KEPT at its damage) and lost 500 on the Stock loss line.
+    assert pnl["returns_cogs_reversal"] == 1000.0
+    assert pnl["stock_loss"] == 1000.0
+    assert pnl["cogs"] == 1000.0
+    assert sorted(r["stock_id"] for r in db.stock_shrinkage.find({})) == ["U-BACK", "U-KEPT"]
+
+
+def test_d162_a_returned_piece_damaged_before_the_return_notes_it_is_still_one_cost(db, monkeypatch):
+    """Residual rr1-2. The return's stock step set the piece aside but its
+    record write (quarantined_stock_ids) landed only later (Update stock /
+    the hourly sweep); an admin wrote it off as DAMAGE in between. One sale
+    of a 500-cost piece, one piece lost: one cost in COGS, whatever the
+    order of the two steps -- and pressing DAMAGE again, or the piece coming
+    back and being damaged again, adds nothing."""
+    from api.routers import item_events as ie_router
+    from database.repositories.product_repository import StockRepository
+
+    repo = StockRepository(db.stock_units)
+    monkeypatch.setattr(ie_router, "_get_db", lambda: db)
+    monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    db.returns.insert_one({**_ret("R-X", "2026-11-05T05:00:00+00:00", condition="DAMAGED", applied=False),
+                           "order_id": "O-X", "quarantined_stock_ids": []})
+    db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1",
+                               "status": "QUARANTINED", "barcode": "BC-U-X", "quantity": 1,
+                               "quarantine_reason": "CUSTOMER_RETURN_DAMAGED"})
+    damage = ie_router.QuarantineReleaseRequest(disposition="DAMAGE")
+    asyncio.run(ie_router.quarantine_release("U-X", damage, adm))
+    # The sweep / Update stock notes the set-aside piece on the return.
+    db.returns.update_one({"return_id": "R-X"}, {"$set": {"quarantined_stock_ids": ["U-X"]}})
+    pnl = _pnl_range("2026-11-01", "2099-12-31")
+    assert pnl["cogs"] == 500.0  # one sale, one piece lost: one cost
+    assert pnl["stock_loss"] == 500.0  # D162: on the Stock loss line
+    assert pnl["returns_cogs_reversal"] == 500.0  # its sale cost came back that day
+    asyncio.run(ie_router.quarantine_release("U-X", damage, adm))  # pressed again
+    assert _pnl_range("2026-11-01", "2099-12-31") == pnl
+    # Back in play (set aside again: the loss is taken back AND the sale
+    # cost charged back -- held at its sale cost, as a piece never damaged,
+    # rr2), then damaged again: one loss again.
+    asyncio.run(ie_router.quarantine_in("U-X", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+    back = _pnl_range("2026-11-01", "2099-12-31")
+    assert (back["cogs"], back["stock_loss"], back["returns_cogs_reversal"]) == (500.0, 0.0, 0.0)
+    asyncio.run(ie_router.quarantine_release("U-X", damage, adm))
+    again = _pnl_range("2026-11-01", "2099-12-31")
+    assert (again["cogs"], again["stock_loss"], again["returns_cogs_reversal"]) == (500.0, 500.0, 500.0)
+
+
+
+def _undo_fails(db, monkeypatch, ie_router, adm, sid="U-X"):
+    """Quarantine a DAMAGED piece: the move saves, then its loss-row undo
+    raises -- a 503 naming the press that finishes it."""
+    from fastapi import HTTPException
+
+    from api.services import product_cost, writeoff_itc
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("undo did not save")
+    with monkeypatch.context() as m:
+        m.setattr(product_cost, "reverse_stock_loss", _boom)
+        with pytest.raises(HTTPException) as err:
+            asyncio.run(ie_router.quarantine_in(sid, ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+    assert (err.value.status_code, err.value.detail) == (503, writeoff_itc.UNDO_UNFINISHED)
+    assert db.stock_units.find_one({"stock_id": sid})["status"] == "QUARANTINED"
+
+
+def test_d162_f5_a_plain_piece_whose_undo_did_not_save_is_finished_by_pressing_quarantine_again(db, monkeypatch):
+    """Residual f5. A plain piece costing 500 written off as DAMAGE, put back
+    in quarantine, its undo cut off: stuck at 500 on the Stock loss line for
+    a piece we hold. Pressing Quarantine again (the 500 says so) takes it
+    back -- 0 / 0 -- and a further press is a plain 409 that adds nothing."""
+    from fastapi import HTTPException
+
+    from api.routers import item_events as ie_router
+    from database.repositories.product_repository import StockRepository
+
+    repo = StockRepository(db.stock_units)
+    monkeypatch.setattr(ie_router, "_get_db", lambda: db)
+    monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.stock_units.insert_one({"stock_id": "U-P", "product_id": "P1", "store_id": "S1",
+                               "status": "QUARANTINED", "barcode": "BC-U-P", "quantity": 1})
+    asyncio.run(ie_router.quarantine_release(
+        "U-P", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"), adm))
+    pnl = _pnl_range("2026-11-01", "2099-12-31")
+    assert (pnl["stock_loss"], pnl["cogs"]) == (500.0, 500.0)
+    _undo_fails(db, monkeypatch, ie_router, adm, sid="U-P")
+    stuck = _pnl_range("2026-11-01", "2099-12-31")
+    assert (stuck["stock_loss"], stuck["cogs"]) == (500.0, 500.0)  # the reported stuck state
+    out = asyncio.run(ie_router.quarantine_in("U-P", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+    assert out["message"] == "Damage write-off taken back"
+    done = _pnl_range("2026-11-01", "2099-12-31")
+    assert (done["stock_loss"], done["cogs"]) == (0.0, 0.0)
+    with pytest.raises(HTTPException) as again:
+        asyncio.run(ie_router.quarantine_in("U-P", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+    assert again.value.status_code == 409
+    assert _pnl_range("2026-11-01", "2099-12-31") == done
+    # Written off again later: one loss again.
+    asyncio.run(ie_router.quarantine_release(
+        "U-P", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"), adm))
+    again_pnl = _pnl_range("2026-11-01", "2099-12-31")
+    assert (again_pnl["stock_loss"], again_pnl["cogs"]) == (500.0, 500.0)
+
+
+@pytest.mark.parametrize("path, want", [
+    # (cogs, stock_loss, returns_cogs_reversal) over the whole range.
+    ([], (500.0, 0.0, 0.0)),  # untouched: held at its sale cost
+    (["RTV"], (500.0, 0.0, 0.0)),  # straight to the supplier: stays in COGS
+    (["DAMAGE", "UNDO"], (500.0, 0.0, 0.0)),  # damage undone: as untouched
+    (["DAMAGE", "UNDO", "RTV"], (500.0, 0.0, 0.0)),  # as straight RTV
+    (["DAMAGE", "UNDO", "RESTOCK"], (0.0, 0.0, 500.0)),  # back on sale: cost back
+    (["RESTOCK", "QUARANTINE", "DAMAGE", "UNDO"], (0.0, 0.0, 500.0)),  # gave back at release
+    (["DAMAGE"], (500.0, 500.0, 500.0)),  # D162: on the Stock loss line
+    # rr3: the undo did not save (status moved, loss row left open); the next
+    # move closes the stale row with an undo dated after that move.
+    (["DAMAGE", "UNDO_FAILS", "DAMAGE"], (500.0, 500.0, 500.0)),  # as DAMAGE once
+    (["DAMAGE", "UNDO_FAILS", "RESTOCK"], (0.0, 0.0, 500.0)),  # back on sale: cost back
+    (["DAMAGE", "UNDO_FAILS", "RTV"], (500.0, 0.0, 0.0)),  # as straight RTV
+    # f5: the press the failed undo's 500 names finishes it while the piece
+    # sits in quarantine -- as a damage undone.
+    (["DAMAGE", "UNDO_FAILS", "UNDO"], (500.0, 0.0, 0.0)),
+])
+def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkeypatch, path, want):
+    """Residual rr2. A customer-returned piece the return set aside: a DAMAGE
+    gives its sale cost back on the loss row's day, and that damage undone
+    (set aside again) charges it back on the undo day, so the same physical
+    end state is the same COGS whatever path reached it -- a mistaken DAMAGE
+    reversed moves nothing, and DAMAGE -> undo -> RTV equals a straight RTV."""
+    from api.routers import item_events as ie_router
+    from database.repositories.product_repository import StockRepository
+
+    repo = StockRepository(db.stock_units)
+    monkeypatch.setattr(ie_router, "_get_db", lambda: db)
+    monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    db.returns.insert_one({**_ret("R-X", "2026-11-05T05:00:00+00:00", condition="DAMAGED", applied=False),
+                           "order_id": "O-X", "quarantined_stock_ids": ["U-X"]})
+    db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1",
+                               "status": "QUARANTINED", "barcode": "BC-U-X", "quantity": 1})
+    from api.services import writeoff_itc
+
+    for step in path:
+        if step in ("UNDO", "QUARANTINE"):
+            asyncio.run(ie_router.quarantine_in("U-X", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+        elif step == "UNDO_FAILS":  # the event commits, then its undo raises
+            _undo_fails(db, monkeypatch, ie_router, adm)
+        else:
+            asyncio.run(ie_router.quarantine_release("U-X", ie_router.QuarantineReleaseRequest(disposition=step),
+                                                     adm))
+    pnl = _pnl_range("2026-11-01", "2099-12-31")
+    assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == want
+    for step in path:  # an undo pressed again, or a retry, adds nothing
+        if step == "UNDO":
+            writeoff_itc.undo_writeoff(db, db.stock_units.find_one({"stock_id": "U-X"}))
+    if path[-1:] == ["DAMAGE"]:  # pressed again
+        asyncio.run(ie_router.quarantine_release("U-X", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"),
+                                                 adm))
+    assert _pnl_range("2026-11-01", "2099-12-31") == pnl
+
+
+def test_d162_rr2_a_damage_undone_next_month_leaves_the_damage_month_closed(db, monkeypatch):
+    """Residual rr2. The damage month keeps its figures (loss on the Stock
+    loss line, sale cost back); the undo month carries the take-back of both
+    -- never an edit of a closed month."""
+    from api.routers import item_events as ie_router
+    from database.repositories.product_repository import StockRepository
+
+    repo = StockRepository(db.stock_units)
+    monkeypatch.setattr(ie_router, "_get_db", lambda: db)
+    monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    db.returns.insert_one({**_ret("R-X", "2026-11-05T05:00:00+00:00", condition="DAMAGED", applied=False),
+                           "order_id": "O-X", "quarantined_stock_ids": ["U-X"]})
+    db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1",
+                               "status": "QUARANTINED", "barcode": "BC-U-X", "quantity": 1})
+    asyncio.run(ie_router.quarantine_release(
+        "U-X", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"), adm))
+    asyncio.run(ie_router.quarantine_in("U-X", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+    # Date the damage in November and its undo in January.
+    db.stock_shrinkage.update_one({"source": "QUARANTINE_DAMAGE"},
+                                  {"$set": {"written_off_at": "2026-11-20T05:00:00+00:00"}})
+    db.stock_shrinkage.update_one({"source": "QUARANTINE_DAMAGE_UNDONE"},
+                                  {"$set": {"written_off_at": "2027-01-10T05:00:00+00:00"}})
+    nov = _pnl_range("2026-11-01", "2026-11-30")
+    jan = _pnl_range("2027-01-01", "2027-01-31")
+    assert (nov["cogs"], nov["stock_loss"], nov["returns_cogs_reversal"]) == (500.0, 500.0, 500.0)
+    assert (jan["cogs"], jan["stock_loss"], jan["returns_cogs_reversal"]) == (0.0, -500.0, -500.0)
 
 def test_l3_04_a_supplier_credit_on_a_services_bill_lowers_its_cost(db):
     db.vendor_bills.insert_many([

@@ -1585,6 +1585,86 @@ def _lost_one(world, to):
     return t
 
 
+def test_a_write_off_pressed_again_days_later_books_the_loss_on_the_void_day(world, monkeypatch):
+    """D162: the loss is booked on the approval day. The first press VOIDs the
+    piece and fails before its stock-loss row; the press again days later
+    writes ONE row, dated when the piece was VOIDed -- never the retry day."""
+    from api.routers import transfers
+    from api.services import product_cost
+
+    t = _lost_one(world, "ST-DHN-2")
+    real = product_cost.book_stock_loss
+
+    def loss_store_down(*a, **k):
+        raise RuntimeError("loss store down")
+
+    monkeypatch.setattr(product_cost, "book_stock_loss", loss_store_down)
+    with pytest.raises(RuntimeError):
+        _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    monkeypatch.setattr(product_cost, "book_stock_loss", real)
+    assert _unit(world, "SU-3")["status"] == "VOID"
+    world["stock_units"].update_one({"stock_id": "SU-3"},
+                                    {"$set": {"voided_at": "2026-11-28T06:00:00+00:00"}})
+    _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    (row,) = world["stock_shrinkage"].find({"transfer_id": t["id"]})
+    assert row["written_off_at"] == "2026-11-28T06:00:00+00:00"
+    assert row["recorded_at"] != row["written_off_at"]
+    nov = product_cost.stock_loss_by(world, "store_id", from_day="2026-11-01", to_day="2026-11-30")
+    assert nov == {"ST-DHN-1": row["shrinkage_value"]}
+
+
+def _void_rows(world, sid):
+    return list(world["item_events"].find({"stock_id": sid, "event_type": "void"}))
+
+
+def test_a_write_off_whose_ledger_row_fails_stays_open_and_a_press_again_adds_it_once(world, monkeypatch):
+    """DEC05-TALLY-01 at the transfer door. The piece is VOIDed but its VOID
+    row in the item history does not save: the write-off fails loud (500)
+    and the piece stays open (never 'written off' with the history short).
+    Pressing again writes the ONE row, dated when the piece was VOIDed.
+    A press whose last step fails after the row landed (the transfer save)
+    and a press after success add nothing."""
+    from api.routers import transfers
+    from api.services import item_events as ie
+
+    t = _lost_one(world, "ST-DHN-2")
+    real = ie.record_post_write_event
+    monkeypatch.setattr(ie, "record_post_write_event", lambda *a, **k: None)
+    with pytest.raises(HTTPException) as exc:
+        _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    monkeypatch.setattr(ie, "record_post_write_event", real)
+    assert _status(exc) == 500
+    assert _unit(world, "SU-3")["status"] == "VOID" and _void_rows(world, "SU-3") == []
+    assert transfers._open_missing(transfers._get_transfer(t["id"]), "SU-3").get("status") != "written_off"
+    world["stock_units"].update_one({"stock_id": "SU-3"},
+                                    {"$set": {"voided_at": "2026-11-28T06:00:00+00:00"}})
+
+    real_update = transfers._update_transfer
+    calls = []
+
+    def save_fails_once(*a, **k):
+        if not calls:
+            calls.append(1)
+            raise RuntimeError("transfer store down")
+        return real_update(*a, **k)
+
+    monkeypatch.setattr(transfers, "_update_transfer", save_fails_once)
+    with pytest.raises(RuntimeError):
+        _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    (ev,) = _void_rows(world, "SU-3")
+    assert (ev["source_type"], ev["source_id"], ev["store_id"]) == ("TRANSFER", t["id"], "ST-DHN-1")
+    from api.utils.event_time import parse_event_utc
+
+    assert parse_event_utc(ev["at"]) == parse_event_utc("2026-11-28T06:00:00+00:00")
+    _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    (piece,) = [p for p in transfers._get_transfer(t["id"])["missing_pieces"] if p["stock_id"] == "SU-3"]
+    assert piece["status"] == "written_off"
+    with pytest.raises(HTTPException):  # pressed after success
+        _run(transfers.write_off_missing_piece(t["id"], "SU-3", ADMIN))
+    assert [e["event_id"] for e in _void_rows(world, "SU-3")] == [ev["event_id"]]
+    assert len(list(world["stock_shrinkage"].find({"transfer_id": t["id"]}))) == 1
+
+
 @pytest.mark.parametrize("to", ["ST-DHN-2", "ST-BOK-1"])  # same GSTIN / crossing
 def test_a_piece_lost_on_the_way_takes_back_the_senders_input_credit(world, to):
     from api.routers import transfers

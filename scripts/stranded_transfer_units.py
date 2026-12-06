@@ -425,12 +425,26 @@ def repair(db, rows: List[Dict], *, disposition: str, apply: bool, actor: str) -
         raise SystemExit(f"Unknown disposition {disposition!r}; pick one of {DISPOSITIONS}.")
 
     units_col = db["stock_units"]
+    transfers_col = db["stock_transfers"]
     now = datetime.now().isoformat()
     written = 0
     skipped_no_dest = 0
     skipped_moved = 0
+    skipped_changed = 0
 
     for row in rows:
+        # The row is a SAVED report. Re-read the transfer now and classify it
+        # again (audit DEC05-TRANSFER-REPAIR-01): a transfer cancelled, deleted
+        # or re-opened since the report must not be repaired on its old reason
+        # -- a cancelled one has no destination. Changed: skipped; run the
+        # report again. ponytail: a change after this read and before the unit
+        # write below is not caught; app paths cannot cancel a closed transfer.
+        tid = row["transfer_id"] or None
+        live = transfers_col.find_one({"id": tid}, {"_id": 0, "status": 1}) if tid else None
+        if classify({"transfer_id": tid}, live) != row["reason"]:
+            skipped_changed += 1
+            continue
+
         # A missing / cancelled transfer has no destination, whatever store the
         # unit was tagged for at ship time (audit INFRA-04 re-homed one).
         if disposition == "destination" and (
@@ -488,7 +502,10 @@ def repair(db, rows: List[Dict], *, disposition: str, apply: bool, actor: str) -
 
     mode = "APPLY" if apply else "DRY-RUN"
     print(f"\n[{mode}] disposition={disposition} repaired={written} "
-          f"skipped_no_destination={skipped_no_dest} skipped_already_moved={skipped_moved}")
+          f"skipped_no_destination={skipped_no_dest} skipped_already_moved={skipped_moved} "
+          f"skipped_transfer_changed={skipped_changed}")
+    if skipped_changed:
+        print("[REPAIR] Some transfers changed since the report. Run the report again.")
     if not apply and written:
         print(f"[DRY-RUN] re-run with --apply to write {written} unit(s).")
     return {
@@ -496,6 +513,7 @@ def repair(db, rows: List[Dict], *, disposition: str, apply: bool, actor: str) -
         "repaired": written,
         "skipped_no_destination": skipped_no_dest,
         "skipped_already_moved": skipped_moved,
+        "skipped_transfer_changed": skipped_changed,
         "applied": apply,
     }
 

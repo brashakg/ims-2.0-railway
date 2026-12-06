@@ -85,10 +85,12 @@ async def expense_vs_revenue(
             except (TypeError, ValueError):
                 continue
             cost += (line_unit_cost(item, cost_map) or 0.0) * qty
-    # Pieces sold before their supplier bill (owner 2026-11-01 (a)).
-    cost += product_cost.variance_by(
-        get_db(), store_ids=[active_store] if active_store else None, from_day=from_date, to_day=to_date
-    ).get(None, 0.0)
+    # Pieces sold before their supplier bill (owner 2026-11-01 (a)), and
+    # written-off stock at cost on its shop and day (D162) -- as on /pnl.
+    scope = dict(store_ids=[active_store] if active_store else None,
+                 from_day=from_date, to_day=to_date)
+    for reader in (product_cost.variance_by, product_cost.stock_loss_by):
+        cost += reader(get_db(), **scope).get(None, 0.0)
 
     profit = revenue - cost
     margin_percent = (profit / revenue * 100) if revenue > 0 else 0

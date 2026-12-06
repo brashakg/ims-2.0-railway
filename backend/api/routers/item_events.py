@@ -184,10 +184,31 @@ async def quarantine_in(
     db = _get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
-    _stock_repo, unit = _require_unit(stock_id, current_user)
+    _require_unit(stock_id, current_user)
+    from .inventory.quarantine import tail_claim
+
+    with tail_claim(db, stock_id):
+        # Read again under the claim: what a press before it left is what counts.
+        return await _quarantine_in_press(db, _require_unit(stock_id, current_user)[1], req, current_user)
+
+
+async def _quarantine_in_press(db, unit: dict, req: QuarantineInRequest, current_user: dict):
+    """quarantine_in's press, under the inventory door's tail_claim (one
+    press at a time on a piece, either door)."""
+    stock_id = unit.get("stock_id")
     frm = ie.canonical_state(unit.get("status"))
     if frm is None:
         raise HTTPException(status_code=409, detail={"code": "unknown_state"})
+    from ..services.writeoff_itc import finish_undo, undo_unfinished
+
+    if undo_unfinished(db, unit):
+        # Pressed again after a damaged piece's move saved but its tail did
+        # not: the one tail both doors share finishes it (idempotent).
+        from .inventory.quarantine import finish_quarantine
+
+        await finish_quarantine(db, unit, current_user, reason=(req.reason or "").strip().upper(),
+                                notes=req.notes)
+        return {"event": None, "message": "Damage write-off taken back"}
     ok, ev = ie.record_event_atomic(
         db,
         event_type=ie.ItemEventType.QUARANTINE_IN,
@@ -208,6 +229,12 @@ async def quarantine_in(
                     "message": f"A unit in {frm.value} cannot be quarantined."},
         )
     _clear_stale_claim_link(db, unit)
+    if frm == ie.StockState.DAMAGED:
+        # Back from its write-off, as on the inventory door: its GST
+        # reversal and its D162 loss row are taken back (written off again
+        # later, both are booked again -- one piece, one loss). A failure
+        # names the press that finishes it.
+        finish_undo(db, unit)
     return {"event": ev, "message": "Stock unit quarantined"}
 
 
@@ -225,7 +252,18 @@ async def quarantine_release(
     db = _get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
-    _stock_repo, unit = _require_unit(stock_id, current_user)
+    _require_unit(stock_id, current_user)
+    from .inventory.quarantine import tail_claim
+
+    # Never inside a Quarantine press's tail (its undo would take back the
+    # write-off this release books): the same claim, unit re-read under it.
+    with tail_claim(db, stock_id):
+        return _release_press(db, _require_unit(stock_id, current_user)[1], req, current_user)
+
+
+def _release_press(db, unit: dict, req: QuarantineReleaseRequest, current_user: dict):
+    """quarantine_release's press, under the Quarantine doors' tail_claim."""
+    stock_id = unit.get("stock_id")
     # A piece rejected at receiving or on an open supplier return is held by
     # that return -- the ONE check every release door asks.
     from ..services.quarantine_hold import release_refusal
@@ -249,9 +287,13 @@ async def quarantine_release(
             # Already written off (a write-off from before the reversal was
             # recorded first): finish its GST reversal -- once per piece --
             # dated when the piece was damaged, and stop.
-            return {"message": "Already written off as damaged",
-                    "itc_reversed": _reverse_damaged(db, unit, current_user,
-                                                     when=_damaged_at(db, stock_id))}
+            out = {"message": "Already written off as damaged",
+                   "itc_reversed": _reverse_damaged(db, unit, current_user,
+                                                    when=_damaged_at(db, stock_id))}
+            # Pressing again also books a loss line a failed first press
+            # missed -- once per damage, on the day it was damaged.
+            _book_damage_loss(db, stock_id, current_user)
+            return out
     from ..services import writeoff_itc
 
     reversal_first = had_row = None
@@ -296,6 +338,16 @@ async def quarantine_release(
     out = {"event": ev, "message": f"Quarantine released ({disp})"}
     if disp == "DAMAGE":
         out["itc_reversed"] = reversal_first
+        try:
+            _book_damage_loss(db, stock_id, current_user)
+        except Exception:  # noqa: BLE001
+            logger.error("[QUARANTINE] %s written off as damaged, loss line not saved", stock_id,
+                         exc_info=True)
+            raise HTTPException(
+                status_code=500,
+                detail="Written off as damaged, but its stock-loss line did not save. "
+                       "Press Damage again to finish it.",
+            )
     else:
         writeoff_itc.undo_writeoff(db, unit)
     return out
@@ -311,6 +363,52 @@ def _reverse_damaged(db, unit, current_user, *, when) -> dict:
         db, [unit], source_type="QUARANTINE_DAMAGE", source_id=str(unit.get("stock_id")),
         when=when, actor_id=current_user.get("user_id", ""),
     )
+
+
+def _book_damage_loss(db, stock_id, current_user) -> None:
+    """D162: a piece written off as damaged is on the Stock loss / shrinkage
+    line -- at the cost it left the books at (product_cost.written_off_cost),
+    on its shop, on the day of its DAMAGE event, once per DAMAGE event (a
+    press again adds nothing). Taken back by writeoff_itc.undo_writeoff when
+    the piece comes back. A row an earlier damage left open (a door moved
+    the piece out of DAMAGED but its undo did not save) is taken back first,
+    so one piece is never two losses. A customer-returned piece set aside
+    books its row too: finance customer_return_adjustments gives its sale
+    cost back on this row's day, so it is one cost in either order, and
+    charges it back on the day the row is undone. Raises
+    when a row cannot be written."""
+    from ..services.product_cost import book_stock_loss, reverse_stock_loss, written_off_cost
+    from ..utils.event_time import parse_event_utc, utc_event_iso, utc_now_iso
+
+    unit = db.get_collection("stock_units").find_one({"stock_id": stock_id}) or {}
+    ev = max(db.get_collection("item_events").find(
+        {"stock_id": stock_id, "to_state": ie.StockState.DAMAGED.value}),
+        key=lambda e: e.get("event_seq") or 0, default=None)  # the latest damage
+    if not ev or ie.canonical_state(unit.get("status")) != ie.StockState.DAMAGED:
+        return  # damaged before the ledger: no dated damage to book against
+    key = f"damage:{ev.get('event_id')}"
+    reverse_stock_loss(db, stock_id, keep=key)
+    pid = str(unit.get("product_id") or "")
+    cost = written_off_cost(db, [unit]).get(pid, 0.0)
+    at = parse_event_utc(ev.get("at"))
+    book_stock_loss(db, key, {
+        "shrinkage_id": str(uuid.uuid4()),
+        "source": "QUARANTINE_DAMAGE",
+        "stock_id": stock_id,
+        "store_id": unit.get("store_id"),
+        "product_id": pid,
+        "sku": unit.get("sku"),
+        "shrinkage_quantity": 1,
+        "units_voided": 1,
+        "units_not_voided": 0,
+        "voided_stock_ids": [stock_id],
+        "missing_barcodes": [unit.get("barcode")],
+        "unit_cost": cost,
+        "shrinkage_value": cost,
+        "written_off_at": utc_event_iso(at) if at else utc_now_iso(),
+        "recorded_at": utc_now_iso(),
+        "recorded_by": current_user.get("user_id", ""),
+    })
 
 
 def _damaged_at(db, stock_id):

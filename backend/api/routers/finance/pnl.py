@@ -161,6 +161,7 @@ async def get_revenue(
 COST_ONLY_PNL_FIELDS = (
     "cogs",
     "cogs_variance",
+    "stock_loss",
     "returns_cogs_reversal",
     "cogs_is_estimated",
     "cogs_estimated_lines",
@@ -300,6 +301,11 @@ async def get_pnl(
     # Completed customer returns in the range (audit RUN-04), dated by the
     # return: their taxable value and GST come off sales, and a GOOD piece
     # back on sale gives its cost back. Never netted into the original sale.
+    # Written-off stock at cost (owner D162): its own line inside COGS, on
+    # the shop and approval day of the write-off.
+    stock_loss = product_cost.stock_loss_by(
+        db, store_ids=shop_ids, from_day=from_date, to_day=to_date
+    ).get(None, 0.0)
     rets = customer_return_adjustments(db, cost_map, shop_ids, from_date, to_date).values()
     returns_gross = round(sum(r["gross"] for r in rets), 2)
     returns_taxable = round(sum(r["taxable"] for r in rets), 2)
@@ -307,7 +313,7 @@ async def get_pnl(
     returns_cogs_reversal = round(sum(r["cogs_reversal"] for r in rets), 2)
     gross_sales = round((gross_sales or 0) - returns_gross, 2)
     tax = round((tax or 0) - returns_tax, 2)
-    cogs = round(cogs + cogs_variance - returns_cogs_reversal, 2)
+    cogs = round(cogs + cogs_variance + stock_loss - returns_cogs_reversal, 2)
     cogs_is_estimated = cogs_est_lines > 0
     # Revenue net of GST (the GST is owed to the government): COGS is ex-GST,
     # so gross profit and both margins are measured on the same side of GST.
@@ -359,6 +365,8 @@ async def get_pnl(
         # Inside cogs: the cost-of-goods variance of pieces sold before
         # their supplier bill (product_cost.variance_by).
         "cogs_variance": cogs_variance,
+        # Inside cogs: 'Stock loss / shrinkage' -- stock written off, at cost.
+        "stock_loss": stock_loss,
         # Inside cogs: the cost given back by GOOD returned pieces restocked.
         "returns_cogs_reversal": returns_cogs_reversal,
         # Already taken off revenue / gross_sales_incl_gst / tax_collected.

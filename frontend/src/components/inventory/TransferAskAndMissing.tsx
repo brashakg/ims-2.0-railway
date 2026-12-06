@@ -100,14 +100,14 @@ export function AskForStock({ onAsked }: { onAsked: () => void }) {
     if (!product || !from || !free || qty < 1 || qty > free.free) return;
     setBusy(true);
     try {
-      await inventoryApi.createTransfer({
+      const created = await inventoryApi.createTransfer({
         fromStoreId: from,
         fromStoreName: fromName,
         toStoreId: user?.activeStoreId || '',
         toStoreName: here,
         items: [{ productId: product.product_id, productName: product.name, sku: product.sku, quantity: qty }],
       });
-      toast.success(`Asked ${fromName} for ${qty} × ${product.name}`);
+      toast.success([`Asked ${fromName} for ${qty} × ${product.name}.`, gates.nextStep(created?.transfer?.status ?? '')].filter(Boolean).join(' '));
       setProduct(null);
       setQuery('');
       setQty(1);
