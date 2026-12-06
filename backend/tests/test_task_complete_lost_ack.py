@@ -28,3 +28,48 @@ def test_lost_completion_ack_says_check_the_task_and_retry_adds_nothing(world, m
     retry = as_role("SALES_STAFF").patch(path, json={"completion_notes": "done it"})
     assert retry.status_code == 400 and "COMPLETED" in retry.json()["detail"], retry.text
     assert db.tasks.find_one({"task_id": "P-SALES_STAFF"}) == saved
+
+
+import pytest  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from api import dependencies as deps  # noqa: E402
+
+
+@pytest.mark.parametrize("door", ["complete", "cancel"])
+def test_lost_close_ack_on_a_flag_task_settles_its_flags_on_the_re_press(world, monkeypatch, door):
+    """The close landed but its answer was lost (503), so on_task_closed never
+    ran; the re-press reads the terminal task (400) and settles the flags it
+    left open, so none stay 'open' on a closed task for good."""
+    as_role, db = world
+    tid = "P-SALES_STAFF"
+    db.tasks.update_one({"task_id": tid}, {"$set": {"payload": {"kind": "catalog_flag"}}})
+    db.products.insert_one({"product_id": "p1", "flags": [
+        {"flag_id": "f1", "task_id": tid, "status": "open"},
+        {"flag_id": "f2", "task_id": "other-task", "status": "open"},
+    ]})
+    monkeypatch.setattr(deps, "get_product_repository", lambda: SimpleNamespace(collection=db.products))
+    repo = tasks_mod.get_task_repository()
+    real = repo.update
+
+    def landed_but_unconfirmed(task_id, data, *args, **kwargs):
+        real(task_id, data, *args, **kwargs)
+        return False
+
+    path, method, body, final, flag = {
+        "complete": (f"/api/v1/tasks/{tid}/complete", "patch", {"completion_notes": "fixed it"}, "COMPLETED", "fixed"),
+        "cancel": (f"/api/v1/tasks/{tid}", "patch", {"status": "CANCELLED"}, "CANCELLED", "withdrawn"),
+    }[door]
+    monkeypatch.setattr(repo, "update", landed_but_unconfirmed)
+    first = getattr(as_role("ADMIN"), method)(path, json=body)
+    assert first.status_code == 503, first.text
+    assert db.tasks.find_one({"task_id": tid})["status"] == final
+    assert db.products.find_one({"product_id": "p1"})["flags"][0]["status"] == "open"
+
+    monkeypatch.setattr(repo, "update", real)
+    task_before = db.tasks.find_one({"task_id": tid})
+    retry = getattr(as_role("ADMIN"), method)(path, json=body)
+    assert retry.status_code == 400, retry.text
+    flags = db.products.find_one({"product_id": "p1"})["flags"]
+    assert [f["status"] for f in flags] == [flag, "open"]  # only this task's flag
+    assert flags[0]["fixed_by"] == "u-admin"
+    assert db.tasks.find_one({"task_id": tid}) == task_before  # task untouched

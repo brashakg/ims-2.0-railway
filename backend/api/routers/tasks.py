@@ -1004,6 +1004,13 @@ async def update_task(
 
     # Block ALL modifications to terminal tasks to prevent history rewriting.
     if current_status in TERMINAL_STATUSES:
+        if current_status == "CANCELLED" and update.status and canon_status(update.status) == "CANCELLED":
+            # A cancel whose answer was lost (503) landed: the re-press settles
+            # the flags it left open (idempotent, never raises).
+            _ensure_may_close(existing, current_user)
+            from ..services.catalog_flags import on_task_closed
+
+            on_task_closed(existing, current_user, "CANCELLED")
         raise HTTPException(
             status_code=400,
             detail=f"Cannot modify a task in '{current_status}' status.",
@@ -1146,6 +1153,12 @@ async def complete_task(
 
     # Block re-completing or completing a cancelled task.
     if current_status in TERMINAL_STATUSES:
+        if current_status == "COMPLETED":
+            # A completion whose answer was lost (503) landed: the re-press
+            # settles the flags it left open (idempotent, never raises).
+            from ..services.catalog_flags import on_task_closed
+
+            on_task_closed(task, current_user, "COMPLETED")
         raise HTTPException(
             status_code=400,
             detail=f"Task is already in '{current_status}' status and cannot be completed.",
