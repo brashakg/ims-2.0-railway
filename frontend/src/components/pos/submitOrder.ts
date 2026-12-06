@@ -15,7 +15,7 @@ import { canonicalCategory } from '../../utils/categoryNormalize';
 import { sessionStoreId, type CashTenderCapture } from '../../stores/posStore';
 import { buildPaymentBody } from './paymentBody';
 import { refreshBillQuote, replayGuaranteed } from './billQuote';
-import { orderPayloadOf } from './orderPayload';
+import { orderPayloadOf, workshopItemsOf } from './orderPayload';
 import {
   TILL_SALE_STILL_SAVING, TILL_SALE_UNCONFIRMED, TILL_SALE_UNCONFIRMED_CHECK, tillDebitLegUnconfirmed,
 } from './posBillKey';
@@ -25,7 +25,7 @@ import { WRITE_UNCONFIRMED_MESSAGE } from '../../services/api/client';
 import { istDayString } from '../../utils/datetime';
 
 // The order body, its lines and THE bill fingerprint live in orderPayload.
-export { mapCategory, orderPayloadOf, billFingerprint } from './orderPayload';
+export { mapCategory, orderPayloadOf, billFingerprint, workshopItemsOf } from './orderPayload';
 
 export interface SubmitPosOrderResult {
   ok: boolean;
@@ -53,21 +53,6 @@ export interface SubmitPosOrderResult {
   sent?: boolean;
   /** The order door refused this press (a 4xx). */
   definite?: boolean;
-}
-
-/** The cart lines a workshop job is built from. ONE predicate: the job
- *  creator below and BillingSurface's sale_type derivation both read it, so
- *  "does this sale need the lab" can never be answered two ways. */
-export function workshopItemsOf(cart: any[]): { frameItem?: any; lensItem?: any } {
-  const items = cart || [];
-  return {
-    frameItem: items.find((i: any) =>
-      ['FRAME', 'SUNGLASS'].includes(canonicalCategory(i.category)),
-    ),
-    lensItem: items.find(
-      (i: any) => canonicalCategory(i.category) === 'OPTICAL_LENS' || !!i.lens_details,
-    ),
-  };
 }
 
 /** Does this bill need the lab (a workshop job)? An Rx on the bill plus a

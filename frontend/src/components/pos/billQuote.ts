@@ -38,7 +38,7 @@ export async function refreshBillQuote(): Promise<void> {
     return;
   }
   const q = await orderApi.quoteBill({
-    items: orderLinesOf(s.cart, s.prescription?.id),
+    items: orderLinesOf(s.cart, s.prescription?.id, s.sale_type),
     cart_discount_percent: s.cart_discount_percent || 0,
   });
   lastReplayGuaranteed = Boolean((q as any)?.replay_guaranteed);

@@ -21,13 +21,35 @@ export function mapCategory(cat: string): string {
   return map[canonical] || canonical || cat;
 }
 
+/** The cart lines a workshop job is built from. ONE predicate: the job
+ *  creator (submitOrder), BillingSurface's sale_type derivation and the line
+ *  Rx below all read it, so "does this sale need the lab" can never be
+ *  answered two ways. */
+export function workshopItemsOf(cart: any[]): { frameItem?: any; lensItem?: any } {
+  const items = cart || [];
+  return {
+    frameItem: items.find((i: any) =>
+      ['FRAME', 'SUNGLASS'].includes(canonicalCategory(i.category)),
+    ),
+    lensItem: items.find(
+      (i: any) => canonicalCategory(i.category) === 'OPTICAL_LENS' || !!i.lens_details,
+    ),
+  };
+}
+
 /** THE order lines the till sends -- to create the order AND to price it, so
  *  the quote is always for exactly the lines the order will carry.
- *  `rxId` is the bill's prescription: a frame/sunglass line with no Rx of its
- *  own carries it, so a frame-only Rx sale stores the Rx the lab fits to (the
- *  server's _order_needs_fitting and its job creator read it there). Only lens
- *  lines set linked_prescription_id (LensDetailsModal). */
-export function orderLinesOf(cart: any[], rxId?: string | null) {
+ *  `rxId` is the bill's prescription. It rides on ONE line: the frame the
+ *  workshop job is built from (workshopItemsOf), and only on a
+ *  'prescription_order' -- so a frame-only Rx sale stores the Rx the lab fits
+ *  to, while a quick sale (the General Counter, a Billing take-away) never
+ *  stores a frame/sunglass as fitted from an Rx left in the shared store
+ *  (the server's _order_needs_fitting would send it to the lab). Line Rx never
+ *  changes the price, so a quote priced before the press sets sale_type is
+ *  still the bill's price. Only lens lines set linked_prescription_id
+ *  (LensDetailsModal). */
+export function orderLinesOf(cart: any[], rxId?: string | null, orderType?: string | null) {
+  const rxFrame = rxId && orderType === 'prescription_order' ? workshopItemsOf(cart).frameItem : undefined;
   return (cart || []).map((item: any) => ({
     item_type: mapCategory(item.category),
     product_id: item.product_id,
@@ -41,9 +63,7 @@ export function orderLinesOf(cart: any[], rxId?: string | null) {
     unit_price: item.unit_price,
     discount_percent: item.discount_percent,
     discount_reason: item.discount_reason || undefined,
-    prescription_id:
-      item.linked_prescription_id ||
-      (rxId && ['FRAME', 'SUNGLASS'].includes(canonicalCategory(item.category)) ? rxId : undefined),
+    prescription_id: item.linked_prescription_id || (rxFrame && item === rxFrame ? rxId : undefined),
     lens_details: item.lens_details,
     item_note: item.item_note || undefined,
   }));
@@ -67,7 +87,7 @@ export function orderPayloadOf(store: any, discountApprovalId?: string | null) {
     order_type: store.sale_type,
     salesperson_id: store.salesperson_id,
     salesperson_name: store.salesperson_name,
-    items: orderLinesOf(store.cart, store.prescription?.id),
+    items: orderLinesOf(store.cart, store.prescription?.id, store.sale_type),
     notes: store.cart_note || undefined,
     // Phase 6.7 — pass delivery + cart-discount fields through to backend
     delivery_date: store.delivery_date || undefined,

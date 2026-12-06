@@ -879,3 +879,29 @@ def test_a_lens_order_whose_only_job_was_cancelled_is_never_marked_ready(client,
     assert _job(env)["status"] == "CANCELLED" and _order(env)["status"] == "CONFIRMED"
     assert _order(env)["workshop_job_id"] == "J-1"
     _assert_never_handed_over(client, env)
+
+
+def test_a_counter_sunglass_take_away_for_a_customer_with_an_rx_is_handed_over_with_no_job(client, env):
+    """Residual rr5: the General Counter rings plain sunglasses as a quick sale
+    for a customer whose Rx was picked on Billing (shared store). The till's
+    body carries NO line Rx on a quick sale (orderPayload.orderLinesOf), so the
+    confirm safety net makes no job and handOverTakeaway's /ready + /deliver
+    hand the paid sale over at the till (owner 09-04 counter take-away rule)."""
+    from api.routers.orders.workshop import ensure_workshop_job
+
+    _seed_jobless(env)
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"},
+        {"$set": {"items": [{"item_type": "SUNGLASS", "product_id": "p-s", "quantity": 1,
+                             "unit_price": 3000.0, "item_total": 3000.0}],
+                  "order_type": "quick_sale"}},
+    )
+    assert ensure_workshop_job(_order(env), "u-test", env["jobs"], env["orders"]) is None
+    assert client.get("/api/v1/orders/O-1", headers=_cashier()).json()["needsWorkshopJobFirst"] is False
+    r = client.post("/api/v1/orders/O-1/ready", headers=_cashier())
+    assert r.status_code == 200, r.text
+    d = client.post("/api/v1/orders/O-1/deliver", headers=_cashier())
+    assert d.status_code == 200, d.text
+    assert _order(env)["status"] == "DELIVERED" and _order(env).get("delivered_at")
+    assert env["db"].get_collection("workshop_jobs").count_documents({}) == 0
+    assert [p["amount"] for p in _order(env)["payments"]] == [1500.0, 1500.0]
