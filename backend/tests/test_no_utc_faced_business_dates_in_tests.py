@@ -239,15 +239,15 @@ ALLOWED = {
     # -- validators that only care about past / today / future --------------
     (
         "test_customer_validation.py",
-        "_YESTERDAY = date.today() - timedelta(days=1)",
+        "_YESTERDAY = property(lambda self: date.today() - timedelta(days=1))",
     ): _REL,
-    ("test_customer_validation.py", "_TODAY = date.today()"): (
+    ("test_customer_validation.py", "_TODAY = property(lambda self: date.today())"): (
         _REL + " The 'today is accepted' case is the boundary itself: the rule "
         "is `dob <= the validator's own today`, so both sides shift as one."
     ),
     (
         "test_customer_validation.py",
-        "_TOMORROW = date.today() + timedelta(days=1)",
+        "_TOMORROW = property(lambda self: date.today() + timedelta(days=1))",
     ): _REL,
     (
         "test_order_delivery_and_cart_discount.py",

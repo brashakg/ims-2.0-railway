@@ -143,7 +143,10 @@ def after_the_imports_booked_read(monkeypatch, refund_id, then):
 
 
 @pytest.fixture
-def db(monkeypatch):
+def db(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     from test_b11_finance_ap_pnl import _Positional
 
     d = mongomock.MongoClient()[f"oc_{uuid.uuid4().hex[:8]}"]
@@ -1331,7 +1334,10 @@ def native_missing_index_race(db, monkeypatch, tag="M"):
 
 
 @pytest.fixture
-def native_db(monkeypatch):
+def native_db(monkeypatch, pin_clock):
+    # The bills here are dated Oct 2026: their credit-note window (section 34)
+    # closes 30 Nov 2027. Run on a day inside it, whatever today is (F-TZ-2).
+    pin_clock("2026-12-04T06:30:00Z")
     from pymongo import MongoClient
 
     url = (os.getenv("IMS_NATIVE_MONGO_URL") or os.getenv("MONGODB_URL") or os.getenv("MONGODB_URI")

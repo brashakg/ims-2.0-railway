@@ -926,7 +926,10 @@ def test_c7_a_slipped_bill_year_is_refused_not_a_new_bill(world):
     http = world["as_"](MANAGER)
     first = http.post("/vendors/grn", json=_walk_in_body(world, vendor_invoice_no="5", vendor_invoice_date="2026-09-14"))
     assert first.status_code == 201, first.text
-    for slipped in ("14/09/2026", "2027-09-14", "0202-09-14", "2062-09-14"):
+    # The year slipped one ahead is ahead of TODAY, never a fixed 2027: a
+    # fixed one stops being a future date once it arrives (F-TZ-2).
+    next_year = "%d-09-14" % (datetime.now().year + 1)
+    for slipped in ("14/09/2026", next_year, "0202-09-14", "2062-09-14"):
         here = world["as_"](MANAGER).post("/vendors/grn", json=_walk_in_body(world, vendor_invoice_no="5", vendor_invoice_date=slipped))
         assert here.status_code == 422, (slipped, here.text)
         body_b = _at_shop_b(world, vendor_id=SHARMA, vendor_invoice_no="5", vendor_invoice_date=slipped)

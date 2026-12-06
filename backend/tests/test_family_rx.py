@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-unit-tests")
 os.environ.setdefault("MONGODB_URI", "")
@@ -60,7 +60,8 @@ def _seed(monkeypatch, rxs, customers):
 def test_family_groups_by_patient_with_validity(monkeypatch):
     now = datetime.now().replace(microsecond=0)
     recent = now.isoformat()
-    old = now.replace(year=now.year - 2).isoformat()
+    # Two years back by days: replace(year=...) has no 29 Feb to land on (F-TZ-2).
+    old = (now - timedelta(days=730)).isoformat()
     rxs = [
         {"prescription_id": "rx1", "customer_id": "C1", "patient_id": "p1", "store_id": "S1", "test_date": recent, "validity_months": 12},
         {"prescription_id": "rx2", "customer_id": "C1", "patient_id": "p1", "store_id": "S1", "test_date": old, "validity_months": 12},

@@ -295,8 +295,11 @@ def _credit(cli, request_id=None, amount=10.0):
     return cli.post("/vendors/V1/debit-notes?store_id=S1", json=body)
 
 
-def test_l3_27_same_minute_supplier_credits_get_distinct_references(ap):
+def test_l3_27_same_minute_supplier_credits_get_distinct_references(ap, pin_clock):
     d, cli = ap
+    # The reference carries the financial year of the day it is RECORDED:
+    # record it on the note's own day so 26-27 holds after 31 Mar 2027 (F-TZ-2).
+    pin_clock("2026-11-04T06:30:00Z")
     a, b = _credit(cli), _credit(cli)
     assert a.status_code == b.status_code == 201, (a.text, b.text)
     numbers = [a.json()["debit_note_number"], b.json()["debit_note_number"]]
@@ -1847,11 +1850,14 @@ def test_r2_hunt_an_unkeyed_save_is_failed_only_when_it_is_not_stored(ap, monkey
     assert d[coll].count_documents({}) == 1
 
 
-def test_r2_hunt_a_supplier_credit_is_never_numbered_by_the_clock(ap, monkeypatch):
+def test_r2_hunt_a_supplier_credit_is_never_numbered_by_the_clock(ap, monkeypatch, pin_clock):
     """L3-27: with the counter unreadable the credit was saved under a
     time-derived reference -- the one two credits in the same second share.
     Now a 503 and nothing written; the next try gets the next number."""
     d, cli = ap
+    # The reference carries the financial year of the day it is RECORDED:
+    # record it on the note's own day so 26-27 holds after 31 Mar 2027 (F-TZ-2).
+    pin_clock("2026-11-04T06:30:00Z")
     real = mongomock.collection.Collection.find_one_and_update
     down = [True]
 

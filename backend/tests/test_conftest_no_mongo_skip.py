@@ -124,7 +124,6 @@ def test_no_ci_env_var_skips(monkeypatch):
 def test_collection_hook_runs_the_detector(monkeypatch):
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setattr(cf, "mongo_reachable", lambda *a, **k: False)
-    monkeypatch.setattr(cf, "_skip_own_frozen_clock_modules", lambda *a, **k: None)
     real = _Item(F["_real_mongo_fixture"])
     real.nodeid = "tests/test_x.py::t"
     cf.pytest_collection_modifyitems(SimpleNamespace(), [real])

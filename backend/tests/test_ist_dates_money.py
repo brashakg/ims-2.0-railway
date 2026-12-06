@@ -21,7 +21,6 @@ import mongomock  # noqa: E402
 import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from freezegun import freeze_time  # noqa: E402
 
 NIGHT = "2026-12-31T20:00:00Z"  # IST 2027-01-01 01:30
 DAY = "2026-12-31T09:00:00Z"  # IST 2026-12-31 14:30
@@ -30,7 +29,7 @@ IST_TODAY = {NIGHT: date(2027, 1, 1), DAY: date(2026, 12, 31)}
 
 # ---------------------------------------------------------------- CLK-P01
 @pytest.mark.parametrize("instant", [NIGHT, DAY])
-def test_promo_window_reads_the_ist_day(instant):
+def test_promo_window_reads_the_ist_day(instant, pin_clock):
     from api.routers import promotions
 
     today = IST_TODAY[instant]
@@ -41,10 +40,10 @@ def test_promo_window_reads_the_ist_day(instant):
     db = mongomock.MongoClient()["promo_ist"]
     db["promo_rules"].insert_many([dict(ended_yesterday), dict(starts_today)])
 
-    with freeze_time(instant, tick=True):
-        assert promotions._rule_active_now(ended_yesterday) is False
-        assert promotions._rule_active_now(starts_today) is True
-        got = [r["rule_id"] for r in promotions.get_active_rules_for_store(db, "BV-DHN-01")]
+    pin_clock(instant)
+    assert promotions._rule_active_now(ended_yesterday) is False
+    assert promotions._rule_active_now(starts_today) is True
+    got = [r["rule_id"] for r in promotions.get_active_rules_for_store(db, "BV-DHN-01")]
     assert got == ["R-NEW"]
 
 
@@ -172,7 +171,7 @@ def finance_get(monkeypatch):
 
 
 @pytest.mark.parametrize("instant", [NIGHT, DAY])
-def test_month_to_date_expenses_start_on_the_ist_first(finance_get, instant):
+def test_month_to_date_expenses_start_on_the_ist_first(finance_get, instant, pin_clock):
     db, get = finance_get
     first = IST_TODAY[instant].replace(day=1)
     prev_last = date.fromordinal(first.toordinal() - 1)
@@ -182,20 +181,20 @@ def test_month_to_date_expenses_start_on_the_ist_first(finance_get, instant):
         {"expense_id": "E-THIS", "store_id": "BV-DHN-01", "amount": 250.0,
          "status": "APPROVED", "category": "RENT", "expense_date": first.isoformat()},
     ])
-    with freeze_time(instant, tick=True):
-        cf = get("/finance/cash-flow")
-        dash = get("/finance/owner-dashboard")
+    pin_clock(instant)
+    cf = get("/finance/cash-flow")
+    dash = get("/finance/owner-dashboard")
     assert cf["expense_outflow"] == 250.0
     assert dash["this_month"]["expenses"] == 250.0
 
 
 # ---------------------------------------------------------------- CLK-P17
 @pytest.mark.parametrize("instant", [NIGHT, DAY])
-def test_debit_note_voucher_date_fallback_is_ist(instant):
+def test_debit_note_voucher_date_fallback_is_ist(instant, pin_clock):
     from api.services import rtv_debit_note
 
     note = {"debit_note_number": "DN-1", "vendor": {"name": "V"}, "totals": {},
             "accounting_status": "POSTED", "confirmation_id": "C-1"}
-    with freeze_time(instant, tick=True):
-        xml = rtv_debit_note._tally_debit_note_voucher(note)
+    pin_clock(instant)
+    xml = rtv_debit_note._tally_debit_note_voucher(note)
     assert f"<DATE>{IST_TODAY[instant].strftime('%Y%m%d')}</DATE>" in xml
