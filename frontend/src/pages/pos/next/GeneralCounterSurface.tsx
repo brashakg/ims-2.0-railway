@@ -453,14 +453,14 @@ export function GeneralCounterSurface() {
               <CustomerCardWithLoyalty onChange={() => store.setCustomer(null)} />
             ) : (
               <div>
-                <div className="text-[10px] font-medium uppercase tracking-widest text-gray-500 mb-1.5">
-                  Customer <span className="text-red-500">*</span>
-                </div>
-                <CustomerSearchBar store={store} />
-                <div className="mt-1.5 flex items-center gap-2">
-                  <span className="text-[11px] text-gray-500 flex-1">
-                    Every bill needs a customer — no anonymous sale on any counter.
-                  </span>
+                {/* STORE-UX-04: + New customer sits ABOVE the search. Below it, the
+                    results/no-match/error dropdown (absolute, z-50) covered it, so a
+                    no-match search had to be cleared before a new customer could be
+                    added. Here the dropdown opens away from it in every state. */}
+                <div className="mb-1.5 flex items-center gap-2">
+                  <div className="flex-1 text-[10px] font-medium uppercase tracking-widest text-gray-500">
+                    Customer <span className="text-red-500">*</span>
+                  </div>
                   {/* Same modal and same shared creator (createAndSelectCustomer)
                       the billing surface uses -- a first-time customer could not
                       be billed on this counter at all before this. */}
@@ -471,6 +471,10 @@ export function GeneralCounterSurface() {
                   >
                     + New customer
                   </button>
+                </div>
+                <CustomerSearchBar store={store} />
+                <div className="mt-1.5 text-[11px] text-gray-500">
+                  Every bill needs a customer — no anonymous sale on any counter.
                 </div>
               </div>
             )}

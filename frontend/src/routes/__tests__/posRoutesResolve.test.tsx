@@ -23,7 +23,7 @@
 //    that replaced it -- i.e. the retirement's own precondition regresses.
 
 import { Suspense } from 'react';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent } from '@testing-library/react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // jsdom in this repo ships a partial localStorage; posStore's persist
@@ -231,5 +231,33 @@ describe('REPLACED capabilities are reachable on the new surfaces', () => {
     expect(screen.getByRole('button', { name: /Home delivery/ })).toBeInTheDocument();
     expect(screen.getByLabelText('Note for this bill')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Complete sale/ })).toBeInTheDocument();
+  }, 30000);
+});
+
+// STORE-UX-04 (Codex 2026-12-05): with a no-match customer query the
+// "No customers found" dropdown (absolute, z-50, opens DOWN from the search)
+// sat on top of "+ New customer", which was rendered BELOW the search: the
+// pointer hit the overlay and the operator had to clear the query first. The
+// door now sits ABOVE the search, before it in document and tab order, so the
+// dropdown can never cover it in any state (results / no match / loading /
+// error), and using it keeps the typed query.
+describe('STORE-UX-04: + New customer is never under the customer dropdown', () => {
+  beforeEach(() => {
+    act(() => {
+      usePOSStore.getState().setStoreId('S1');
+    });
+  });
+
+  it.each(['/pos/new', '/pos/counter'])('%s: the door precedes the search and leaves the query intact', async (url) => {
+    renderAt(url);
+    expect(await screen.findByPlaceholderText(/Scan barcode/, undefined, FIND)).toBeInTheDocument();
+    const search = screen.getByRole('textbox', { name: 'Search customer by phone or name' });
+    const door = screen.getByRole('button', { name: /\+ New customer/ });
+    // Before the search in the DOM: the dropdown (rendered after the input,
+    // positioned below it) cannot overlap it.
+    expect(door.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.change(search, { target: { value: 'AUDITNOMATCH' } });
+    fireEvent.click(door);
+    expect((search as HTMLInputElement).value).toBe('AUDITNOMATCH');
   }, 30000);
 });
