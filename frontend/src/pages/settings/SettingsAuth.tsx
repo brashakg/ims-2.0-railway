@@ -979,8 +979,15 @@ function UserModal({
                 type="password"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
+                aria-describedby="user-password-help"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:border-bv-red-500 focus:outline-none"
               />
+              <p id="user-password-help" className="text-xs text-gray-500 mt-1">
+                This is their own password: they sign in with it and are not asked to change it. For a temporary
+                password they must change at first sign-in, add them through Staff Onboarding instead. If they
+                forget it, an Admin or Superadmin resets it here (the key icon on their row), which gives a temporary
+                password they must change.
+              </p>
             </div>
           )}
 

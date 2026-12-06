@@ -178,3 +178,15 @@ describe('D70: discount cap on a role change', () => {
     expect(updateUser.mock.calls[0][1].discountCap).toBeUndefined();
   });
 });
+
+describe('UXP-14: the Add User password says what kind of password it is and who resets it', () => {
+  it('a permanent password, the temporary one is Staff Onboarding, and Admin / Superadmin reset', async () => {
+    currentRoles = ['ADMIN'];
+    page();
+    fireEvent.click(await screen.findByRole('button', { name: /Add User/i }));
+    const pw = screen.getByLabelText('Password *');
+    expect(pw).toHaveAccessibleDescription(/not asked to change it/);
+    expect(pw).toHaveAccessibleDescription(/Staff Onboarding/);
+    expect(pw).toHaveAccessibleDescription(/an Admin or Superadmin resets it here/);
+  });
+});
