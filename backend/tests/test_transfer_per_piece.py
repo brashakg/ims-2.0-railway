@@ -788,6 +788,8 @@ def test_a_write_off_pressed_again_after_the_average_moved_books_the_loss_at_the
     ("ST-BOK-1", MGR_BOK, "ST-BOK-1", "dead mirror"),  # a cancelled mirror says nothing
     ("ST-DHN-2", MGR_DHN2, "ST-DHN-2", "found back"),  # shipped on to Bokaro, never landed: back, sold
     ("ST-DHN-2", MGR_DHN2, "ST-DHN-2", "lost"),  # shipped on to Bokaro, lost, written off
+    ("ST-DHN-2", MGR_DHN2, "ST-DHN-2", "rejected"),  # DEC05-MONEY-01: G-NEW also had a piece rejected
+    ("ST-BOK-1", MGR_BOK, "ST-DHN-1", "rejected"),  # at receiving -- the supplier's, never in the pool
 ))
 def test_a_moved_piece_sold_before_its_bill_owes_its_true_up_to_the_right_shop(
     world, monkeypatch, to, user, owner, shipped
@@ -809,7 +811,10 @@ def test_a_moved_piece_sold_before_its_bill_owes_its_true_up_to_the_right_shop(
     cancelled), and only a transfer the piece LANDED on counts
     (writeoff_itc._transfer_ids): a piece shipped on to Bokaro that came
     back to Bank More ('found back', then sold there) or was lost on the
-    way ('lost', written off at Bank More) never crossed."""
+    way ('lost', written off at Bank More) never crossed. DEC05-MONEY-01
+    ('rejected', stamped): G-NEW also brought a piece rejected at receiving,
+    still quarantined at Hirapur -- the supplier's, so it never stands in for
+    the sold piece and the true-up still lands on the same shop."""
     from datetime import datetime
 
     from api.services import collection_insights, product_cost
@@ -820,6 +825,11 @@ def test_a_moved_piece_sold_before_its_bill_owes_its_true_up_to_the_right_shop(
     world["stock_units"].update_one({"stock_id": "SU-1"}, {"$set": {"grn_id": "G-NEW"}})
     _s4_receipt(world, "G-OLD", 10)
     _s4_receipt(world, "G-NEW", 1)
+    if shipped == "rejected":
+        world["grns"].update_one({"grn_id": "G-NEW"}, {"$set": {"items.0.rejected_qty": 1}})
+        world["stock_units"].insert_one({
+            "stock_id": "GRN-REJ-G-NEW", "product_id": "P-1", "store_id": "ST-DHN-1", "status": "QUARANTINED",
+            "quantity": 1, "grn_id": "G-NEW", "receipt_disposition": "REJECTED", "barcode": "BVQXREJ"})
     _s4_bill(world, "B-OLD", "G-OLD", 10, 1850.0)  # booked before S4
     t = _shipped_box(world, to=to, codes=("BVQX001",))
     _scan_in(t["id"], "BVQX001", user=user)
@@ -827,7 +837,7 @@ def test_a_moved_piece_sold_before_its_bill_owes_its_true_up_to_the_right_shop(
     assert _unit(world, "SU-1")["store_id"] == to
     if shipped == "cannot tell":
         world["stock_transfers"].update_one({"id": t["id"]}, {"$set": {"gst_registrations.crosses": None}})
-    elif shipped != "stamped":
+    elif shipped not in ("stamped", "rejected"):
         world["stock_transfers"].update_one({"id": t["id"]}, {"$unset": {"gst_registrations": ""}})
     if shipped in ("cannot tell", "unstamped"):  # the stamp (or GSTINs) alone decides
         world["vendor_bills"].delete_many({"source_transfer_id": t["id"]})
