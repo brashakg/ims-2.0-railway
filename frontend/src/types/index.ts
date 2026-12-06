@@ -555,20 +555,24 @@ export interface TopProduct {
 // WALKOUTS (Pune Incentive Module i)
 // ============================================================================
 
-export type AgeGroup =
-  | '<15' | '15-25' | '26-35' | '36-45' | '46-55' | '56-65' | '65+';
+// D161: a detail the visitor did not give is recorded as 'NOT KNOWN', never guessed.
+export type NotKnown = 'NOT KNOWN';
+export const NOT_KNOWN: NotKnown = 'NOT KNOWN';
 
-export type WalkoutGender = 'MALE' | 'FEMALE' | 'OTHER';
+export type AgeGroup =
+  | '<15' | '15-25' | '26-35' | '36-45' | '46-55' | '56-65' | '65+' | NotKnown;
+
+export type WalkoutGender = 'MALE' | 'FEMALE' | 'OTHER' | NotKnown;
 
 export type WalkoutProductCategory =
   | 'FRAME' | 'SUNGLASS' | 'WATCH' | 'CLOCK'
-  | 'LENS' | 'CONTACT LENS' | 'ACCESSORY' | 'OTHER';
+  | 'LENS' | 'CONTACT LENS' | 'ACCESSORY' | 'OTHER' | NotKnown;
 
-export type YesNo = 'YES' | 'NO';
+export type YesNo = 'YES' | 'NO' | NotKnown;
 
 export type WalkoutPriceRange =
   | '<1000' | '1000-2000' | '2000-3000' | '3000-5000'
-  | '5000-10000' | '10000-20000' | '20000-50000' | '50000+';
+  | '5000-10000' | '10000-20000' | '20000-50000' | '50000+' | NotKnown;
 
 export type WalkoutReason =
   | 'BUDGET/PRICE' | 'COLLECTION' | 'COLOR' | 'BRAND' | 'ENQUIRY ONLY'
@@ -576,7 +580,7 @@ export type WalkoutReason =
 
 export type PurchasePlan =
   | 'NEXT DAY' | '1-7 DAYS' | '8-15 DAYS' | '16-30 DAYS'
-  | 'AFTER A MONTH' | 'UNDECIDED';
+  | 'AFTER A MONTH' | 'UNDECIDED' | NotKnown;
 
 export type FollowUpMode = 'CALL' | 'WHATSAPP' | 'SMS' | 'EMAIL' | 'IN-PERSON';
 // F45 D6 -- RESCHEDULED + NOT INTERESTED are additive (existing values kept).
@@ -598,7 +602,7 @@ export interface WalkoutPolicySuggestion {
   voucher_eligible: boolean;
   restock_watch: boolean;
   escalate_immediate: boolean;
-  suggested_fu_channel: 'CALL' | 'WHATSAPP' | 'SMS';
+  suggested_fu_channel: 'CALL' | 'WHATSAPP' | 'SMS' | 'IN-PERSON';
   escalation_task_id?: string;
 }
 
@@ -1140,6 +1144,9 @@ export interface Walkout {
   // additive: absent on legacy docs, populated on create / CONVERTED.
   policy_suggestion?: WalkoutPolicySuggestion;
   sale_credits?: WalkoutSaleCredit[];
+  // D161 / STORE-F01: the server's one destination rule (no phone -> IN-PERSON
+  // only). The follow-up picker offers exactly these; absent on old payloads.
+  allowed_followup_modes?: FollowUpMode[];
   created_at: string;
   created_by: string;
   updated_at: string;
@@ -1204,16 +1211,17 @@ export interface ListWalkoutsResponse {
 // Frozen enum option arrays — single source of truth for the
 // WalkoutIntakeModal dropdowns. Order matches the Excel sheet.
 export const WALKOUT_AGE_GROUPS: AgeGroup[] = [
-  '<15', '15-25', '26-35', '36-45', '46-55', '56-65', '65+',
+  '<15', '15-25', '26-35', '36-45', '46-55', '56-65', '65+', NOT_KNOWN,
 ];
-export const WALKOUT_GENDERS: WalkoutGender[] = ['MALE', 'FEMALE', 'OTHER'];
+export const WALKOUT_GENDERS: WalkoutGender[] = ['MALE', 'FEMALE', 'OTHER', NOT_KNOWN];
 export const WALKOUT_PRODUCT_CATEGORIES: WalkoutProductCategory[] = [
   'FRAME', 'SUNGLASS', 'WATCH', 'CLOCK',
-  'LENS', 'CONTACT LENS', 'ACCESSORY', 'OTHER',
+  'LENS', 'CONTACT LENS', 'ACCESSORY', 'OTHER', NOT_KNOWN,
 ];
+export const WALKOUT_YES_NO: YesNo[] = ['YES', 'NO', NOT_KNOWN];
 export const WALKOUT_PRICE_RANGES: WalkoutPriceRange[] = [
   '<1000', '1000-2000', '2000-3000', '3000-5000',
-  '5000-10000', '10000-20000', '20000-50000', '50000+',
+  '5000-10000', '10000-20000', '20000-50000', '50000+', NOT_KNOWN,
 ];
 export const WALKOUT_REASONS: WalkoutReason[] = [
   'BUDGET/PRICE', 'COLLECTION', 'COLOR', 'BRAND', 'ENQUIRY ONLY',
@@ -1221,5 +1229,5 @@ export const WALKOUT_REASONS: WalkoutReason[] = [
 ];
 export const WALKOUT_PURCHASE_PLANS: PurchasePlan[] = [
   'NEXT DAY', '1-7 DAYS', '8-15 DAYS', '16-30 DAYS',
-  'AFTER A MONTH', 'UNDECIDED',
+  'AFTER A MONTH', 'UNDECIDED', NOT_KNOWN,
 ];

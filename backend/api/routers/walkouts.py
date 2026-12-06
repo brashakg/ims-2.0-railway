@@ -64,12 +64,16 @@ class AgeGroup(str, Enum):
     G_46_55 = "46-55"
     G_56_65 = "56-65"
     OVER_65 = "65+"
+    # D161: a detail the visitor did not give is recorded as Not known (never guessed).
+    NOT_KNOWN = "NOT KNOWN"
 
 
 class Gender(str, Enum):
     MALE = "MALE"
     FEMALE = "FEMALE"
     OTHER = "OTHER"
+    # D161: a detail the visitor did not give is recorded as Not known (never guessed).
+    NOT_KNOWN = "NOT KNOWN"
 
 
 class ProductCategory(str, Enum):
@@ -81,11 +85,15 @@ class ProductCategory(str, Enum):
     CONTACT_LENS = "CONTACT LENS"
     ACCESSORY = "ACCESSORY"
     OTHER = "OTHER"
+    # D161: a detail the visitor did not give is recorded as Not known (never guessed).
+    NOT_KNOWN = "NOT KNOWN"
 
 
 class YesNo(str, Enum):
     YES = "YES"
     NO = "NO"
+    # D161: a detail the visitor did not give is recorded as Not known (never guessed).
+    NOT_KNOWN = "NOT KNOWN"
 
 
 class PriceRange(str, Enum):
@@ -97,6 +105,8 @@ class PriceRange(str, Enum):
     R_10K_20K = "10000-20000"
     R_20K_50K = "20000-50000"
     OVER_50K = "50000+"
+    # D161: a detail the visitor did not give is recorded as Not known (never guessed).
+    NOT_KNOWN = "NOT KNOWN"
 
 
 class WalkoutReason(str, Enum):
@@ -119,6 +129,8 @@ class PurchasePlan(str, Enum):
     P_16_30 = "16-30 DAYS"
     AFTER_MONTH = "AFTER A MONTH"
     UNDECIDED = "UNDECIDED"
+    # D161: a detail the visitor did not give is recorded as Not known (never guessed).
+    NOT_KNOWN = "NOT KNOWN"
 
 
 # Follow-up + result enums (Phase 3)
@@ -597,6 +609,50 @@ def _audit_walkout_action(
 # ============================================================================
 # Reasons that map to a promo-voucher follow-up suggestion (price objection).
 _VOUCHER_REASONS = {"BUDGET/PRICE"}
+# ----------------------------------------------------------------------------
+# D161 / STORE-F01 -- ONE follow-up destination rule.
+# A walkout keeps only a phone as contact data (no email field), so CALL /
+# WhatsApp / SMS need that phone and EMAIL is never reachable: the outbound
+# (_maybe_queue_followup_outbound) passes no email address, so an EMAIL round
+# would be an obligation nobody can deliver. EMAIL is therefore never offered
+# or accepted for a new / re-opened round; a legacy EMAIL round can still be
+# closed or have its notes edited. With no phone the only usable follow-up is
+# In person, if the visitor comes back (or none at all). The same rule drives
+# the policy suggestion, the serialized `allowed_followup_modes` the frontend
+# picker reads, and the create / update / clear-phone guards below. Nothing
+# here sends a message.
+# ----------------------------------------------------------------------------
+_PHONE_FU_MODES = {"CALL", "WHATSAPP", "SMS", "EMAIL"}
+_OPEN_FU_STATUSES = {"PENDING", "RESCHEDULED"}
+NO_PHONE_FU_DETAIL = (
+    "This visitor left no phone number, so only an In person follow-up "
+    "(if they come back) can be scheduled. Add their phone number to the "
+    "walkout first to schedule a call or WhatsApp follow-up. No message is "
+    "sent by scheduling."
+)
+NO_EMAIL_FU_DETAIL = (
+    "A walkout has no email address, so an Email follow-up cannot reach this "
+    "visitor. Choose Call, WhatsApp, SMS (needs their phone) or In person."
+)
+
+
+def allowed_followup_modes(walkout: Dict) -> List[str]:
+    """Follow-up modes this walkout can actually reach."""
+    # ponytail: EMAIL off for every walkout until a walkout (or its linked
+    # customer) carries an email the outbound actually sends to.
+    if (walkout or {}).get("mobile"):
+        return [m.value for m in FollowUpMode if m is not FollowUpMode.EMAIL]
+    return [FollowUpMode.IN_PERSON.value]
+
+
+def _check_followup_destination(walkout: Dict, mode: Optional[str]) -> None:
+    """422 when `mode` needs contact data the walkout does not have."""
+    if mode and mode not in allowed_followup_modes(walkout):
+        if mode == FollowUpMode.EMAIL.value:
+            raise HTTPException(status_code=422, detail=NO_EMAIL_FU_DETAIL)
+        raise HTTPException(status_code=422, detail=NO_PHONE_FU_DETAIL)
+
+
 # Reasons that map to a "notify on restock" watch (availability objection).
 _RESTOCK_REASONS = {"BRAND", "COLOR", "NOT AVAILABLE"}
 # Reason that fires an immediate manager escalation (service complaint).
@@ -604,7 +660,7 @@ _ESCALATE_REASONS = {"STAFF BEHAVIOUR"}
 
 
 def _compute_policy_suggestion(
-    primary_reason: str, secondary_reason: Optional[str]
+    primary_reason: str, secondary_reason: Optional[str], has_phone: bool = True
 ) -> Dict[str, Any]:
     """Pure function (no DB). Map the walkout reason to a follow-up policy.
 
@@ -638,6 +694,9 @@ def _compute_policy_suggestion(
     else:
         action = "STANDARD_FU"
         channel = "CALL"
+    if not has_phone:
+        # D161: never suggest a channel the walkout cannot reach.
+        channel = FollowUpMode.IN_PERSON.value
 
     return {
         "action": action,
@@ -1033,6 +1092,7 @@ async def create_walkout(
             if payload.secondary_walkout_reason
             else None
         ),
+        has_phone=bool(payload.mobile),
     )
     if suggestion.get("escalate_immediate"):
         task_id = _create_manager_escalation_task(
@@ -2110,6 +2170,7 @@ async def append_followup(
     if not existing:
         raise HTTPException(status_code=404, detail="Walkout not found")
     _check_edit_permission(existing, current_user)
+    _check_followup_destination(existing, payload.mode.value)
 
     existing_rounds = {fu.get("round") for fu in (existing.get("followups") or [])}
     if payload.round in existing_rounds:
@@ -2222,6 +2283,17 @@ async def update_followup(
         if new_val != old_val:
             patch[key] = new_val
             changes[key] = {"from": old_val, "to": new_val}
+
+    # D161: a follow-up that stays open (or is re-opened / rescheduled) must
+    # still have a usable destination. Closing a legacy unusable round
+    # (NOT REQUIRED etc.) or editing its notes stays allowed.
+    effective_status = patch.get("status", existing_fu.get("status"))
+    if effective_status in _OPEN_FU_STATUSES and (
+        set(patch) & {"mode", "status", "scheduled_date", "scheduled_time"}
+    ):
+        _check_followup_destination(
+            existing, patch.get("mode", existing_fu.get("mode"))
+        )
 
     if "status" in patch and patch["status"] == FollowUpStatus.DONE.value:
         now = utc_now_naive()
@@ -2549,6 +2621,25 @@ async def update_walkout(
             diff[key] = new_val
             changes[key] = {"from": old_val, "to": new_val}
 
+    # D161: clearing the phone would strand an open call/WhatsApp round.
+    if "mobile" in diff and not diff["mobile"]:
+        stranded = [
+            fu.get("round")
+            for fu in (existing.get("followups") or [])
+            if fu.get("status") in _OPEN_FU_STATUSES
+            and fu.get("mode") in _PHONE_FU_MODES
+        ]
+        if stranded:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Round(s) "
+                    + ", ".join(str(r) for r in stranded)
+                    + " still need this phone number. Change them to In person "
+                    "or close them before removing the number."
+                ),
+            )
+
     # Side-effect: re-resolve sales_person_name when sales_person_id changes
     if "sales_person_id" in diff:
         new_name = _resolve_sales_person_name(diff["sales_person_id"])
@@ -2642,4 +2733,6 @@ def _serialize_walkout(doc: dict) -> dict:
     (including the embedded follow-up sub-docs added in Phase 3)."""
     if not doc:
         return doc
-    return _serialize_value(doc)
+    out = _serialize_value(doc)
+    out["allowed_followup_modes"] = allowed_followup_modes(doc)
+    return out

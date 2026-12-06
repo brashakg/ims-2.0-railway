@@ -20,6 +20,8 @@ import {
 import { WalkoutIntakeModal } from './WalkoutIntakeModal';
 import { WalkoutResultBadge } from './ResultPanel';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { useAuth } from '../../context/AuthContext';
+import { WALKOUT_DASHBOARD_ROLES } from './walkoutRules';
 
 const RESULT_OPTIONS = ['DUE', 'NEGATIVE', 'CONVERTED', 'none'] as const;
 type ResultOption = typeof RESULT_OPTIONS[number];
@@ -27,6 +29,9 @@ const PAGE_SIZE = 50;
 
 export function WalkoutsPage() {
   const toast = useToast();
+  // STORE-F02: same role list + hasRole as the /walkouts/dashboard route gate,
+  // so the link only shows to people the route lets in.
+  const canSeeDashboard = useAuth().hasRole(WALKOUT_DASHBOARD_ROLES);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [items, setItems] = useState<Walkout[]>([]);
@@ -107,13 +112,15 @@ export function WalkoutsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to="/walkouts/dashboard"
-            className="btn-secondary inline-flex items-center gap-2"
-          >
-            <BarChart3 className="w-4 h-4" />
-            Dashboard
-          </Link>
+          {canSeeDashboard && (
+            <Link
+              to="/walkouts/dashboard"
+              className="btn-secondary inline-flex items-center gap-2"
+            >
+              <BarChart3 className="w-4 h-4" />
+              Dashboard
+            </Link>
+          )}
           <button
             type="button"
             onClick={loadList}
