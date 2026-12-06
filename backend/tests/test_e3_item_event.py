@@ -491,6 +491,59 @@ def test_a_damage_write_off_whose_loss_line_fails_is_booked_by_the_press_again_o
     assert len(list(shrink.find({}))) == 1
 
 
+def test_a_damaged_piece_re_quarantined_and_damaged_again_is_one_loss(env):
+    """D162 residual (r3:0, r3:2). DAMAGED -> QUARANTINED through this door
+    is the piece back from its write-off, as on the inventory door: its loss
+    row is taken back then (one negative row). Damaged again it books one new
+    row -- so one piece is ONE cost on the stock-loss line, never two."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-RE")
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _run(quarantine_in("U-RE", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    _run(quarantine_release("U-RE", damage, _ADMIN))
+    _run(quarantine_in("U-RE", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 0.0}  # back from its write-off
+    _run(quarantine_release("U-RE", damage, _ADMIN))
+    _run(quarantine_release("U-RE", damage, _ADMIN))  # pressed again
+    assert env["stock_repo"].find_by_id("U-RE")["status"] == "DAMAGED"
+    rows = list(db.get_collection("stock_shrinkage").find({}))
+    assert sorted((r["source"], r["shrinkage_value"]) for r in rows) == [
+        ("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE_UNDONE", -1500.0)]
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
+
+
+def test_a_damaged_piece_whose_loss_undo_failed_elsewhere_is_one_loss_when_damaged_again(env):
+    """D162 residual (r3:2). A door moved the piece out of DAMAGED but its
+    loss undo did not save (inventory/quarantine.py writes the status first).
+    The next DAMAGE takes the open row back before booking its own: still one
+    cost, and a press again adds nothing."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release,
+        QuarantineInRequest, QuarantineReleaseRequest,
+    )
+    from api.services import product_cost
+
+    db = env["db"]
+    db.get_collection("products").insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"]("U-ORPH")
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _run(quarantine_in("U-ORPH", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+    _run(quarantine_release("U-ORPH", damage, _ADMIN))
+    # Re-quarantined by a door whose loss undo failed: status moved, row open.
+    db.get_collection("stock_units").update_one({"stock_id": "U-ORPH"}, {"$set": {"status": "QUARANTINED"}})
+    _run(quarantine_release("U-ORPH", damage, _ADMIN))
+    _run(quarantine_release("U-ORPH", damage, _ADMIN))
+    assert len(list(db.get_collection("stock_shrinkage").find({}))) == 3
+    assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
+
+
 def test_a_store_manager_cannot_write_off_a_quarantined_piece_as_damaged(env):
     """Owner ruling 2026-08-25: a write-off is ADMIN / SUPERADMIN only, at
     every value. Releasing a quarantined piece as DAMAGE takes it off the

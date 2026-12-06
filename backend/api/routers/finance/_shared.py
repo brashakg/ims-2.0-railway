@@ -1279,3 +1279,32 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
         for k in ("gross", "taxable", "tax", "cogs_reversal"):
             row[k] = round(row[k], 2)
     return out
+
+
+def sale_cost_still_held(db, stock_id: str) -> bool:
+    """True while a customer-returned piece's SALE cost is still in COGS:
+    a COMPLETED return of a sale still in the books set it aside
+    (quarantined_stock_ids) and it has not been released back to sale since
+    (item_events quarantine.out -> AVAILABLE at or after the return) -- the
+    exact give-back rule customer_return_adjustments reads. That cost IS the
+    piece's loss if it is written off, so the D162 stock-loss line must not
+    book it a second time (item_events._book_damage_loss)."""
+    from ...utils.event_time import parse_event_utc_naive
+    from ...utils.real_sale import is_real_sale
+
+    for ret in db.get_collection("returns").find(
+        {"status": {"$in": ["COMPLETED", "completed"]}, "quarantined_stock_ids": stock_id},
+        {"_id": 0, "order_id": 1, "created_at": 1},
+    ):
+        when = parse_event_utc_naive(ret.get("created_at"))
+        order = db.get_collection("orders").find_one({"order_id": ret.get("order_id")}) if ret.get("order_id") else None
+        if when is None or not order or not is_real_sale(order):
+            continue  # gives no cost back either way (customer_return_adjustments)
+        released = any(
+            (at := parse_event_utc_naive(ev.get("at"))) is not None and at >= when
+            for ev in db.get_collection("item_events").find(
+                {"stock_id": stock_id, "event_type": "quarantine.out", "to_state": "AVAILABLE"}, {"_id": 0, "at": 1})
+        )
+        if not released:
+            return True
+    return False

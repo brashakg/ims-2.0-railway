@@ -208,6 +208,13 @@ async def quarantine_in(
                     "message": f"A unit in {frm.value} cannot be quarantined."},
         )
     _clear_stale_claim_link(db, unit)
+    if frm == ie.StockState.DAMAGED:
+        # Back from its write-off, as on the inventory door: its GST
+        # reversal and its D162 loss row are taken back (written off again
+        # later, both are booked again -- one piece, one loss).
+        from ..services.writeoff_itc import undo_writeoff
+
+        undo_writeoff(db, unit)
     return {"event": ev, "message": "Stock unit quarantined"}
 
 
@@ -332,8 +339,13 @@ def _book_damage_loss(db, stock_id, current_user) -> None:
     line -- at the cost it left the books at (product_cost.written_off_cost),
     on its shop, on the day of its DAMAGE event, once per DAMAGE event (a
     press again adds nothing). Taken back by writeoff_itc.undo_writeoff when
-    the piece comes back. Raises when the row cannot be written."""
-    from ..services.product_cost import book_stock_loss, written_off_cost
+    the piece comes back. A row an earlier damage left open (a door moved
+    the piece out of DAMAGED but its undo did not save) is taken back first,
+    so one piece is never two losses. A customer-returned piece whose sale
+    cost was never given back (finance sale_cost_still_held) books none:
+    that cost already IS its loss. Raises when a row cannot be written."""
+    from ..services.product_cost import book_stock_loss, reverse_stock_loss, written_off_cost
+    from .finance._shared import sale_cost_still_held
     from ..utils.event_time import parse_event_utc, utc_event_iso, utc_now_iso
 
     unit = db.get_collection("stock_units").find_one({"stock_id": stock_id}) or {}
@@ -342,10 +354,14 @@ def _book_damage_loss(db, stock_id, current_user) -> None:
         key=lambda e: e.get("event_seq") or 0, default=None)  # the latest damage
     if not ev or ie.canonical_state(unit.get("status")) != ie.StockState.DAMAGED:
         return  # damaged before the ledger: no dated damage to book against
+    key = f"damage:{ev.get('event_id')}"
+    reverse_stock_loss(db, stock_id, keep=key)
+    if sale_cost_still_held(db, stock_id):
+        return
     pid = str(unit.get("product_id") or "")
     cost = written_off_cost(db, [unit]).get(pid, 0.0)
     at = parse_event_utc(ev.get("at"))
-    book_stock_loss(db, f"damage:{ev.get('event_id')}", {
+    book_stock_loss(db, key, {
         "shrinkage_id": str(uuid.uuid4()),
         "source": "QUARANTINE_DAMAGE",
         "stock_id": stock_id,

@@ -835,16 +835,20 @@ def book_stock_loss(db, line_key: str, row: dict, *, replace: bool = False) -> b
     return getattr(res, "upserted_id", None) is not None
 
 
-def reverse_stock_loss(db, stock_id: str) -> None:
+def reverse_stock_loss(db, stock_id: str, keep: Optional[str] = None) -> None:
     """A piece back from a damage write-off (writeoff_itc.undo_writeoff):
     every damage loss row of it not yet reversed gets ONE negative row on
     its shop, dated now -- never an edit, so the damage day keeps its loss
     and the undo day takes it back. Keyed off the row it reverses, so a
-    repeated undo adds nothing. Raises when a row cannot be written."""
+    repeated undo adds nothing. `keep`: the line_key of the damage being
+    booked now (item_events._book_damage_loss closes any row an earlier
+    damage left open, never its own). Raises when a row cannot be written."""
     from api.utils.event_time import utc_now_iso
 
     coll = db.get_collection("stock_shrinkage")
     for row in list(coll.find({"source": "QUARANTINE_DAMAGE", "stock_id": stock_id})):
+        if keep is not None and row.get("line_key") == keep:
+            continue
         now = utc_now_iso()
         book_stock_loss(db, f"undo:{row.get('line_key')}", {
             "source": "QUARANTINE_DAMAGE_UNDONE",
