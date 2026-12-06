@@ -1175,15 +1175,15 @@ async def complete_task(
         },
     )
 
-    if result:
-        # A catalogue-flag task: completing it fixes its flags (the one rule
-        # in services/catalog_flags; fail-soft, the completion stands).
-        from ..services.catalog_flags import on_task_closed
+    # An unconfirmed completion may have landed (ACK lost): D147 wording, so
+    # staff open the task, where a re-press reads the stored COMPLETED (400).
+    _saved(result)
+    # A catalogue-flag task: completing it fixes its flags (the one rule
+    # in services/catalog_flags; fail-soft, the completion stands).
+    from ..services.catalog_flags import on_task_closed
 
-        on_task_closed(task, current_user, "COMPLETED")
-        return {"task_id": task_id, "status": "COMPLETED", "message": "Task completed"}
-
-    raise HTTPException(status_code=500, detail="Failed to complete task")
+    on_task_closed(task, current_user, "COMPLETED")
+    return {"task_id": task_id, "status": "COMPLETED", "message": "Task completed"}
 
 
 # ============================================================================

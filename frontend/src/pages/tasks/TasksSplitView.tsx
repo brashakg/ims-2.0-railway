@@ -396,6 +396,9 @@ function TaskDetailPanel({
       onClose();
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to complete task'));
+      // An unconfirmed completion may have landed (TASK-COMPLETE-ACK): re-read
+      // so the stored state shows instead of an open task a re-press refuses.
+      onChanged();
     }
   };
 
