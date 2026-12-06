@@ -631,8 +631,8 @@ function TempPasswordModal({
             <KeyRound className="w-5 h-5 text-bv-red-600" />
             <h2 className="text-lg font-semibold text-gray-900">Temporary password</h2>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
-            <X className="w-5 h-5 text-gray-500" />
+          <button type="button" onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Close" title="Close">
+            <X className="w-5 h-5 text-gray-500" aria-hidden="true" />
           </button>
         </div>
 
@@ -798,8 +798,8 @@ function UserPermissionsSlideOver({
             <ShieldCheck className="w-5 h-5 text-bv-red-600" />
             <h2 className="text-lg font-semibold text-gray-900">Permissions</h2>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
-            <X className="w-5 h-5 text-gray-500" />
+          <button type="button" onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Close" title="Close">
+            <X className="w-5 h-5 text-gray-500" aria-hidden="true" />
           </button>
         </div>
 
@@ -919,8 +919,8 @@ function UserModal({
           <h2 className="text-lg font-semibold text-gray-900">
             {user ? 'Edit User' : 'Add New User'}
           </h2>
-          <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
-            <X className="w-5 h-5 text-gray-500" />
+          <button type="button" onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg" aria-label="Close" title="Close">
+            <X className="w-5 h-5 text-gray-500" aria-hidden="true" />
           </button>
         </div>
 

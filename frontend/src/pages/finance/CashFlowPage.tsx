@@ -661,7 +661,7 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
     <div className="border border-gray-200 rounded-lg p-3 mb-4 bg-gray-50/60">
       <div className="flex items-center justify-between mb-2">
         <h4 className="text-sm font-medium">{RECORD_TITLES[kind]}</h4>
-        <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700"><X className="w-4 h-4" /></button>
+        <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700" aria-label="Close" title="Close"><X className="w-4 h-4" aria-hidden="true" /></button>
       </div>
       <div className="grid grid-cols-2 gap-2">
         {kind === 'bill' && <>
@@ -728,16 +728,30 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
             className={cls} shopName={shopName} canPick={canPick}
             label="Apply this payment to" placeholder="Apply this payment to…" withAdvance
           />
-          <input className={cls} type="number" placeholder="Amount paid" onChange={(e) => set('amount', e.target.value)} />
-          <input className={cls} type="date" defaultValue={today} onChange={(e) => set('payment_date', e.target.value)} />
-          <select className={cls} defaultValue="BANK" onChange={(e) => set('mode', e.target.value)}>
-            {['BANK', 'CASH', 'UPI', 'CHEQUE', 'NEFT'].map((m) => <option key={m}>{m}</option>)}
-          </select>
-          <select className={cls} defaultValue="NONE" onChange={(e) => set('tds_section', e.target.value)}>
-            {['NONE', '194C_IND', '194C_OTHER', '194J', '194Q', '194H'].map((m) => <option key={m}>{m}</option>)}
-          </select>
-          <input className={cls} type="number" placeholder="TDS amount (optional)" onChange={(e) => set('tds_amount', e.target.value)} />
-          <input className={cls} placeholder="Reference / UTR" onChange={(e) => set('reference', e.target.value)} />
+          {/* HQ-UX-04: each control keeps a visible, associated name once
+              filled (a placeholder vanishes; the selects had none). */}
+          <label className="text-xs text-gray-600">Amount paid
+            <input className={cls} type="number" placeholder="Amount paid" onChange={(e) => set('amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Payment date
+            <input className={cls} type="date" defaultValue={today} onChange={(e) => set('payment_date', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Payment mode
+            <select className={cls} defaultValue="BANK" onChange={(e) => set('mode', e.target.value)}>
+              {['BANK', 'CASH', 'UPI', 'CHEQUE', 'NEFT'].map((m) => <option key={m}>{m}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-gray-600">TDS section
+            <select className={cls} defaultValue="NONE" onChange={(e) => set('tds_section', e.target.value)}>
+              {['NONE', '194C_IND', '194C_OTHER', '194J', '194Q', '194H'].map((m) => <option key={m}>{m}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-gray-600">TDS amount (optional)
+            <input className={cls} type="number" placeholder="TDS amount (optional)" onChange={(e) => set('tds_amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Reference / UTR
+            <input className={cls} placeholder="Reference / UTR" onChange={(e) => set('reference', e.target.value)} />
+          </label>
           {pickedBill ? (
             <p className="col-span-2 text-xs text-gray-500">The money goes to this bill&rsquo;s shop.</p>
           ) : (

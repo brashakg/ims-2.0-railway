@@ -8,6 +8,7 @@
 //   offered Cashier but no Design Manager.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 
 let currentRoles: string[] = [];
 let listed: Record<string, unknown>[] = [];
@@ -70,7 +71,7 @@ async function userManagementRoleLabels(role: string): Promise<string[]> {
 
 async function wizardRoleLabels(role: string): Promise<string[]> {
   currentRoles = [role];
-  const { unmount } = render(<ToastProvider><SetupPage /></ToastProvider>);
+  const { unmount } = render(<MemoryRouter><ToastProvider><SetupPage /></ToastProvider></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: /Onboard Employee/ }));
   fireEvent.change(screen.getByPlaceholderText('e.g. Priya Sharma'), { target: { value: 'Priya Sharma' } });
   fireEvent.change(screen.getByPlaceholderText(/10-digit mobile/), { target: { value: '9876543210' } });
@@ -134,5 +135,29 @@ describe('L1-F03: User Management creates with the role default, never a silent 
     await within(modal).findByText('Maximum discount this person can give');
     const caps = [...modal.querySelectorAll('input[type="number"]')] as HTMLInputElement[];
     expect(caps.map((c) => c.value)).toEqual(['0']);
+  });
+});
+
+
+describe('Codex 2026-12-05 naming residuals on these two doors', () => {
+  it('HQ-UX-01: onboarding names the real maintenance screen and links to it', () => {
+    currentRoles = ['ADMIN'];
+    render(<MemoryRouter><ToastProvider><SetupPage /></ToastProvider></MemoryRouter>);
+    expect(screen.queryByText(/Users & Roles/)).toBeNull();
+    const link = screen.getByRole('link', { name: /Settings → User Management/ });
+    expect(link.getAttribute('href')).toBe('/settings/users');
+  });
+
+  it('HQ-FINAL-A11Y-01: Add New User close X has an accessible name and closes the draft', async () => {
+    currentRoles = ['ADMIN'];
+    render(<ToastProvider><UserManagementSection /></ToastProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: /Add User/ }));
+    const modal = screen.getByRole('heading', { name: 'Add New User' }).closest('div.bg-white') as HTMLElement;
+    const close = within(modal).getByRole('button', { name: 'Close' });
+    close.focus();
+    expect(close).toHaveFocus();
+    fireEvent.click(close);
+    expect(screen.queryByRole('heading', { name: 'Add New User' })).toBeNull();
+    expect(createUser).not.toHaveBeenCalled();
   });
 });

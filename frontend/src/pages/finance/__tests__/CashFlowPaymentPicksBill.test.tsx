@@ -176,3 +176,27 @@ describe('an advance is applied to a bill later, never on its own', () => {
     expect(await screen.findByTestId('no-advances')).toHaveTextContent('This supplier has no unapplied advance.');
   });
 });
+
+describe('HQ-UX-04 (Codex 2026-12-05): payment controls keep their names once filled', () => {
+  it('mode, TDS section, date, amount and reference are named by visible labels; the payload is unchanged', async () => {
+    await openForm('Payment');
+    const picker = await screen.findByLabelText('Apply this payment to');
+    await waitFor(() => expect((picker as HTMLSelectElement).options.length).toBe(3));
+    fireEvent.change(picker, { target: { value: 'B1' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Amount paid' }), { target: { value: '600' } });
+    fireEvent.change(screen.getByLabelText('Payment date'), { target: { value: '2026-10-10' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Payment mode' }), { target: { value: 'UPI' } });
+    fireEvent.change(screen.getByRole('combobox', { name: 'TDS section' }), { target: { value: '194C_IND' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'TDS amount (optional)' }), { target: { value: '6' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Reference / UTR' }), { target: { value: 'UTR-1' } });
+    // Filled: the placeholder is gone from view, the name is not.
+    expect(screen.getByText('Payment mode')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(apis.vendorApApi.createPayment).toHaveBeenCalledTimes(1));
+    expect(apis.vendorApApi.createPayment.mock.calls[0][1]).toMatchObject({
+      amount: 600, bill_id: 'B1', payment_date: '2026-10-10', mode: 'UPI',
+      tds_section: '194C_IND', tds_amount: 6, reference: 'UTR-1',
+    });
+  });
+});
