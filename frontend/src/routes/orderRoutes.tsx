@@ -3,6 +3,7 @@
 import { lazy } from 'react';
 import { Route } from 'react-router-dom';
 import { ProtectedRoute } from '../components/layout/ProtectedRoute';
+import { WALKOUT_MODULE_ROLES, WALKOUT_DASHBOARD_ROLES } from '../pages/walkouts/walkoutRules';
 
 const OrdersPage = lazy(() => import('../pages/orders/OrdersPage').then(m => ({ default: m.OrdersPage })));
 const ReturnsPage = lazy(() => import('../pages/orders/ReturnsPage'));
@@ -41,9 +42,7 @@ export const orderRoutes = (
     <Route
       path="walkouts"
       element={
-        <ProtectedRoute
-          allowedRoles={['SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'ACCOUNTANT', 'SALES_STAFF', 'CASHIER']}
-        >
+        <ProtectedRoute allowedRoles={WALKOUT_MODULE_ROLES}>
           <WalkoutsPage />
         </ProtectedRoute>
       }
@@ -51,9 +50,7 @@ export const orderRoutes = (
     <Route
       path="walkouts/dashboard"
       element={
-        <ProtectedRoute
-          allowedRoles={['SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'ACCOUNTANT']}
-        >
+        <ProtectedRoute allowedRoles={WALKOUT_DASHBOARD_ROLES}>
           <WalkoutsDashboardPage />
         </ProtectedRoute>
       }
@@ -61,9 +58,7 @@ export const orderRoutes = (
     <Route
       path="walkouts/:walkoutId"
       element={
-        <ProtectedRoute
-          allowedRoles={['SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'ACCOUNTANT', 'SALES_STAFF', 'CASHIER']}
-        >
+        <ProtectedRoute allowedRoles={WALKOUT_MODULE_ROLES}>
           <WalkoutDetailPage />
         </ProtectedRoute>
       }

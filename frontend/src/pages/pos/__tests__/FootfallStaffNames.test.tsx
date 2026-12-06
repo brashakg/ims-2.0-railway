@@ -25,7 +25,7 @@ vi.mock('../../../services/api', () => ({
   },
 }));
 vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'sm', roles: ['STORE_MANAGER'], activeRole: 'STORE_MANAGER', activeStoreId: 'AUDTA' } }),
+  useAuth: () => ({ user: { id: 'sm', roles: ['STORE_MANAGER'], activeRole: 'STORE_MANAGER', activeStoreId: 'AUDTA' }, hasRole: () => true }),
 }));
 vi.mock('../../../hooks/useIsOnlineStore', () => ({ useIsOnlineStore: () => false }));
 vi.mock('../../../context/ToastContext', () => ({

@@ -32,6 +32,7 @@ import type {
   FootfallEntryStatus,
 } from '../../types';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { WALKOUT_DASHBOARD_ROLES } from '../walkouts/walkoutRules';
 import { istDayString } from '../../utils/datetime';
 
 const EDIT_ROLES = new Set([
@@ -75,7 +76,7 @@ const STATUS_LABEL: Record<FootfallEntryStatus, string> = {
 };
 
 export function FootfallPage() {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const toast = useToast();
 
   const userRoles = (user as any)?.roles as string[] | undefined;
@@ -234,12 +235,15 @@ export function FootfallPage() {
       {/* Header */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
-          <Link
-            to="/walkouts/dashboard"
-            className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900 mb-2"
-          >
-            <ArrowLeft className="w-4 h-4" /> Walkouts dashboard
-          </Link>
+          {/* STORE-F02: the back link only for roles the dashboard route admits. */}
+          {hasRole(WALKOUT_DASHBOARD_ROLES) && (
+            <Link
+              to="/walkouts/dashboard"
+              className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-900 mb-2"
+            >
+              <ArrowLeft className="w-4 h-4" /> Walkouts dashboard
+            </Link>
+          )}
           <h1 className="text-2xl font-bold text-gray-900 flex items-center gap-2">
             <Users className="w-6 h-6 text-bv-red-500" />
             Footfall tracking
