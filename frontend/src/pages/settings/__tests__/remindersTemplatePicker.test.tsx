@@ -197,3 +197,21 @@ describe('Reminders template picker', () => {
     expect(screen.queryByText(/Could not load the template list/i)).toBeNull();
   });
 });
+
+// UXP-27 (settings sweep): every field in the rule drawer is named by its
+// visible label (it had none: the labels were not tied to their fields).
+describe('reminder rule drawer field labels', () => {
+  it('each field is reachable by its visible label', async () => {
+    getNotificationTemplates.mockResolvedValue({ templates: [], catalog: freshCatalog() });
+    render(<RemindersSettings />);
+    await waitFor(() => expect(listRules).toHaveBeenCalled());
+    fireEvent.click(await screen.findByRole('button', { name: /new rule/i }));
+    for (const name of ['Name', 'Rule type', 'Segment', 'Channel', 'Template', 'Trigger', 'Schedule', 'Scope']) {
+      expect(await screen.findByLabelText(name)).toBeInTheDocument();
+    }
+    fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'STORE' } });
+    expect(screen.getByLabelText('Store ID')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'ENTITY' } });
+    expect(screen.getByLabelText('Entity ID')).toBeInTheDocument();
+  });
+});

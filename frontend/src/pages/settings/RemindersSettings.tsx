@@ -420,8 +420,9 @@ export function RemindersSettings() {
 
             <div className="px-5 py-4 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-600 mb-1">Name</label>
+                <label htmlFor="reminder-name" className="block text-sm font-medium text-gray-600 mb-1">Name</label>
                 <input
+                  id="reminder-name"
                   type="text"
                   className="input-field"
                   value={draft.name}
@@ -432,8 +433,9 @@ export function RemindersSettings() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Rule type</label>
+                  <label htmlFor="reminder-rule-type" className="block text-sm font-medium text-gray-600 mb-1">Rule type</label>
                   <select
+                    id="reminder-rule-type"
                     className="input-field"
                     value={draft.rule_type}
                     onChange={(e) => setDraftField('rule_type', e.target.value as ReminderRuleCreate['rule_type'])}
@@ -446,8 +448,9 @@ export function RemindersSettings() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Segment</label>
+                  <label htmlFor="reminder-segment" className="block text-sm font-medium text-gray-600 mb-1">Segment</label>
                   <select
+                    id="reminder-segment"
                     className="input-field"
                     value={draft.segment_key}
                     onChange={(e) => setDraftField('segment_key', e.target.value)}
@@ -469,10 +472,11 @@ export function RemindersSettings() {
                 const current = (draft.segment_params as Record<string, unknown>)[key];
                 return (
                   <div>
-                    <label className="block text-sm font-medium text-gray-600 mb-1">
+                    <label htmlFor="reminder-segment-param" className="block text-sm font-medium text-gray-600 mb-1">
                       {key === 'inactive_months' ? 'Inactive months' : 'Window / cadence (days)'}
                     </label>
                     <input
+                      id="reminder-segment-param"
                       type="number"
                       min={1}
                       className="input-field"
@@ -491,8 +495,9 @@ export function RemindersSettings() {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Channel</label>
+                  <label htmlFor="reminder-channel" className="block text-sm font-medium text-gray-600 mb-1">Channel</label>
                   <select
+                    id="reminder-channel"
                     className="input-field"
                     value={draft.channel}
                     onChange={(e) => setDraftField('channel', e.target.value as ReminderChannel)}
@@ -505,8 +510,9 @@ export function RemindersSettings() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Template</label>
+                  <label htmlFor="reminder-template" className="block text-sm font-medium text-gray-600 mb-1">Template</label>
                   <select
+                    id="reminder-template"
                     className="input-field"
                     value={draft.template_id}
                     onChange={(e) => setDraftField('template_id', e.target.value)}
@@ -542,8 +548,9 @@ export function RemindersSettings() {
               {/* Trigger */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Trigger</label>
+                  <label htmlFor="reminder-trigger" className="block text-sm font-medium text-gray-600 mb-1">Trigger</label>
                   <select
+                    id="reminder-trigger"
                     className="input-field"
                     value={draft.trigger?.kind || 'CRON'}
                     onChange={(e) =>
@@ -559,10 +566,11 @@ export function RemindersSettings() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">
+                  <label htmlFor="reminder-trigger-value" className="block text-sm font-medium text-gray-600 mb-1">
                     {draft.trigger?.kind === 'EVENT' ? 'Event key' : 'Schedule'}
                   </label>
                   <input
+                    id="reminder-trigger-value"
                     type="text"
                     className="input-field"
                     value={
@@ -585,8 +593,9 @@ export function RemindersSettings() {
               {/* Scope */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium text-gray-600 mb-1">Scope</label>
+                  <label htmlFor="reminder-scope" className="block text-sm font-medium text-gray-600 mb-1">Scope</label>
                   <select
+                    id="reminder-scope"
                     className="input-field"
                     value={draft.scope}
                     onChange={(e) => setDraftField('scope', e.target.value as ReminderScope)}
@@ -598,8 +607,9 @@ export function RemindersSettings() {
                 </div>
                 {draft.scope === 'STORE' && (
                   <div>
-                    <label className="block text-sm font-medium text-gray-600 mb-1">Store ID</label>
+                    <label htmlFor="reminder-store-id" className="block text-sm font-medium text-gray-600 mb-1">Store ID</label>
                     <input
+                      id="reminder-store-id"
                       type="text"
                       className="input-field"
                       value={draft.store_id || ''}
@@ -610,8 +620,9 @@ export function RemindersSettings() {
                 )}
                 {draft.scope === 'ENTITY' && (
                   <div>
-                    <label className="block text-sm font-medium text-gray-600 mb-1">Entity ID</label>
+                    <label htmlFor="reminder-entity-id" className="block text-sm font-medium text-gray-600 mb-1">Entity ID</label>
                     <input
+                      id="reminder-entity-id"
                       type="text"
                       className="input-field"
                       value={draft.entity_id || ''}
