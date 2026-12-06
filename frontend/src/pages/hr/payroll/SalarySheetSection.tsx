@@ -79,6 +79,7 @@ export function SalarySheetSection() {
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">Basic</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">HRA</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">Allow.</th>
+                <th className="text-right px-4 py-2 text-gray-500 font-medium">Incentive</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">Gross</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">PF</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">ESI</th>
@@ -107,6 +108,7 @@ export function SalarySheetSection() {
                     <td className="text-right px-4 py-2 text-gray-600">₹{(salary.basic ?? 0).toLocaleString()}</td>
                     <td className="text-right px-4 py-2 text-gray-600">₹{(salary.hra ?? 0).toLocaleString()}</td>
                     <td className="text-right px-4 py-2 text-gray-600">₹{(salary.allowances ?? 0).toLocaleString()}</td>
+                    <td className="text-right px-4 py-2 text-gray-600">₹{(salary.incentive ?? 0).toLocaleString()}</td>
                     <td className="text-right px-4 py-2 text-green-600 font-medium">
                       ₹{(salary.gross_salary ?? 0).toLocaleString()}
                     </td>

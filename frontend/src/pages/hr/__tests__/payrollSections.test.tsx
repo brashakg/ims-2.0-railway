@@ -233,6 +233,147 @@ describe('each payroll section renders at its own URL inside the HR module', () 
   });
 });
 
+// DEC05 HQ-PAY12: the Admin payslip lists the incentive, and the earnings
+// rows add up to the gross the server sends (gross now includes incentive).
+describe('payslips: the incentive is an earnings line and the gross includes it', () => {
+  it('Codex fixture: 15,000 + 5,000 + incentive 100 = gross 20,100; - 100 = net 20,000', async () => {
+    const DEC = {
+      payslip: {
+        ...PAYSLIP.payslip, status: 'PAID',
+        breakdown: {
+          ...PAYSLIP.payslip.breakdown, basic: 15000, hra: 5000, special_allowance: 0, incentive: 100,
+          gross_salary: 20100, pf_employee: 0, professional_tax: 0, tds: 100, advance_deduction: 0,
+          total_deductions: 100, net_pay: 20000,
+        },
+      },
+    };
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: DEC };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    const row = (label: string) => (screen.getByText(label).parentElement as HTMLElement).textContent;
+    expect(await screen.findByText('Incentive')).toBeInTheDocument();
+    expect(row('Incentive')).toBe('Incentive₹100');
+    expect(row('Gross Salary')).toBe('Gross Salary₹20,100');
+    expect(row('Net Pay')).toBe('Net Pay₹20,000');
+    // No other allowances on this slip: no empty row for them.
+    expect(screen.queryByText('Other Allowances')).not.toBeInTheDocument();
+  });
+
+  // DEC05 residual (r3): special 2,000 AND other 500 are both earnings; the
+  // other 500 used to be dropped, so the rows fell 500 short of gross.
+  it('special 2,000 and other allowances 500 are separate rows that add up to gross', async () => {
+    const OTH = {
+      payslip: {
+        ...PAYSLIP.payslip, status: 'PAID',
+        breakdown: {
+          ...PAYSLIP.payslip.breakdown, basic: 15000, hra: 5000, conveyance: 0, medical: 0,
+          special_allowance: 2000, other_allowances: 500, incentive: 0,
+          gross_salary: 22500, pf_employee: 0, professional_tax: 0, tds: 0, advance_deduction: 0,
+          total_deductions: 0, net_pay: 22500,
+        },
+      },
+    };
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: OTH };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    const row = (label: string) => (screen.getByText(label).parentElement as HTMLElement).textContent;
+    expect(await screen.findByText('Other Allowances')).toBeInTheDocument();
+    expect(row('Special Allowance')).toBe('Special Allowance₹2,000');
+    expect(row('Other Allowances')).toBe('Other Allowances₹500');
+    expect(row('Gross Salary')).toBe('Gross Salary₹22,500');
+  });
+});
+
+// DEC05 HQ-UX11: a payslip read that FAILS is not "no payslip". The old slip
+// still comes off the screen, the section says the read failed and offers
+// Retry; a genuine empty answer keeps saying "No payslip found".
+describe('payslips: a failed read says so, with Retry, never "No payslip found"', () => {
+  const TWO = {
+    salaries: [SHEET.salaries[0], { ...SHEET.salaries[0], salary_record_id: 'SR-2', employee_id: 'EMP-2', employee_name: 'ZZ Ravi Second' }],
+  };
+  const slip = (employee_id: string, net_pay: number) => ({
+    payslip: { ...PAYSLIP.payslip, employee_id, breakdown: { ...PAYSLIP.payslip.breakdown, net_pay } },
+  });
+
+  it('employee 1 shown, employee 2 read fails -> error + Retry; Retry after recovery shows employee 2', async () => {
+    let down = true;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: TWO };
+      if (url.startsWith('/payroll/payslip/EMP-1/')) return { data: slip('EMP-1', 27000) };
+      if (url.startsWith('/payroll/payslip/EMP-2/')) {
+        if (down) throw Object.assign(new Error('503'), { response: { status: 503 } });
+        return { data: slip('EMP-2', 25500) };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Ravi Second' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('₹27,000')).toBeInTheDocument();
+
+    fireEvent.change(picker, { target: { value: 'EMP-2' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not be loaded/);
+    expect(screen.queryByText('No payslip found for selected month')).not.toBeInTheDocument();
+    expect(screen.queryByText('₹27,000')).not.toBeInTheDocument();
+    expect(screen.queryByText('EARNINGS')).not.toBeInTheDocument();
+
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('₹25,500')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(get).toHaveBeenLastCalledWith(expect.stringMatching(/^\/payroll\/payslip\/EMP-2\/\d+\/\d+$/));
+  });
+
+  it('a 403 shows the access notice, not the read-failed alert, no Retry, no "No payslip found"', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) {
+        throw Object.assign(new Error('403'), {
+          response: { status: 403, data: { detail: "Another employee's payslip is restricted to administrators." } },
+        });
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('You do not have access to payroll data')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No payslip found for selected month')).not.toBeInTheDocument();
+  });
+
+  it('a genuine empty answer stays "No payslip found", with no error and no Retry', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: { payslip: null } };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('No payslip found for selected month')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+});
+
 // Audit L3-24: the payslip on screen must be the one for the month in the
 // selector. It used to load only when the EMPLOYEE was picked, so changing the
 // month left the previous month's payslip (and its net pay) on screen.

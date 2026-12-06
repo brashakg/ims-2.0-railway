@@ -363,3 +363,37 @@ describe('L3-23 My Work: a payslip still in draft is "not ready yet", with no fi
     expect(screen.queryByRole('button', { name: /View \/ Download/ })).not.toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// DEC05 HQ-PAY12: the incentive is on My Work's card and printed slip
+// ---------------------------------------------------------------------------
+describe('DEC05 HQ-PAY12 My Work: the incentive explains gross - deductions = net', () => {
+  // Codex's saved PAID December: earned 20,000 + incentive 100 = gross 20,100,
+  // TDS 100, net 20,000 -- the flat read now carries incentive and that gross.
+  const SLIP = {
+    payslip: {
+      payslip_id: 'PS-12', employee_id: 'emp-A', employee_name: 'Sunil Kumar', month: 12, year: 2025,
+      status: 'PAID',
+      breakdown: { incentive: 100, gross_salary: 20100, total_deductions: 100, net_pay: 20000 },
+    },
+  };
+
+  it('card and printed slip both show the incentive and gross 20,100', async () => {
+    const written: string[] = [];
+    vi.spyOn(window, 'open').mockImplementation(() => ({
+      print: vi.fn(),
+      document: { write: (h: string) => { written.push(h); }, close: vi.fn(), querySelector: () => null },
+    }) as unknown as Window);
+    currentUser = { id: 'emp-A', name: 'Sunil Kumar', roles: ['SALES_STAFF'], activeStoreId: 'ZZ-STORE' };
+    getMyPayslip.mockResolvedValue(SLIP);
+    render(<EmployeeSelfService />);
+    expect(await screen.findByText('₹20,100')).toBeInTheDocument();
+    expect(screen.getByText('incl. incentive ₹100')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /View \/ Download/ }));
+    const html = written.join('');
+    expect(html).toMatch(/Incentive \(included in gross\)<\/td><td class="r">₹100</);
+    expect(html).toMatch(/Gross Salary<\/td><td class="r">₹20,100</);
+    expect(html).toMatch(/Total Deductions<\/td><td class="r">₹100</);
+    expect(html).toMatch(/Net Pay<\/td><td class="r">₹20,000</);
+  });
+});
