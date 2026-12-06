@@ -21,6 +21,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { inventoryApi, type QuarantineUnit } from '../../services/api/inventory';
 import { printQuarantineLabels } from '../labels/quarantineLabels';
+import { getErrorMessage } from '../../utils/errorHandler';
 
 const QUARANTINE_REASONS = [
   'DEFECTIVE',
@@ -87,8 +88,10 @@ export function QuarantineQueue() {
       setMarkNotes('');
       setMarkReason(QUARANTINE_REASONS[0]);
       await load();
-    } catch {
-      toast.error('Could not quarantine that unit (check status / store)');
+    } catch (e) {
+      // The server's sentence when it sent one: a damaged unit whose
+      // write-off was not taken back says which press finishes it.
+      toast.error(getErrorMessage(e, 'Could not quarantine that unit (check status / store)'));
     } finally {
       setMarking(false);
     }

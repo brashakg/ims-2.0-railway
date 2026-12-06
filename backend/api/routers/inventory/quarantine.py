@@ -1,5 +1,6 @@
 """Defective quarantine (F21 -- the E3-shim)."""
 
+from contextlib import contextmanager
 from uuid import uuid4
 
 from ._shared import (
@@ -109,11 +110,35 @@ def _quarantine_audit(action: str, stock_id: str, store_id, user_id,
         logger.warning("[INVENTORY] quarantine audit failed: %s", e)
 
 
+@contextmanager
+def tail_claim(db, stock_id: str):
+    """One Quarantine press at a time on a piece, on either door: the press
+    holds this claim on the unit from before its checks through its tail,
+    so a second press (a double click, two managers, a client retry) is a
+    409 that writes nothing -- never a second record of the move or an undo
+    run alongside. A press that died holding it frees it after 2 minutes."""
+    if db is None:
+        yield
+        return
+    units, token, now = db.get_collection("stock_units"), uuid4().hex, datetime.utcnow()
+    if not units.find_one_and_update(
+            {"stock_id": stock_id, "$or": [{"quarantine_press": None}, {"quarantine_press.until": {"$lt": now}}]},
+            {"$set": {"quarantine_press": {"by": token, "until": now + timedelta(minutes=2)}}}):
+        raise HTTPException(status_code=409, detail={
+            "code": "in_progress",
+            "message": "Another Quarantine press on this unit is still finishing. Wait a moment, then refresh."})
+    try:
+        yield
+    finally:
+        units.update_one({"stock_id": stock_id, "quarantine_press.by": token}, {"$unset": {"quarantine_press": ""}})
+
+
 async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, notes: Optional[str] = "",
                             rtv_vendor_id: Optional[str] = None, left: Optional[str] = None) -> None:
     """THE tail of a move into QUARANTINED whose status write has saved: the
     PATCH door's every press, and both doors' re-press of a damaged piece
-    whose tail did not finish (writeoff_itc.undo_unfinished).
+    whose tail did not finish (writeoff_itc.undo_unfinished). Run under the
+    press's tail_claim.
 
     1. On record -- STOCK_QUARANTINED audit row, QUARANTINE_IN ledger row,
        stock.quarantined dispatch (TASKMASTER's RTV chase), each fail-soft --
@@ -122,7 +147,7 @@ async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, 
        which still ends there when the first press stopped before recording
        (a ledger already ending at QUARANTINED records nothing again).
     2. Then a damaged piece's write-off is taken back (writeoff_itc.
-       finish_undo, each step idempotent): a failure there is a 500 that
+       finish_undo, each step idempotent): a failure there is a 503 that
        names the re-press only when the re-press will finish it, with the
        move already on record.
     """
@@ -198,11 +223,17 @@ async def quarantine_stock_unit(
     if unit is None:
         raise HTTPException(status_code=404, detail="Stock unit not found")
 
-    store_id = unit.get("store_id")
     # Existence-hide a cross-store unit (same 404 contract as other IDOR guards).
-    if not can_access_store_scoped(store_id, current_user):
+    if not can_access_store_scoped(unit.get("store_id"), current_user):
         raise HTTPException(status_code=404, detail="Stock unit not found")
+    with tail_claim(_get_db(), stock_id):
+        # Read again under the claim: what a press before it left is what counts.
+        return await _quarantine_press(stock_repo, stock_repo.find_by_id(stock_id) or unit, req, current_user)
 
+
+async def _quarantine_press(stock_repo, unit: Dict, req: QuarantineRequest, current_user: dict):
+    """quarantine_stock_unit's press, under its tail_claim."""
+    stock_id, store_id = unit.get("stock_id"), unit.get("store_id")
     reason = (req.reason or "").strip().upper()
     if reason not in _QUARANTINE_REASONS:
         raise HTTPException(

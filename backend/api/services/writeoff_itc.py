@@ -61,6 +61,9 @@ from ..utils.ist import ist_date_str
 logger = logging.getLogger(__name__)
 
 COLLECTION = "itc_writeoff_reversals"
+# An undone piece's reversal row, kept aside from its delete until the
+# line's true-up after it has saved: a re-press redoes a true-up that failed.
+UNDO_TRUE_UPS = "itc_writeoff_undo_true_ups"
 _HEADS = ("igst", "cgst", "sgst")
 COUNT_VOID_PREFIX = "cycle-count-reconcile:"
 TRANSFER_MISSING_PREFIX = "transfer-missing:"  # a piece lost on the way (transfers)
@@ -427,6 +430,9 @@ def record_writeoff(db, units: Iterable[dict], *, source_type: str, source_id: s
                 **({"share": credit["share"]} if "share" in credit else {}),
                 "source_type": source_type, "source_id": source_id,
                 "recorded_by": actor_id, "recorded_at": datetime.utcnow(),
+                # The piece's ledger when this was written: a move out of
+                # DAMAGED after it is what undoes it (undo_unfinished).
+                "after_seq": _last_seq(db, sid),
             }},
             upsert=True,
         )
@@ -706,10 +712,10 @@ UNDO_STUCK = ("Quarantined, but part of its damage write-off was not taken back 
 
 def finish_undo(db, unit: dict) -> None:
     """undo_writeoff for a quarantine door, whose move has already saved. A
-    failure is a 500; it names the Quarantine re-press only when that press
-    will finish the job -- undo_unfinished reads it off what is stored, and
-    the re-press re-runs every step, each idempotent, so nothing is taken
-    back twice."""
+    failure is a 503 -- a deliberate stop, so the screen shows its sentence
+    -- naming the Quarantine re-press only when that press will finish the
+    job: undo_unfinished reads it off what is stored, and the re-press
+    re-runs every step, each idempotent, so nothing is taken back twice."""
     try:
         undo_writeoff(db, unit)
     except Exception:  # noqa: BLE001
@@ -717,43 +723,69 @@ def finish_undo(db, unit: dict) -> None:
         from fastapi import HTTPException
 
         again = undo_unfinished(db, {**unit, "status": "QUARANTINED"})
-        raise HTTPException(status_code=500, detail=UNDO_UNFINISHED if again else UNDO_STUCK)
+        raise HTTPException(status_code=503, detail=UNDO_UNFINISHED if again else UNDO_STUCK)
 
 
 def undo_unfinished(db, unit: dict) -> bool:
     """A QUARANTINED piece whose damage write-off is not all taken back, read
-    off what is stored (a held piece carries none of these): its GST reversal
-    row still active, a damage loss row with no reversal, or its ledger still
-    ending at DAMAGED (the press that moved it stopped before recording the
-    move). The reversal row covers a piece damaged before the loss rows
-    existed (D162)."""
+    off what is stored (a held piece carries none of these): its ledger
+    still ending at DAMAGED (the press that moved it stopped before
+    recording the move), a damage loss row with no reversal, a true-up kept
+    aside (its row went, the true-up did not save), or its GST reversal row
+    still active though the ledger moved it out of DAMAGED after the row was
+    written -- the row covers a piece damaged before the loss rows existed
+    (D162). A row with no such move is a DAMAGE write-off in flight (written
+    ahead of its move): never taken back here."""
     from .item_events import StockState, canonical_state, unit_history
 
     if db is None or canonical_state(unit.get("status")) != StockState.QUARANTINED:
         return False
     sid = _sid(unit)
-    if db.get_collection(COLLECTION).find_one({"_id": sid}):
+    history = unit_history(db, sid)
+    if history and history[-1].get("to_state") == StockState.DAMAGED.value:
         return True
     coll = db.get_collection("stock_shrinkage")
     if any(not coll.find_one({"line_key": f"undo:{r.get('line_key')}"})
            for r in coll.find({"source": "QUARANTINE_DAMAGE", "stock_id": sid}, {"line_key": 1})):
         return True
-    last = unit_history(db, sid)[-1:]
-    return bool(last) and last[0].get("to_state") == StockState.DAMAGED.value
+    if db.get_collection(UNDO_TRUE_UPS).find_one({"_id": sid}, {"_id": 1}):
+        return True
+    row = db.get_collection(COLLECTION).find_one({"_id": sid}) or {}
+    after = row.get("after_seq", -1)  # a row from before after_seq: any move out counts
+    return bool(row) and any(canonical_state(e.get("from_state")) == StockState.DAMAGED
+                             and (e.get("event_seq") or 0) > after for e in history)
+
+
+def _last_seq(db, sid: str) -> int:
+    """The newest event_seq on the piece's ledger (0: none)."""
+    ev = db.get_collection("item_events").find_one({"stock_id": sid}, sort=[("event_seq", -1)])
+    return (ev or {}).get("event_seq") or 0
 
 
 def _undo_reversal(db, unit: dict) -> None:
     """undo_writeoff's GST steps: the piece's reversal row deleted, or kept
-    and re-claimed once its month is filed."""
-    coll = db.get_collection(COLLECTION)
+    and re-claimed once its month is filed; then the line's true-up. The row
+    is kept aside (UNDO_TRUE_UPS) until that true-up saves, so a run cut off
+    after the delete redoes the true-up from it."""
+    coll, aside = db.get_collection(COLLECTION), db.get_collection(UNDO_TRUE_UPS)
     sid = _sid(unit)
     row = coll.find_one({"_id": sid})
-    if not row:
-        return
-    if row.get("unallocated") or not _locked(db, row["period"]):
+    if row:
+        aside.replace_one({"_id": sid}, row, upsert=True)
+        if not (row.get("unallocated") or not _locked(db, row["period"])):
+            _reclaim_filed(db, coll, sid, row)
         coll.delete_one({"_id": sid})
-        _trim_top_up(db, unit, row)
-        return
+    else:
+        row = aside.find_one({"_id": sid})
+        if not row:
+            return
+    _trim_top_up(db, unit, row)
+    aside.delete_one({"_id": sid})
+
+
+def _reclaim_filed(db, coll, sid: str, row: dict) -> None:
+    """A filed month's reversal stays there (superseded); a re-claim row in
+    the first open month adds the credit back. Idempotent."""
     kept = f"{sid}:{row['period']}"
     body = {k: v for k, v in row.items() if k != "_id"}
     # What a credit note's true-up already re-claimed off this row (_true_up)
@@ -768,8 +800,6 @@ def _undo_reversal(db, unit: dict) -> None:
         "recorded_at": _now(),
     }}, upsert=True)
     coll.update_many(trims, {"$set": {"superseded": True}})
-    coll.delete_one({"_id": sid})
-    _trim_top_up(db, unit, row)
 
 
 def _trim_top_up(db, unit: dict, row: dict) -> None:

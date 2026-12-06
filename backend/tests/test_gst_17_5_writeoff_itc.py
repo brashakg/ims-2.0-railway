@@ -639,7 +639,7 @@ def test_a_damage_undo_that_did_not_save_is_finished_by_pressing_quarantine_agai
             m.setattr(product_cost, "reverse_stock_loss", _boom)
         with pytest.raises(HTTPException) as err:
             press()
-    assert err.value.status_code == 500 and err.value.detail == wo.UNDO_UNFINISHED
+    assert err.value.status_code == 503 and err.value.detail == wo.UNDO_UNFINISHED
     assert db.stock_units.find_one({"stock_id": sid})["status"] == "QUARANTINED"
     assert product_cost.stock_loss_by(db).get(None, 0.0) == loss  # stuck: still a loss
 
@@ -688,22 +688,36 @@ def test_a_quarantine_press_that_stopped_before_recording_its_move_is_finished_b
     assert again.value.status_code == 409 and _history(db, sid) == history
 
 
+def _cgst_reversed():
+    return r3b._compute_gstr3b(OCTOBER, STORE)["itcWriteOffReversed"]["centralTax"]
+
+
+@pytest.mark.parametrize("piece", ["d162", "legacy"])
 @pytest.mark.parametrize("door", ["item", "inventory"])
-def test_a_failed_undo_names_the_re_press_only_when_it_will_finish_it(world, october, monkeypatch, door):
-    """Pass 2 (rr5): a legacy piece (no loss row) whose GST true-up fails
-    AFTER its reversal row went has nothing a re-press can find or redo, so
-    the 500 does not tell the user to press again (a re-press is the plain
-    409)."""
+def test_a_true_up_that_failed_after_the_row_went_is_redone_by_pressing_again(
+        world, october, monkeypatch, door, piece):
+    """Residual f2 (rr1 1/2/5): the undo's GST true-up (the line's give-back
+    or top-up) fails AFTER the piece's reversal row went. Two of three
+    pieces lost under bill A (Rs 10 + 10 for two), bill B (Rs 20 + 20 for
+    one) tops up to Rs 20; piece 0 back holds the line at Rs 10. The 503
+    names the re-press and the re-press redoes the true-up from the row
+    kept aside: Rs 10, the healthy figure (never the stuck Rs 15). A D162
+    piece (open loss row) and a legacy one (none) alike. Third press: 409."""
     from fastapi import HTTPException
 
     from api.services import writeoff_itc as wo
 
     db = world["db"]
-    _stocked(db, "GRN-WO-0034")
-    _line_bill("GRN-WO-0034", "TAX-WO-34")
-    sid = "SU-GRN-WO-0034-0"
-    _damage(db, sid)
-    db.stock_shrinkage.delete_many({"stock_id": sid})
+    _three_frames(db, "GRN-WO-0066", 0)
+    _part_bill(db, "GRN-WO-0066", "BA-66", 2, 10.0)
+    _damage(db, "SU-GRN-WO-0066-0")
+    _damage(db, "SU-GRN-WO-0066-1")
+    _part_bill(db, "GRN-WO-0066", "BB-66", 1, 20.0)
+    wo.after_bill_booked(db, db.vendor_bills.find_one({"bill_id": "BB-66"}))
+    sid = "SU-GRN-WO-0066-0"
+    if piece == "legacy":
+        db.stock_shrinkage.delete_many({"stock_id": sid})  # damaged before D162: no loss row
+    assert _cgst_reversed() == 20.0
 
     def _boom(*_a, **_k):
         raise RuntimeError("did not save")
@@ -711,12 +725,109 @@ def test_a_failed_undo_names_the_re_press_only_when_it_will_finish_it(world, oct
         m.setattr(wo, "_trim_top_up", _boom)
         with pytest.raises(HTTPException) as err:
             _press(door, sid)
-    assert err.value.status_code == 500 and "Press Quarantine again" not in str(err.value.detail)
-    assert err.value.detail == getattr(wo, "UNDO_STUCK", None)
-    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
+    assert (err.value.status_code, err.value.detail) == (503, wo.UNDO_UNFINISHED)
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0  # the row went first
+    assert _press(door, sid)["message"] == "Damage write-off taken back"
+    assert _cgst_reversed() == 10.0
     with pytest.raises(HTTPException) as again:
         _press(door, sid)
     assert again.value.status_code == 409
+    assert _cgst_reversed() == 10.0
+
+
+def _in_thread(fn):
+    """Run a press on its own thread (the request in flight holds this
+    thread's event loop) and hand back its answer or its HTTP status."""
+    import threading
+
+    from fastapi import HTTPException
+
+    out = {}
+
+    def go():
+        try:
+            out["ok"] = fn()
+        except HTTPException as e:
+            out["status"], out["detail"] = e.status_code, e.detail
+    th = threading.Thread(target=go)
+    th.start()
+    th.join()
+    return out
+
+
+@pytest.mark.parametrize("cycle", ["first-damage", "damaged-again"])
+@pytest.mark.parametrize("door", ["item", "inventory"])
+def test_a_quarantine_press_inside_a_damage_write_off_leaves_its_reversal(world, october, monkeypatch, door, cycle):
+    """Residual f2 (rr1 3): DAMAGE writes the piece's reversal row while it
+    is still QUARANTINED, then moves it. A Quarantine press landing between
+    the two is a plain 'already quarantined' (409): that row is the write-off
+    in flight, not one a press left behind. The piece ends DAMAGED with its
+    reversal (Rs 155). damaged-again: the piece was damaged and brought back
+    once before, so its ledger already holds a move out of DAMAGED."""
+    from api.services import item_events as svc
+
+    db = world["db"]
+    _stocked(db, "GRN-WO-0035")
+    _line_bill("GRN-WO-0035", "TAX-WO-35")
+    sid = "SU-GRN-WO-0035-0"
+    if cycle == "damaged-again":
+        _damage(db, sid)
+        _press(door, sid)
+        assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
+    else:
+        _press(door, sid)  # AVAILABLE -> QUARANTINED, on record
+    real, inside = svc.record_event_atomic, {}
+
+    def damage_move(db_, **kw):
+        if kw.get("to_state") == svc.StockState.DAMAGED and not inside:
+            inside["rows_ahead"] = db.itc_writeoff_reversals.count_documents({"_id": sid})
+            inside.update(_in_thread(lambda: _press(door, sid)))
+        return real(db_, **kw)
+    monkeypatch.setattr(svc, "record_event_atomic", damage_move)
+    out = _run(iev.quarantine_release(sid, iev.QuarantineReleaseRequest(disposition="DAMAGE"),
+                                      current_user=ADMIN))
+    assert inside["rows_ahead"] == 1 and inside.get("status") == 409, inside
+    assert out["itc_reversed"]["total"] == 155.0
+    assert db.stock_units.find_one({"stock_id": sid})["status"] == "DAMAGED"
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 1
+    assert _written_off(r3b._compute_gstr3b(OCTOBER, STORE)) == 155.0
+
+
+@pytest.mark.parametrize("second", ["item", "inventory"])
+def test_two_quarantine_presses_at_once_record_the_move_once(world, october, monkeypatch, second):
+    """Residual f2 (rr1 6): a second Quarantine press lands while the first
+    (PATCH) press is between its status write and its ledger row. The second
+    is refused (409, nothing written); the first records the move once (one
+    ledger row, one audit row, one RTV-chase dispatch) and takes the
+    write-off back once."""
+    import agents.registry as reg
+    from api.routers.inventory import quarantine as q
+    from api.services import product_cost
+
+    db = world["db"]
+    _stocked(db, "GRN-WO-0091")
+    _line_bill("GRN-WO-0091", "TAX-WO-91")
+    sid = "SU-GRN-WO-0091-0"
+    _damage(db, sid)
+    dispatched, other = [], {}
+
+    async def fake_dispatch(name, payload, source=None):
+        dispatched.append(name)
+    monkeypatch.setattr(reg, "dispatch_event", fake_dispatch)
+    real = q._quarantine_audit
+
+    def audit_then_second_press(*a, **k):
+        real(*a, **k)
+        if not other:
+            other["started"] = True  # one second press, never a chain
+            other.update(_in_thread(lambda: _press(second, sid)))
+    monkeypatch.setattr(q, "_quarantine_audit", audit_then_second_press)
+    assert _requarantine(sid)["message"] == "Stock unit quarantined"
+    assert other.get("status") == 409, other
+    _recorded_once(db, sid, "inventory")
+    assert dispatched == ["stock.quarantined"]
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
+    assert product_cost.stock_loss_by(db).get(None, 0.0) == 0.0
 
 
 @pytest.mark.parametrize("door", ["restock", "lift"])

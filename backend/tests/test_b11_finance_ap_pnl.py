@@ -535,7 +535,7 @@ def test_d162_a_returned_piece_damaged_before_the_return_notes_it_is_still_one_c
 
 def _undo_fails(db, monkeypatch, ie_router, adm, sid="U-X"):
     """Quarantine a DAMAGED piece: the move saves, then its loss-row undo
-    raises -- a 500 naming the press that finishes it."""
+    raises -- a 503 naming the press that finishes it."""
     from fastapi import HTTPException
 
     from api.services import product_cost, writeoff_itc
@@ -546,7 +546,7 @@ def _undo_fails(db, monkeypatch, ie_router, adm, sid="U-X"):
         m.setattr(product_cost, "reverse_stock_loss", _boom)
         with pytest.raises(HTTPException) as err:
             asyncio.run(ie_router.quarantine_in(sid, ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
-    assert (err.value.status_code, err.value.detail) == (500, writeoff_itc.UNDO_UNFINISHED)
+    assert (err.value.status_code, err.value.detail) == (503, writeoff_itc.UNDO_UNFINISHED)
     assert db.stock_units.find_one({"stock_id": sid})["status"] == "QUARANTINED"
 
 

@@ -184,7 +184,18 @@ async def quarantine_in(
     db = _get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
-    _stock_repo, unit = _require_unit(stock_id, current_user)
+    _require_unit(stock_id, current_user)
+    from .inventory.quarantine import tail_claim
+
+    with tail_claim(db, stock_id):
+        # Read again under the claim: what a press before it left is what counts.
+        return await _quarantine_in_press(db, _require_unit(stock_id, current_user)[1], req, current_user)
+
+
+async def _quarantine_in_press(db, unit: dict, req: QuarantineInRequest, current_user: dict):
+    """quarantine_in's press, under the inventory door's tail_claim (one
+    press at a time on a piece, either door)."""
+    stock_id = unit.get("stock_id")
     frm = ie.canonical_state(unit.get("status"))
     if frm is None:
         raise HTTPException(status_code=409, detail={"code": "unknown_state"})
