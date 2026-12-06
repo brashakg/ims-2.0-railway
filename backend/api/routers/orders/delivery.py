@@ -84,6 +84,21 @@ async def mark_ready(order_id: str, current_user: dict = Depends(get_current_use
 
         assert_linked_job_qc_cleared(order)
 
+        # The QC gate judges LINKED jobs only, so an order that needs the lab
+        # but has NO job (its auto-create failed) would pass it un-QC'd and
+        # then deliver from READY. Same "needs the lab" rule as the job creator.
+        from .workshop import _order_needs_fitting
+        from ..workshop.gates import linked_jobs
+
+        if _order_needs_fitting(order) and not linked_jobs(order):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This order needs the lab but has no workshop job yet. Create "
+                    "its job on the Workshop screen and pass QC before marking it ready."
+                ),
+            )
+
         # READY is exactly the precondition the deliver guard requires, so a
         # resurrected order would deliver cleanly straight afterwards. Claim it.
         if _claim_order_status(

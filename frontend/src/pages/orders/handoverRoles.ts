@@ -60,6 +60,20 @@ export const canMarkReady = (status: string | null | undefined): boolean =>
   status === 'CONFIRMED' || status === 'PROCESSING';
 
 /**
+ * True when the order needs the lab (lens line, or Rx + frame) but carries no
+ * workshop job: /ready refuses it, because the QC gate only judges LINKED jobs
+ * and an order with none would otherwise go to the counter un-QC'd.
+ * `needsWorkshopJob` is the SERVER's own predicate (order_to_frontend ->
+ * _order_needs_fitting), never re-derived here.
+ * ponytail: checks the order's job pointer only; a legacy job with no pointer
+ * shows the button disabled (the server, which sweeps by order, would allow it).
+ */
+export const needsWorkshopJobFirst = (order: {
+  needsWorkshopJob?: boolean | null;
+  workshop_job_id?: string | null;
+}): boolean => !!order.needsWorkshopJob && !order.workshop_job_id;
+
+/**
  * Roles the server lets TAKE MONEY on a bill. MUST mirror `PAYMENT_ROLES` in
  * backend/api/routers/orders/_shared.py (the till roles, every order creator,
  * and ACCOUNTANT for credit-bill collection). The Orders screen hides

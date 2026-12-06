@@ -168,8 +168,19 @@ def test_ready_blocked_on_active_rx_hold(client, auth_headers, wired_orders):
     )
 
 
-def test_ready_allowed_when_not_held(client, auth_headers, wired_orders):
+def _qc_passed_job(monkeypatch):
+    """A lens order reaches READY only through a QC'd workshop job (an order
+    that needs the lab with NO job is refused -- DEC05 residual r3)."""
+    from api.routers.workshop import gates
+
+    monkeypatch.setattr(gates, "linked_jobs", lambda order: [
+        {"job_id": "J-1", "order_id": order.get("order_id"), "status": "READY", "qc_passed": True}
+    ])
+
+
+def test_ready_allowed_when_not_held(client, auth_headers, wired_orders, monkeypatch):
     """A normal CONFIRMED order advances to READY as before."""
+    _qc_passed_job(monkeypatch)
     _seed_order(wired_orders["order_repo"], status="CONFIRMED")
     resp = client.post(
         "/api/v1/orders/ord-hold-1/ready", headers=auth_headers
@@ -178,8 +189,9 @@ def test_ready_allowed_when_not_held(client, auth_headers, wired_orders):
     assert resp.json()["status"] == "READY"
 
 
-def test_ready_allowed_after_hold_cleared(client, auth_headers, wired_orders):
+def test_ready_allowed_after_hold_cleared(client, auth_headers, wired_orders, monkeypatch):
     """A cleared-hold CONFIRMED order advances to READY."""
+    _qc_passed_job(monkeypatch)
     _seed_order(
         wired_orders["order_repo"],
         status="CONFIRMED",

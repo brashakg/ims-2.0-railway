@@ -42,7 +42,7 @@ def _order_needs_fitting(order: dict) -> bool:
     """A spectacle job needs the lab/workshop when it has a lens to grind, or a
     frame paired with a prescription. Accessory / watch / contact-lens-box /
     service- or eye-test-only orders do NOT."""
-    items = order.get("items") or []
+    items = [it for it in order.get("items") or [] if isinstance(it, dict)]
     has_lens = any(
         _order_item_kind(it) in _WORKSHOP_LENS_TYPES or it.get("lens_details")
         for it in items

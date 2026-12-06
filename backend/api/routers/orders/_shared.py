@@ -487,6 +487,12 @@ def order_to_frontend(order: dict, user: Optional[dict] = None) -> dict:
             # Keep other fields as-is (already camelCase or no mapping needed)
             result[key] = value
 
+    # Does this order need the lab (a workshop job)? The SAME predicate the job
+    # creator and POST /ready use, so the Orders screen never re-derives it.
+    from .workshop import _order_needs_fitting
+
+    result["needsWorkshopJob"] = _order_needs_fitting(order)
+
     # Whole order, at any depth: a legacy `order_items` line passes through
     # unconverted and carries the same cost_at_sale.
     return mask_cost(result, user, "product")

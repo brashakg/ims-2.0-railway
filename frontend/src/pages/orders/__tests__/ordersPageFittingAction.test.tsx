@@ -161,6 +161,35 @@ describe('Orders detail: Mark ready', () => {
     expect(markReady).not.toHaveBeenCalled();
   });
 
+  // Residual r3: an order that needs the lab with NO workshop job would pass
+  // /ready's linked-job QC gate un-QC'd. The server refuses it; the screen
+  // never offers it.
+  it('a lens order with no workshop job shows Mark ready disabled and never calls the server', async () => {
+    currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
+    const jobless = { ...row, needsWorkshopJob: true, workshop_job_id: null };
+    getOrder.mockResolvedValue(jobless);
+    getOrders.mockResolvedValue({ orders: [jobless] });
+    await openOrderDetail();
+    const button = await screen.findByRole('button', { name: /^mark ready$/i });
+    expect(button).toBeDisabled();
+    expect(button.getAttribute('title')).toMatch(/create the workshop job first/);
+    fireEvent.click(button);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(markReady).not.toHaveBeenCalled();
+  });
+
+  it('a no-lens order with no job (needsWorkshopJob false) keeps Mark ready enabled', async () => {
+    currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
+    const noLens = { ...row, needsWorkshopJob: false, workshop_job_id: null };
+    getOrder.mockResolvedValue(noLens);
+    getOrders.mockResolvedValue({ orders: [noLens] });
+    await openOrderDetail();
+    const button = await screen.findByRole('button', { name: /^mark ready$/i });
+    expect(button).not.toBeDisabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(markReady).toHaveBeenCalledWith('ord-fit-1'));
+  });
+
   it('an optometrist (not a handover role) never sees it', async () => {
     currentUser = { id: 'u-o', activeRole: 'OPTOMETRIST', roles: ['OPTOMETRIST'], activeStoreId: 'S1' };
     await openOrderDetail();

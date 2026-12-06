@@ -782,3 +782,42 @@ def test_the_order_write_itself_refuses_a_foreign_shop_order(client, env, monkey
     else:
         assert r.status_code in (403, 404), r.text
         assert _job(env)["status"] == start, r.text
+
+
+def _seed_jobless(env, **extra):
+    """A paid lens order with NO workshop job (the job auto-create failed)."""
+    _seed(env, paid=3000.0, jobs=(("J-1", "COMPLETED"),), **extra)
+    env["db"].get_collection("workshop_jobs").delete_many({})
+    env["db"].get_collection("orders").update_one({"order_id": "O-1"}, {"$set": {"workshop_job_id": None}})
+
+
+def test_a_lens_order_with_no_workshop_job_is_never_marked_ready(client, env):
+    """Residual r3: /ready passed an un-QC'd lens order that had no job (the QC
+    gate checks linked jobs only), and /deliver then handed it over."""
+    _seed_jobless(env)
+    r = client.post("/api/v1/orders/O-1/ready", headers=_cashier())
+    assert r.status_code == 400, r.text
+    assert "workshop job" in r.json()["detail"]
+    assert _order(env)["status"] == "CONFIRMED"
+    d = client.post("/api/v1/orders/O-1/deliver", headers=_cashier())
+    assert d.status_code == 400, d.text
+    assert _order(env)["status"] == "CONFIRMED"
+    assert not _order(env).get("delivered_at")
+    # The list/detail read tells the screen, so it never offers the button.
+    got = client.get("/api/v1/orders/O-1", headers=_cashier()).json()
+    assert got["needsWorkshopJob"] is True and not got.get("workshop_job_id")
+
+
+def test_a_no_lens_order_with_no_job_still_marks_ready(client, env):
+    """A frame-only sale with no Rx needs no lab: /ready is its door (D157)."""
+    _seed_jobless(env)
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"},
+        {"$set": {"items": [{"item_type": "FRAME", "product_id": "p-f", "quantity": 1,
+                             "unit_price": 3000.0, "item_total": 3000.0}],
+                  "order_type": "quick_sale"}},
+    )
+    r = client.post("/api/v1/orders/O-1/ready", headers=_cashier())
+    assert r.status_code == 200, r.text
+    assert _order(env)["status"] == "READY"
+    assert client.get("/api/v1/orders/O-1", headers=_cashier()).json()["needsWorkshopJob"] is False

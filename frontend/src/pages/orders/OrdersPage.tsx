@@ -30,7 +30,7 @@ import { marketingApi } from '../../services/api/marketing';
 import { printDocumentsApi } from '../../services/api/printDocuments';
 import { formatDateIST, formatTimeIST } from '../../utils/datetime';
 import { useAuth } from '../../context/AuthContext';
-import { canCloseHandover, canMarkDelivered, canMarkReady, canTakePayment } from './handoverRoles';
+import { canCloseHandover, canMarkDelivered, canMarkReady, canTakePayment, needsWorkshopJobFirst } from './handoverRoles';
 import { OrderFittingAction } from './OrderFittingAction';
 import { useToast } from '../../context/ToastContext';
 import { Pagination } from '../../components/common/Pagination';
@@ -981,15 +981,18 @@ export function OrdersPage() {
                   {canCloseHandover(user) && canMarkReady(selectedOrder.orderStatus) && (
                     <button
                       onClick={() => handleMarkReady(selectedOrder)}
-                      disabled={markingReady || isOnRxHold(selectedOrder)}
+                      disabled={markingReady || isOnRxHold(selectedOrder) || needsWorkshopJobFirst(selectedOrder)}
                       title={
                         isOnRxHold(selectedOrder)
                           ? `On ${holdLabel(selectedOrder).toLowerCase()} - clear the hold before marking it ready`
-                          : 'Put this order on the Delivery Counter queue'
+                          : needsWorkshopJobFirst(selectedOrder)
+                            ? 'Needs the lab - create the workshop job first, and pass QC, before marking it ready'
+                            : 'Put this order on the Delivery Counter queue'
                       }
                       className={clsx(
                         'btn-outline flex-1 flex items-center justify-center gap-2 min-w-[150px]',
-                        (markingReady || isOnRxHold(selectedOrder)) && 'opacity-50 cursor-not-allowed'
+                        (markingReady || isOnRxHold(selectedOrder) || needsWorkshopJobFirst(selectedOrder)) &&
+                          'opacity-50 cursor-not-allowed'
                       )}
                     >
                       <Package className="w-4 h-4" />
