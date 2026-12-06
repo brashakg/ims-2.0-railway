@@ -65,3 +65,59 @@ def test_get_product_repo_missing_is_503_not_a_stub(monkeypatch):
 
     monkeypatch.setattr(m, "get_product_repository", lambda: None)
     _is_503(m.get_product(product_id="P-A", current_user=ADMIN))
+
+
+# --- store-credit ledger GET: healthy control + foreign-store boundary --------
+# (the 503 tests above only prove the outage path; these prove the reordered
+# handler still answers the stored figures and still hides another shop's customer)
+
+def _ledger_fixture(monkeypatch):
+    from api.routers import customers as m
+    from tests.strict_fakes import StrictCollection
+
+    cust = {"customer_id": "C1", "store_id": "S1", "home_store_id": "S1", "store_credit": 1000.0}
+
+    class _Repo:
+        def find_by_id(self, cid):
+            return dict(cust) if cid == "C1" else None
+
+    ledger = StrictCollection("credit_note_ledger", [
+        {"entry_id": "E1", "customer_id": "C1", "entry_type": "ADJUSTED", "amount": 600.0,
+         "balance_after": 600.0, "created_at": "2026-12-01T10:00:00+00:00"},
+        {"entry_id": "E2", "customer_id": "C1", "entry_type": "ADJUSTED", "amount": 400.0,
+         "balance_after": 1000.0, "created_at": "2026-12-02T10:00:00+00:00"},
+        {"entry_id": "X1", "customer_id": "C2", "entry_type": "ADJUSTED", "amount": 50.0,
+         "balance_after": 50.0, "created_at": "2026-12-03T10:00:00+00:00"},
+    ])
+    monkeypatch.setattr(m, "get_customer_repository", lambda: _Repo())
+    monkeypatch.setattr(m, "_ledger_coll", lambda: ledger)
+    return m, ledger
+
+
+@pytest.mark.parametrize("user", [
+    ADMIN,
+    {"user_id": "u-sm", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"},
+])
+def test_store_credit_ledger_healthy_returns_stored_balance_newest_first(monkeypatch, user):
+    m, ledger = _ledger_fixture(monkeypatch)
+    before = [dict(d) for d in ledger.docs]
+    out = asyncio.run(m.get_store_credit_ledger(customer_id="C1", current_user=user))
+    assert out["customer_id"] == "C1"
+    assert out["balance"] == 1000.0
+    assert [e["entry_id"] for e in out["entries"]] == ["E2", "E1"]  # newest first, C2 excluded
+    assert all("_id" not in e for e in out["entries"])
+    assert ledger.docs == before  # a read never mutates the ledger
+
+
+def test_store_credit_ledger_foreign_store_is_404_before_any_ledger_read(monkeypatch):
+    m, _ = _ledger_fixture(monkeypatch)
+
+    class _NoRead:
+        def find(self, *a, **k):
+            pytest.fail("ledger read for a foreign-store customer")
+
+    monkeypatch.setattr(m, "_ledger_coll", lambda: _NoRead())
+    other = {"user_id": "u-sm2", "roles": ["STORE_MANAGER"], "store_ids": ["S2"], "active_store_id": "S2"}
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(m.get_store_credit_ledger(customer_id="C1", current_user=other))
+    assert e.value.status_code == 404
