@@ -681,6 +681,8 @@ def test_customer_acquisition_retention_pct_is_share_of_buyers(
     assert body["returning_customers"] == 1
     assert body["retention_percent"] == 50.0
     assert body["total_customers"] == 2
+    # UXP-31: the retention denominator is sent (2 buyers in the window).
+    assert body["period_buyers"] == 2
 
 
 def test_brand_sellthrough_uses_item_revenue_helper(
