@@ -624,8 +624,10 @@ def test_fitting_confirmation_sales_yes_workshop_staff_never(client, env):
 def test_failed_re_qc_loses_to_a_counter_handover_inside_its_write(client, env, door):
     """The QC door read the job READY; the counter hands over inside its
     write. The QC write is compare-and-set on READY, so the DELIVERED job is
-    never rewritten to QC_FAILED, and the bench is told loudly."""
+    never rewritten to QC_FAILED, carries no record of the refused attempt,
+    and the bench is told loudly."""
     _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    qc_before = _qc_fields(_job(env))
     _counter_lands_inside_the_write(env)
     if door == "qc":
         r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=false", headers=_bench())
@@ -634,9 +636,67 @@ def test_failed_re_qc_loses_to_a_counter_handover_inside_its_write(client, env, 
                         json={"checklist": [{"key": "power", "label": "Power", "passed": False}]})
     assert r.status_code == 409, r.text
     assert "handed over to the customer" in r.json()["detail"]
+    assert "Nothing was recorded" in r.json()["detail"]
     job = _job(env)
     assert job["status"] == "DELIVERED"
     assert [h["status"] for h in job.get("status_history") or []] == ["DELIVERED"]
+    _no_qc_record(job, qc_before)
+    _one_counter_handover(env)
+    assert _order(env)["status"] == "DELIVERED"
+
+
+_QC_FIELDS = ("qc_passed", "qc_notes", "qc_by", "qc_at", "qc_waived", "qc_checklist", "qc_history")
+
+
+def _qc_fields(job):
+    return {k: job.get(k) for k in _QC_FIELDS}
+
+
+def _no_qc_record(job, qc_before):
+    """The refused QC attempt left no trace: no failed qc_passed, no bench
+    qc_by, no new qc_history entry (the 409 says nothing was recorded)."""
+    assert _qc_fields(job) == qc_before, _qc_fields(job)
+
+
+def _counter_lands_before_the_qc_write(env):
+    """The counter's handover lands after EVERY read the QC path makes (the
+    door's, add_qc_result's qc_history read, update_status's pre-check) and
+    just before the write that carries the QC fields hits storage. Only that
+    write's compare-and-set filter can stop it."""
+    jobs = env["jobs"]
+    real_update = jobs.update
+    real_update_status = jobs.update_status
+    state = {"raced": False}
+
+    def racing(job_id, data, *args, **kwargs):
+        if not state["raced"] and "qc_passed" in data:
+            state["raced"] = True
+            real_update_status(job_id, "DELIVERED", CASHIER, "counter handover", picked_up_by_name="Counter Pickup")
+            env["orders"].update("O-1", {"status": "DELIVERED"})
+        return real_update(job_id, data, *args, **kwargs)
+
+    jobs.update = racing
+
+
+@pytest.mark.parametrize("door", ["qc", "qc-checklist"])
+def test_failed_re_qc_loses_to_a_counter_handover_before_its_qc_write(client, env, door):
+    """The counter hands over before the QC fields are written: nothing of the
+    failed attempt is stored on the DELIVERED job (qc_passed / qc_by /
+    qc_history unchanged), the bench gets 409, one counter handover."""
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    qc_before = _qc_fields(_job(env))
+    _counter_lands_before_the_qc_write(env)
+    if door == "qc":
+        r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=false", headers=_bench())
+    else:
+        r = client.post("/api/v1/workshop/jobs/J-1/qc-checklist", headers=_bench(),
+                        json={"checklist": [{"key": "power", "label": "Power", "passed": False}]})
+    assert r.status_code == 409, r.text
+    assert "Nothing was recorded" in r.json()["detail"]
+    job = _job(env)
+    assert job["status"] == "DELIVERED"
+    assert [h["status"] for h in job.get("status_history") or []] == ["DELIVERED"]
+    _no_qc_record(job, qc_before)
     _one_counter_handover(env)
     assert _order(env)["status"] == "DELIVERED"
 

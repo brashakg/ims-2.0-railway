@@ -39,7 +39,8 @@ def _raise_if_job_moved(repo, job: dict) -> None:
                 f"This job changed to {now} while QC was being recorded"
                 + (" - it was handed over to the customer meanwhile; recall the "
                    "glasses for a check" if now == "DELIVERED" else "")
-                + ". Its status was not changed; refresh the board."
+                + ". Nothing was recorded (no QC result, status unchanged); "
+                "refresh the board."
             ),
         )
 
