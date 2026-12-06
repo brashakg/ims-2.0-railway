@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Eye } from 'lucide-react';
-import { NOT_ASSESSED, SLIT_LAMP_ALL_NORMAL } from './eyeTestTypes';
+import { NOT_ASSESSED, markSlitLampAllNormal } from './eyeTestTypes';
 import type { SlitLampData, SlitLampEye } from './eyeTestTypes';
 
 interface SlitLampTabProps {
@@ -25,20 +25,8 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
     });
   };
 
-  // D159: the optometrist's explicit "All normal" confirmation. It fills only the
-  // findings still Not assessed (or blank) in BOTH eyes; anything already typed
-  // (e.g. "Mild injection") is kept, and IOP is a measurement, never defaulted.
-  const markAllNormal = () => {
-    const fill = (e: SlitLampEye): SlitLampEye => {
-      const next = { ...e };
-      for (const [k, v] of Object.entries(SLIT_LAMP_ALL_NORMAL)) {
-        const cur = (next[k as keyof typeof SLIT_LAMP_ALL_NORMAL] ?? '').trim();
-        if (cur === '' || cur === NOT_ASSESSED) next[k as keyof typeof SLIT_LAMP_ALL_NORMAL] = v;
-      }
-      return next;
-    };
-    onChange({ ...data, rightEye: fill(data.rightEye), leftEye: fill(data.leftEye) });
-  };
+  // D159: explicit "All normal" (see markSlitLampAllNormal).
+  const markAllNormal = () => onChange(markSlitLampAllNormal(data));
 
   const renderEyeFields = (eye: 'rightEye' | 'leftEye', label: string, badge: 'R' | 'L') => {
     const badgeColor = badge === 'R' ? 'bg-blue-100 text-blue-600' : 'bg-green-100 text-green-600';

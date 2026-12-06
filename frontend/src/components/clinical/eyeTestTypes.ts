@@ -277,6 +277,21 @@ export const SLIT_LAMP_ALL_NORMAL = {
   fundus: 'Normal',
 } as const;
 
+// D159: the optometrist's explicit "All normal". Fills only findings still Not
+// assessed (or blank, as an older exam without slit lamp hydrates) in BOTH eyes;
+// typed findings are kept and IOP, a measurement, is never defaulted.
+export function markSlitLampAllNormal(data: SlitLampData): SlitLampData {
+  const fill = (e: SlitLampEye): SlitLampEye => {
+    const next = { ...e };
+    for (const [k, v] of Object.entries(SLIT_LAMP_ALL_NORMAL) as [keyof typeof SLIT_LAMP_ALL_NORMAL, string][]) {
+      const cur = (next[k] ?? '').trim();
+      if (cur === '' || cur === NOT_ASSESSED) next[k] = v;
+    }
+    return next;
+  };
+  return { ...data, rightEye: fill(data.rightEye), leftEye: fill(data.leftEye) };
+}
+
 export const createEmptySlitLampEye = (): SlitLampEye => ({
   lids: NOT_ASSESSED,
   conjunctiva: NOT_ASSESSED,

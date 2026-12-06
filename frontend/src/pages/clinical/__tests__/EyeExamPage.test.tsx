@@ -500,6 +500,36 @@ describe('amending a completed exam (/clinical/test/amend/:testId)', () => {
     expect(await screen.findByText('RX-DOOR-SENTINEL', {}, { timeout: SLOW })).toBeInTheDocument();
   }, SLOW);
 
+  // D159 on the amend door: an older exam with NO slit lamp hydrates every
+  // finding as '' (not "Not assessed"). A plain re-save must leave the stored
+  // slit lamp absent (history untouched); "All normal" must still fill blanks.
+  const { slitLamp: _sl, ...NO_SLIT_LAMP } = STORED_TEST;
+
+  it('an older exam without slit lamp re-saves with slit lamp still absent', async () => {
+    H.getTest.mockResolvedValue(NO_SLIT_LAMP);
+    await openExam('/clinical/test/amend/test-9');
+    save();
+    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
+    expect(H.amendTest.mock.calls[0][1].slitLamp).toBeUndefined();
+  }, SLOW);
+
+  it('"All normal" on an older exam without slit lamp fills the blank findings Normal/Clear', async () => {
+    H.getTest.mockResolvedValue(NO_SLIT_LAMP);
+    await openExam('/clinical/test/amend/test-9');
+    goTo('Slit lamp');
+    fireEvent.click(screen.getByRole('button', { name: /^All normal$/ }));
+    save();
+    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
+    const sl = H.amendTest.mock.calls[0][1].slitLamp;
+    for (const eye of ['rightEye', 'leftEye'] as const) {
+      expect(sl[eye].lids).toBe('Normal');
+      expect(sl[eye].cornea).toBe('Clear');
+      expect(sl[eye].lens).toBe('Clear');
+      expect(sl[eye].fundus).toBe('Normal');
+      expect(sl[eye].iop).toBeUndefined();
+    }
+  }, SLOW);
+
   it('leaves the binocular IPD EMPTY for an exam that only stored a monocular PD', async () => {
     // The exam document's top-level `pd` is the RIGHT EYE's MONOCULAR pd.
     // Reading it into the IPD box would push a half-value at the lab.
