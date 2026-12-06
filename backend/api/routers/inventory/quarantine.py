@@ -116,7 +116,9 @@ def tail_claim(db, stock_id: str):
     holds this claim on the unit from before its checks through its tail,
     so a second press (a double click, two managers, a client retry) is a
     409 that writes nothing -- never a second record of the move or an undo
-    run alongside. A press that died holding it frees it after 2 minutes."""
+    run alongside. The releases out of quarantine on these doors (DAMAGE /
+    RESTOCK / RTV, lift) take it too, so none lands inside a press's tail.
+    A press that died holding it frees it after 2 minutes."""
     if db is None:
         yield
         return
@@ -351,10 +353,16 @@ async def lift_quarantine_stock_unit(
     if unit is None:
         raise HTTPException(status_code=404, detail="Stock unit not found")
 
-    store_id = unit.get("store_id")
-    if not can_access_store_scoped(store_id, current_user):
+    if not can_access_store_scoped(unit.get("store_id"), current_user):
         raise HTTPException(status_code=404, detail="Stock unit not found")
+    # Never inside a Quarantine press's tail: the same claim, unit re-read under it.
+    with tail_claim(_get_db(), stock_id):
+        return _lift_press(stock_repo, stock_repo.find_by_id(stock_id) or unit, req, current_user)
 
+
+def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user: dict):
+    """lift_quarantine_stock_unit's press, under its tail_claim."""
+    stock_id, store_id = unit.get("stock_id"), unit.get("store_id")
     current_status = (unit.get("status") or "").strip().upper()
     # A piece rejected at receiving or on an open supplier return is held by
     # that return -- the ONE check every release door asks.

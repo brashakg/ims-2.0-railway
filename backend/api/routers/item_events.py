@@ -252,7 +252,18 @@ async def quarantine_release(
     db = _get_db()
     if db is None:
         raise HTTPException(status_code=503, detail="Database unavailable")
-    _stock_repo, unit = _require_unit(stock_id, current_user)
+    _require_unit(stock_id, current_user)
+    from .inventory.quarantine import tail_claim
+
+    # Never inside a Quarantine press's tail (its undo would take back the
+    # write-off this release books): the same claim, unit re-read under it.
+    with tail_claim(db, stock_id):
+        return _release_press(db, _require_unit(stock_id, current_user)[1], req, current_user)
+
+
+def _release_press(db, unit: dict, req: QuarantineReleaseRequest, current_user: dict):
+    """quarantine_release's press, under the Quarantine doors' tail_claim."""
+    stock_id = unit.get("stock_id")
     # A piece rejected at receiving or on an open supplier return is held by
     # that return -- the ONE check every release door asks.
     from ..services.quarantine_hold import release_refusal
