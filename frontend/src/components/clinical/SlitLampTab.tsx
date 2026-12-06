@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { Eye } from 'lucide-react';
-import { NOT_ASSESSED, markSlitLampAllNormal } from './eyeTestTypes';
+import { NOT_ASSESSED, markSlitLampAllNormal, typedOverSeed } from './eyeTestTypes';
 import type { SlitLampData, SlitLampEye } from './eyeTestTypes';
 
 interface SlitLampTabProps {
@@ -45,7 +45,7 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
                 value={value as string}
                 aria-label={`${label} ${formatSlitLampLabel(key)}`}
                 onFocus={(e) => { if (e.target.value === NOT_ASSESSED) e.target.select(); }}
-                onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, e.target.value)}
+                onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, typedOverSeed(value as string, e.target.value))}
                 className="input-field flex-1 text-sm"
               />
             </div>

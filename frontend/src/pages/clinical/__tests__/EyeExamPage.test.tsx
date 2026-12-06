@@ -329,6 +329,33 @@ describe('Save & pause', () => {
     expect(sl.rightEye.iop).toBeUndefined();
   }, SLOW);
 
+  // D159: clicking into a "Not assessed" box selects the seed so typing
+  // replaces it; if a browser drops that selection (WebKit mouseup), a keystroke
+  // appended to the seed must still never store "Not assessedMild injection".
+  it('focusing a "Not assessed" box selects the whole seed', async () => {
+    await openExam();
+    goTo('Slit lamp');
+    const el = screen.getByLabelText('Right Eye conjunctiva') as HTMLInputElement;
+    el.setSelectionRange(3, 3);
+    fireEvent.focus(el);
+    expect(el.selectionStart).toBe(0);
+    expect(el.selectionEnd).toBe('Not assessed'.length);
+  }, SLOW);
+
+  it('typing next to an unselected "Not assessed" seed stores only the typed finding', async () => {
+    await openExam();
+    goTo('Slit lamp');
+    typeInto('Right Eye conjunctiva', 'Not assessedMild injection');
+    typeInto('Left Eye lids', 'Ptosis' + 'Not assessed');
+    expect(screen.getByLabelText('Right Eye conjunctiva')).toHaveValue('Mild injection');
+    fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
+    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
+    const sl = H.amendTest.mock.calls[0][1].slitLamp;
+    expect(sl.rightEye.conjunctiva).toBe('Mild injection');
+    expect(sl.leftEye.lids).toBe('Ptosis');
+    expect(sl.leftEye.conjunctiva).toBe('Not assessed');
+  }, SLOW);
+
   it('refuses an impossible power on pause too -- in a banner, and nothing is sent', async () => {
     await openExam();
     typeInto('Right SPH', '-9999');

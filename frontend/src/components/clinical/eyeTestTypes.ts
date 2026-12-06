@@ -292,6 +292,16 @@ export function markSlitLampAllNormal(data: SlitLampData): SlitLampData {
   return { ...data, rightEye: fill(data.rightEye), leftEye: fill(data.leftEye) };
 }
 
+// D159: typing into a "Not assessed" box replaces the seed. Select-on-focus does
+// this in most browsers, but a click's mouseup can drop that selection (WebKit),
+// so a keystroke appended/prepended to the untouched seed is stripped here.
+export function typedOverSeed(prev: string, next: string): string {
+  if (prev !== NOT_ASSESSED || next === prev) return next;
+  if (next.startsWith(prev)) return next.slice(prev.length);
+  if (next.endsWith(prev)) return next.slice(0, -prev.length);
+  return next;
+}
+
 export const createEmptySlitLampEye = (): SlitLampEye => ({
   lids: NOT_ASSESSED,
   conjunctiva: NOT_ASSESSED,
