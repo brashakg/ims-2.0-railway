@@ -387,7 +387,21 @@ async def scan_advance(
         "scan_history": history,
         f"stage_at_{target.lower()}": utc_event_iso(now),
     }
-    ok = repo.update_status(job_id, target, operator, "scan-advance")
+    # A handover lands only from the status it was judged in (compare-and-set):
+    # a counter handover that delivered this job meanwhile wins - no second
+    # DELIVERED entry, no restamped pickup.
+    cas = {"expected_status": current} if target == "DELIVERED" else {}
+    ok = repo.update_status(job_id, target, operator, "scan-advance", **cas)
+    if not ok and cas and (repo.find_by_id(job_id) or {}).get("status") != current:
+        return {
+            "ok": False,
+            "reason": "STATUS_CHANGED",
+            "message": "This job was handed over meanwhile (another door) - nothing changed. Refresh.",
+            "expected": target,
+            "got": current,
+            "stage": current,
+            "station": station,
+        }
     if not ok:
         return {
             "ok": False,
@@ -431,6 +445,11 @@ async def scan_advance(
     except Exception as e:  # noqa: BLE001
         logger.warning("[LABELS] scan-advance audit failed: %s", e)
 
+    # The customer order follows the job (Delivery Counter queue / handover).
+    from .orders.delivery import sync_order_with_job
+
+    order_outcome = await sync_order_with_job(job, target, current_user)
+
     # E3w-NOT-WIRED: scan-advance moves a WORKSHOP JOB through its stage spine
     # (workshop_jobs.status) -- it does NOT change a stock_units state and there
     # is no matching ItemEventType in the merged item_events enum (no
@@ -447,6 +466,7 @@ async def scan_advance(
         "station": station,
         "stamped_at": utc_event_iso(now),
         "message": f"Advanced to {STAGE_LABELS.get(target, target)}.",
+        **order_outcome,
     }
 
 

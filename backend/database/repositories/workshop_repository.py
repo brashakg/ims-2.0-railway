@@ -126,9 +126,17 @@ class WorkshopJobRepository(BaseRepository):
         notes: str = None,
         picked_up_by_name: str = None,
         picked_up_by_phone: str = None,
+        expected_status: str = None,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> bool:
+        """``expected_status``: compare-and-set -- the write lands only while
+        the stored job still reads that status (False otherwise, nothing
+        written). A handover door passes it so two racing doors cannot both
+        hand the same job over (one DELIVERED history entry, one pickup).
+        ``extra``: more fields written in the SAME update as the status, so
+        they land if and only if the transition does."""
         now = utc_now().replace(tzinfo=None)
-        update: Dict[str, Any] = {"status": status, "status_updated_at": now}
+        update: Dict[str, Any] = {**(extra or {}), "status": status, "status_updated_at": now}
         if by_user:
             update["status_updated_by"] = by_user
         if notes:
@@ -151,6 +159,8 @@ class WorkshopJobRepository(BaseRepository):
             existing = self.find_by_id(job_id)
         except Exception:
             existing = None
+        if expected_status and isinstance(existing, dict) and existing.get("status") != expected_status:
+            return False
         if isinstance(existing, dict):
             entry: Dict[str, Any] = {"status": status, "at": utc_event_iso(now)}
             if by_user:
@@ -165,6 +175,8 @@ class WorkshopJobRepository(BaseRepository):
             update["status_history"] = list(
                 existing.get("status_history") or []
             ) + [entry]
+        if expected_status:
+            return self.update(job_id, update, expected={"status": expected_status})
         return self.update(job_id, update)
 
     def assign_technician(self, job_id: str, technician_id: str) -> bool:
@@ -185,8 +197,16 @@ class WorkshopJobRepository(BaseRepository):
         checklist_items: Optional[List[Dict]] = None,
         waived: bool = False,
         waive_reason: Optional[str] = None,
+        expected_status: Optional[str] = None,
     ) -> bool:
-        """Record a QC result and transition the job status via update_status so
+        """``expected_status``: compare-and-set on the status the QC door
+        judged. The QC fields, the qc_history entry and the status transition
+        are ONE write that lands only while the job still reads that status,
+        so a job handed over at the counter meanwhile is never rewritten to
+        QC_FAILED/READY and carries no record of the refused attempt (False,
+        nothing written; the door answers 409).
+
+        Record a QC result and transition the job status via update_status so
         that all timestamp fields (status_updated_at, delivered_at, ...) are
         stamped consistently.
 
@@ -227,12 +247,11 @@ class WorkshopJobRepository(BaseRepository):
             )
             qc_update["qc_history"] = history
 
-        # Write QC fields first, then transition status (separate update so
-        # status_updated_at reflects the transition timestamp accurately).
-        ok = self.update(job_id, qc_update)
-        if not ok:
-            return False
-        return self.update_status(job_id, target_status, by_user)
+        # QC fields ride in the status write itself: no partial QC record on
+        # a job whose transition was refused.
+        return self.update_status(
+            job_id, target_status, by_user, expected_status=expected_status, extra=qc_update
+        )
 
     def get_technician_workload(
         self, store_id: str, exclude_job_ids: Optional[List[str]] = None

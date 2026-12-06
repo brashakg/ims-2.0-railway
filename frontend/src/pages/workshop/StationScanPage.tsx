@@ -90,7 +90,8 @@ export function StationScanPage() {
     if (flashTimer.current) window.clearTimeout(flashTimer.current);
     setFlash(f);
     // Success clears after 3s; an error lingers 5s so the operator reads it.
-    const ttl = f?.kind === 'success' ? 3000 : 5000;
+    const held = f?.kind === 'success' && (f.result.status_gate_blocked || f.result.order_warning);
+    const ttl = f?.kind === 'success' && !held ? 3000 : 5000;
     flashTimer.current = window.setTimeout(() => setFlash(null), ttl);
   };
 
@@ -186,6 +187,18 @@ export function StationScanPage() {
                 {flash.result.advanced_status ? ` (${flash.result.advanced_status})` : ''}
                 {flash.result.auto_notify ? ' - customer notified' : ''}
               </div>
+              {/* A held status move or an order that could not follow the job
+                  is NOT plain success: show the server's reason. */}
+              {flash.result.status_gate_blocked && (
+                <div className="mt-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+                  {flash.result.message}
+                </div>
+              )}
+              {flash.result.order_warning && (
+                <div className="mt-2 rounded border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+                  Order not moved: {flash.result.order_warning}
+                </div>
+              )}
             </div>
           )}
 

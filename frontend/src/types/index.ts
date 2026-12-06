@@ -397,6 +397,11 @@ export interface Order {
    *  the axios camelCase aliaser also exposes it as trackingToken. */
   trackingToken?: string;
   tracking_token?: string;
+  /** The order's workshop job (snake-case on the wire, set by ensure_workshop_job). */
+  workshop_job_id?: string | null;
+  /** Would /ready refuse it for want of a live workshop job (server's
+   *  order_lacks_live_job: needs the lab, and no job or only a cancelled one)? */
+  needsWorkshopJobFirst?: boolean;
   /** Online orders: the delivery address typed at checkout (Shopify field
    *  names, kept as stored). */
   shippingAddress?: ShippingAddress | null;

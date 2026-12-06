@@ -49,8 +49,11 @@ import {
   DiscountApprovalPanel,
   type DiscountApprovalNeed,
 } from '../../../components/pos/DiscountApprovalPanel';
-import { submitPosOrder, workshopItemsOf } from '../../../components/pos/submitOrder';
-import SaleCompleteScreen from './SaleCompleteScreen';
+import { submitPosOrder, workshopItemsOf, needsWorkshopJob } from '../../../components/pos/submitOrder';
+import { HOME_DELIVERY_TAG, handOverTakeaway } from '../../../components/pos/takeawayHandover';
+import { orderApi } from '../../../services/api/sales';
+import { istDayString } from '../../../utils/datetime';
+import SaleCompleteScreen, { CounterCompleteScreen } from './SaleCompleteScreen';
 import ProductResultsStrip from './ProductResultsStrip';
 import DeliveryOptionsRow from './DeliveryOptionsRow';
 import {
@@ -59,6 +62,27 @@ import {
   cartItemFromProduct,
   alreadyOnBillMessage,
 } from '../../../components/pos/productIntake';
+
+/** D157: what the customer walks out with now -- no lens line and no
+ *  workshop job needed (an Rx with a frame/lens: decided from the bill, never
+ *  from whether the job auto-create succeeded), no home-delivery note, no later delivery date, no
+ *  booked collection/delivery window and no raised priority (both mean the
+ *  goods leave later, so the order waits on the Delivery Counter). */
+export function isTakeaway(bill: {
+  cart?: any[] | null;
+  prescription?: unknown;
+  cart_note?: string | null;
+  delivery_date?: string | null;
+  delivery_time_slot?: string | null;
+  delivery_priority?: string | null;
+}): boolean {
+  if (workshopItemsOf(bill.cart || []).lensItem || needsWorkshopJob(bill)) return false;
+  if ((bill.cart_note || '').includes(HOME_DELIVERY_TAG)) return false;
+  if ((bill.delivery_time_slot || '').trim()) return false;
+  if ((bill.delivery_priority || 'NORMAL') !== 'NORMAL') return false;
+  const today = istDayString(Date.now()) || '';
+  return !bill.delivery_date || bill.delivery_date <= today;
+}
 
 export function BillingSurface() {
   const { user } = useAuth();
@@ -82,6 +106,7 @@ export function BillingSurface() {
     orderNumber?: string;
     jobId?: string;
     fittingCoating?: string;
+    delivered?: boolean;
   } | null>(null);
   // The bill key of the last press and the bill it was for (THE fingerprint:
   // the order body the sale sends). A re-press of the same bill prefers it.
@@ -163,10 +188,7 @@ export function BillingSurface() {
       // accessory-only bill with an Rx attached stays a quick sale, so it can
       // never dead-end on "requires a lens item" with no switch to flip.
       const live = usePOSStore.getState();
-      const { frameItem, lensItem } = workshopItemsOf(live.cart || []);
-      live.setSaleType(
-        live.prescription && (frameItem || lensItem) ? 'prescription_order' : 'quick_sale',
-      );
+      live.setSaleType(needsWorkshopJob(live) ? 'prescription_order' : 'quick_sale');
       // The bill key is kept with the cart (localStorage), so a reload after a
       // lost answer presses the SAME bill again -- never a second sale. Taken
       // AFTER the writes above: the fingerprint is the body the sale sends.
@@ -206,7 +228,26 @@ export function BillingSurface() {
       billFpRef.current = null;
       approvalIdRef.current = null;
       setApprovalNeed(null);
-      if (res.warning) setErrorMsg(res.warning);
+      // D157 (owner 2026-12-05): a FULLY PAID no-lens take-away sale is
+      // handed over at the till, exactly like the general counter's take-away
+      // (handOverTakeaway). A lens or workshop order, a bill with a later
+      // delivery/collection date, a home-delivery note or a balance still due
+      // stays CONFIRMED: staff put it on the Delivery Counter queue with
+      // Orders > Mark ready (server /ready door) when the goods are ready.
+      let delivered = false;
+      let handoverWarning: string | undefined;
+      if (res.orderId && !res.fittingJobId && isTakeaway(live)) {
+        let paid = false;
+        try {
+          const o: any = await orderApi.getOrder(res.orderId);
+          paid = o?.orderStatus === 'CONFIRMED' && Number(o?.balanceDue ?? 1) <= 0;
+        } catch {
+          paid = false; // unreadable: leave it for the delivery queue
+        }
+        if (paid) ({ delivered, warning: handoverWarning } = await handOverTakeaway(res.orderId, res.orderNumber, user));
+      }
+      const notices = [res.warning, handoverWarning].filter(Boolean);
+      if (notices.length) setErrorMsg(notices.join(' '));
       // EVERY successful sale lands on the completion screen now. Until this
       // wiring, only a sale that happened to spawn a workshop job showed
       // anything at all - a plain frame sale completed silently, leaving the
@@ -217,6 +258,7 @@ export function BillingSurface() {
           orderNumber: res.orderNumber,
           jobId: res.fittingJobId,
           fittingCoating: res.fittingCoating,
+          delivered,
         });
       }
     } catch (e: any) {
@@ -238,6 +280,8 @@ export function BillingSurface() {
   };
 
   const isComplete = store.current_step === 'complete';
+
+  const Completion = completed?.delivered ? CounterCompleteScreen : SaleCompleteScreen;
 
   return (
     <div className="min-h-full lg:h-full lg:min-h-0 flex flex-col overflow-y-auto lg:overflow-hidden bg-gray-50">
@@ -292,11 +336,16 @@ export function BillingSurface() {
       )}
 
       {completed ? (
-        <SaleCompleteScreen
+        // A take-away handed over at the till (D157) is the general counter's
+        // situation: the server queued ORDER_DELIVERED, so the screen's
+        // WhatsApp button is that template (COUNTER stage), never the SALE
+        // stage's ORDER_CONFIRMED for goods already in the customer's hands.
+        <Completion
           orderId={completed.orderId}
           orderNumber={completed.orderNumber}
           jobId={completed.jobId}
           fittingCoating={completed.fittingCoating}
+          delivered={completed.delivered}
           salespersonId={store.salesperson_id}
           salespersonName={store.salesperson_name}
           onDone={() => {

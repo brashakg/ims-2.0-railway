@@ -65,7 +65,7 @@ import {
   type DiscountApprovalNeed,
 } from '../../../components/pos/DiscountApprovalPanel';
 import { submitPosOrder } from '../../../components/pos/submitOrder';
-import { orderApi } from '../../../services/api/sales';
+import { HOME_DELIVERY_TAG, handOverTakeaway } from '../../../components/pos/takeawayHandover';
 import {
   resolveBarcode,
   posPriceGuard,
@@ -101,7 +101,7 @@ const COUNTER_CHIPS = CATEGORY_BROWSE_OPTIONS.filter((o) =>
  *  `delivery_mode` on OrderCreate, at which point this tag goes away.
  *  Idempotent by construction -- re-tagging, or toggling back to take-away,
  *  neither doubles the tag nor eats the staff's own note. */
-export const HOME_DELIVERY_TAG = '[HOME DELIVERY]';
+export { HOME_DELIVERY_TAG };
 
 export function withFulfilmentTag(
   note: string | null | undefined,
@@ -281,38 +281,13 @@ export function GeneralCounterSurface() {
       approvalIdRef.current = null;
       setApprovalNeed(null);
       // Owner ruling 2026-09-04: a completed take-away counter sale IS the
-      // handover -- the goods leave with the customer and the tax invoice is
-      // issued -- so it ends DELIVERED with the CASHIER (the signed-in user,
-      // not the bill's salesperson) logged as the person who handed over.
-      // Through the server's existing doors only: the paid sale sits at
-      // CONFIRMED, /ready takes it to READY (rx-hold + QC gate + atomic
-      // claim), /deliver runs the money gate + the same holds + the atomic
-      // DELIVERED claim and persists the handover record. A home-delivery
-      // bill is NOT handed over here -- the packing desk still has it -- so
-      // it stays in the delivery queue for the dispatch door.
-      // A failure here is LOUD but never un-completes the sale: the money is
-      // recorded and the customer has the goods; the order simply waits in
-      // the delivery queue to be marked from the Orders screen.
+      // handover (handOverTakeaway). A home-delivery bill is NOT handed over
+      // here -- the packing desk still has it -- so it stays in the delivery
+      // queue for the dispatch door.
       let delivered = false;
       let handoverWarning: string | undefined;
       if (res.orderId && !homeDelivery) {
-        try {
-          await orderApi.markReady(res.orderId);
-          const out = await orderApi.deliverOrder(res.orderId, {
-            handover: {
-              delivered_by_id: user?.id,
-              delivered_by_name: user?.name,
-            },
-          });
-          delivered = out?.status === 'DELIVERED';
-          if (!delivered) throw new Error(`server answered ${out?.status || 'unknown'}`);
-        } catch (e: any) {
-          const detail = typeof e?.detail === 'string' ? e.detail : e?.message;
-          handoverWarning =
-            `Sale ${res.orderNumber || res.orderId} is saved and paid, but it could NOT be ` +
-            `marked delivered${detail ? `: ${detail}` : ''}. ` +
-            'Mark it delivered from the Orders screen so the handover is on record.';
-        }
+        ({ delivered, warning: handoverWarning } = await handOverTakeaway(res.orderId, res.orderNumber, user));
       }
       const notices = [res.warning, handoverWarning].filter(Boolean);
       if (notices.length) setErrorMsg(notices.join(' '));

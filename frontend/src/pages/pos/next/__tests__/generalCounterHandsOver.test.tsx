@@ -93,6 +93,7 @@ vi.mock('../PosWidgets', () => ({ PosWidgets: () => null }));
 import { MemoryRouter } from 'react-router-dom';
 import { GeneralCounterSurface } from '../GeneralCounterSurface';
 import { usePOSStore } from '../../../../stores/posStore';
+import { orderPayloadOf } from '../../../../components/pos/orderPayload';
 
 function renderCounter() {
   return render(
@@ -228,6 +229,33 @@ describe('a completed take-away counter sale is handed over', () => {
     await waitFor(() => expect(completionScreen(false)).toBeTruthy());
     const text = screen.getByText(/did NOT record against it/).textContent || '';
     expect(text).toMatch(/could NOT be marked delivered/);
+  });
+});
+
+describe('a carried-over Billing Rx never sends a counter FRAME to the lab (DEC05-WORKSHOP-02 residual)', () => {
+  it('the press rings a quick_sale and the frame line carries no prescription_id', async () => {
+    // Billing left a customer, an Rx and sale_type prescription_order in the
+    // shared store; the counter rings an optical FRAME (no lens).
+    const s = usePOSStore.getState();
+    s.setCustomer({ id: 'c-1', name: 'Asha Verma', phone: '9876543210' } as never);
+    s.setPrescription({ id: 'rx-carried', rightEye: {}, leftEye: {} } as never);
+    s.setSaleType('prescription_order');
+    s.addToCart({
+      id: 'p-f', product_id: 'p-f', name: 'Ray-Ban frame', category: 'FRAME', is_optical: true,
+      quantity: 1, unit_price: 3000, price: 3000, mrp: 3000,
+      discount_percent: 0, discount_amount: 0, tax_rate: 12,
+    } as never);
+    renderCounter();
+
+    fireEvent.click(completeButton());
+    await waitFor(() => expect(deliverOrder).toHaveBeenCalledTimes(1));
+
+    const sent = submitPosOrder.mock.calls[0][0] as any;
+    expect(sent.sale_type).toBe('quick_sale');
+    expect(sent.prescription?.id).toBe('rx-carried'); // the store still holds it
+    const [frameLine] = orderPayloadOf(sent).items;
+    expect(frameLine.prescription_id).toBeUndefined();
+    expect(completionScreen(true)).toBeTruthy();
   });
 });
 

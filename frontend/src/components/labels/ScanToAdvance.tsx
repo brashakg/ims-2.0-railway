@@ -146,9 +146,11 @@ export function ScanToAdvance({
         <div
           className={clsx(
             'mt-3 flex items-start gap-2 rounded-lg border p-3 text-sm',
-            feedback.kind === 'success'
+            feedback.kind === 'success' && !feedback.result.order_warning
               ? 'bg-green-50 border-green-300 text-green-800'
-              : 'bg-red-50 border-red-300 text-red-800',
+              : feedback.kind === 'success'
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-red-50 border-red-300 text-red-800',
           )}
           role="alert"
         >
@@ -165,6 +167,11 @@ export function ScanToAdvance({
                 <span className="font-mono">{feedback.result.previous}</span> {'->'}{' '}
                 <span className="font-bold">{feedback.result.stage_label || feedback.result.stage}</span>.
               </p>
+            )}
+            {/* The job moved but its customer order could not follow - say so,
+                or the counter cannot find an order the bench saw succeed. */}
+            {feedback.kind === 'success' && feedback.result.order_warning && (
+              <p className="mt-1 font-medium">Order not moved: {feedback.result.order_warning}</p>
             )}
             {feedback.kind === 'error' && (
               <p>

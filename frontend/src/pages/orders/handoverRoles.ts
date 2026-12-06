@@ -49,6 +49,29 @@ export const canMarkDelivered = (status: string | null | undefined): boolean =>
   status === 'READY' || status === 'SHIPPED';
 
 /**
+ * True when the counter may mark an order in `status` READY (onto the Delivery
+ * Counter queue). MUST mirror VALID_TRANSITIONS: CONFIRMED / PROCESSING ->
+ * READY. A no-lens Billing sale that is not handed over at the till (balance
+ * due, later date, booked slot, home delivery) and an order whose hold was
+ * cleared after QC have no other door to READY. The server's /ready door stays
+ * the authority (Rx hold, every linked job QC-cleared, atomic claim).
+ */
+export const canMarkReady = (status: string | null | undefined): boolean =>
+  status === 'CONFIRMED' || status === 'PROCESSING';
+
+/**
+ * True when the order needs the lab (lens line, or Rx + frame) but has no live
+ * workshop job (none, or only a CANCELLED one): /ready refuses it, because the
+ * QC gate only judges live linked jobs and such an order would otherwise go to
+ * the counter un-QC'd. `needsWorkshopJobFirst` is the SERVER's own answer
+ * (order_to_frontend -> order_lacks_live_job, the same call /ready makes),
+ * never re-derived here from the job pointer.
+ */
+export const needsWorkshopJobFirst = (order: {
+  needsWorkshopJobFirst?: boolean | null;
+}): boolean => !!order.needsWorkshopJobFirst;
+
+/**
  * Roles the server lets TAKE MONEY on a bill. MUST mirror `PAYMENT_ROLES` in
  * backend/api/routers/orders/_shared.py (the till roles, every order creator,
  * and ACCOUNTANT for credit-bill collection). The Orders screen hides
@@ -76,4 +99,33 @@ export const canTakePayment = (user: {
     ...(user.activeRole ? [user.activeRole] : []),
   ]);
   return PAYMENT_ROLES.some((r) => held.has(r));
+};
+
+/**
+ * Roles that may CONFIRM A WORKSHOP JOB'S FITTING. MUST mirror `_FITTING_ROLES`
+ * in backend/api/routers/workshop/_shared.py: confirming the fitting is a SALES
+ * act, so WORKSHOP_STAFF is deliberately absent (it must never self-confirm the
+ * gate that lets it start). Sales cannot open the Workshop screen, so the
+ * Orders screen offers this action too (DEC05-WORKSHOP-01).
+ */
+export const FITTING_ROLES = [
+  'SUPERADMIN',
+  'ADMIN',
+  'AREA_MANAGER',
+  'STORE_MANAGER',
+  'SALES_STAFF',
+  'SALES_CASHIER',
+  'CASHIER',
+] as const;
+
+export const canConfirmFitting = (user: {
+  roles?: string[] | null;
+  activeRole?: string | null;
+} | null | undefined): boolean => {
+  if (!user) return false;
+  const held = new Set<string>([
+    ...((user.roles as string[] | undefined) ?? []),
+    ...(user.activeRole ? [user.activeRole] : []),
+  ]);
+  return FITTING_ROLES.some((r) => held.has(r));
 };

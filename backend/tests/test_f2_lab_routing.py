@@ -161,9 +161,11 @@ class FakeWorkshopRepo:
     def update(self, job_id, data):
         return self.collection.update_one({"job_id": job_id}, {"$set": data}).modified_count > 0
 
-    def update_status(self, job_id, status, by_user=None, notes=None):
+    def update_status(self, job_id, status, by_user=None, notes=None, expected_status=None):
+        # Same compare-and-set contract as WorkshopJobRepository.update_status.
         upd = {"status": status, "status_updated_by": by_user}
-        return self.collection.update_one({"job_id": job_id}, {"$set": upd}).modified_count > 0
+        flt = {"job_id": job_id, **({"status": expected_status} if expected_status else {})}
+        return self.collection.update_one(flt, {"$set": upd}).modified_count > 0
 
     def find_by_store(self, store_id, status=None):
         flt = {"store_id": store_id}

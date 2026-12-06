@@ -546,11 +546,19 @@ def advance_lab_station(
                 from ..dependencies import get_workshop_repository
 
                 repo = get_workshop_repository()
-                if repo is not None:
-                    repo.update_status(job_id, advances_to, operator_id, "lab-scan")
+                # A handover lands only from the status this scan judged
+                # (compare-and-set): a counter handover that delivered the job
+                # meanwhile wins - no second DELIVERED entry.
+                cas = {"expected_status": job.get("status")} if advances_to == "DELIVERED" else {}
+                if repo is not None and repo.update_status(
+                    job_id, advances_to, operator_id, "lab-scan", **cas
+                ):
                     new_status = advances_to
+                else:
+                    gate_block = "STATUS_CHANGED"
             except Exception as e:  # noqa: BLE001
                 logger.warning("[LAB_ROUTING] status transition failed: %s", e)
+                gate_block = "STATUS_CHANGED"
 
     _gate_msg = {
         # Covers BOTH patient-facing legs: DISPATCH -> READY (pickup shelf) and
@@ -560,9 +568,14 @@ def advance_lab_station(
             " the job to the customer."
         ),
         "SALES_CONFIRM_REQUIRED": " Status held: sales must confirm the fitting before work starts.",
+        "ORDER_ON_HOLD": " Status held: the order is on hold (prescription, stock or seller check) - clear it on the order first.",
         "DC_REQUIRED": (
             " Status held: no Delivery Challan logged for this lens. Ask the"
             " Store Manager to record the DC before work starts."
+        ),
+        "STATUS_CHANGED": (
+            " Status not changed: the job moved meanwhile (another door, e.g. the"
+            " counter handed it over) or the write failed - refresh before retrying."
         ),
     }
     return {

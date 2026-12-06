@@ -52,10 +52,18 @@ from ._shared import (
 
 # Machine-readable block codes + plain-English counter-staff messages. Both scan
 # callers surface these, so keeping the strings here means they cannot drift.
+# Where the fitting is confirmed: Sales cannot open the Workshop screen, so
+# every "sales must confirm" refusal names the door Sales CAN reach (DEC05-
+# WORKSHOP-01). Workshop staff still cannot confirm it (_FITTING_ROLES).
+FITTING_REMEDY = (
+    " Sales (or a manager) confirms them from Orders > View the order > "
+    "Confirm fitting details."
+)
+
 SCAN_GATE_MESSAGES = {
     "SALES_CONFIRM_REQUIRED": (
         "Sales has not confirmed the fitting for this job yet - ask sales to "
-        "confirm the fitting details before starting work."
+        "confirm the fitting details before starting work." + FITTING_REMEDY
     ),
     "DC_REQUIRED": (
         "No Delivery Challan logged for this lens - ask the Store Manager to "
@@ -70,7 +78,19 @@ SCAN_GATE_MESSAGES = {
         "manager (or a manager-approved credit-delivery PIN token) must "
         "authorise handing it over on credit."
     ),
+    "ORDER_ON_HOLD": (
+        "This job's order is on hold (prescription, stock or online seller "
+        "check), so it cannot be handed over yet - clear the hold on the order "
+        "first."
+    ),
 }
+
+# Set on the job dict (request-local, never persisted) by gate_job_handover_payment
+# once it has run the money rule on the job's resolved order. sync_order_with_job
+# skips the order's own money check ONLY for that order: the door's single-use
+# CREDIT_DELIVERY token is already spent. No marker (order unresolvable, or a
+# door without the caller's token) -> the order handover runs the money rule.
+MONEY_CLEARED_KEY = "_handover_money_cleared_order_id"
 
 # PATIENT-FACING statuses. READY parks the job on the pickup shelf; DELIVERED is
 # the physical handover to the patient. BOTH require a QC pass or an explicit,
@@ -320,7 +340,7 @@ def _handover_block_detail(job: dict) -> str:
                 f"Workshop job {label} is still waiting for sales to confirm the "
                 f"fitting details, so it cannot be started or QC'd yet. Confirm "
                 f"the fitting details on the job, then start it, complete it and "
-                f"record QC before handing it to the customer."
+                f"record QC before handing it to the customer.{FITTING_REMEDY}"
             )
         return (
             f"Workshop job {label} has not been started yet, so it has no QC "
@@ -328,6 +348,41 @@ def _handover_block_detail(job: dict) -> str:
             f"to the customer."
         )
     return QC_HANDOVER_BLOCKED_MESSAGE.format(job=label)
+
+
+def linked_jobs(order: dict) -> List[dict]:
+    """Every workshop job of `order`: the find_by_order sweep UNION the
+    ownership-checked workshop_job_id pointer (see assert_linked_job_qc_cleared
+    for why it is a union). Infrastructure fail-soft: [] when unreadable."""
+    if not isinstance(order, dict):
+        return []
+    try:
+        repo = get_workshop_repository()
+    except Exception:  # noqa: BLE001 -- infrastructure fail-soft
+        repo = None
+    if repo is None:
+        return []
+
+    order_id = order.get("order_id")
+    try:
+        jobs: List[dict] = list(repo.find_by_order(order_id) or [])
+    except Exception:  # noqa: BLE001 -- infrastructure fail-soft; the pointer still counts
+        jobs = []
+
+    # Add the pointed-at job ONLY when it belongs to this order and the sweep
+    # missed it (a sweep that already returned it needs no duplicate entry).
+    job_id = order.get("workshop_job_id")
+    if job_id and not any(j.get("job_id") == job_id for j in jobs if isinstance(j, dict)):
+        try:
+            linked = repo.find_by_id(job_id)
+        except Exception:  # noqa: BLE001
+            linked = None
+        if (
+            isinstance(linked, dict)
+            and str(linked.get("order_id") or "") == str(order_id or "")
+        ):
+            jobs.append(linked)
+    return [j for j in jobs if isinstance(j, dict)]
 
 
 def assert_linked_job_qc_cleared(order: dict) -> None:
@@ -384,34 +439,7 @@ def assert_linked_job_qc_cleared(order: dict) -> None:
     passes through rather than blocking a paid customer on an outage. A job that
     IS found and is not QC-cleared is a hard 400.
     """
-    if not isinstance(order, dict):
-        return
-    try:
-        repo = get_workshop_repository()
-    except Exception:  # noqa: BLE001 -- infrastructure fail-soft
-        repo = None
-    if repo is None:
-        return
-
-    order_id = order.get("order_id")
-    try:
-        jobs: List[dict] = list(repo.find_by_order(order_id) or [])
-    except Exception:  # noqa: BLE001 -- infrastructure fail-soft; the pointer still counts
-        jobs = []
-
-    # Add the pointed-at job ONLY when it belongs to this order and the sweep
-    # missed it (a sweep that already returned it needs no duplicate entry).
-    job_id = order.get("workshop_job_id")
-    if job_id and not any(j.get("job_id") == job_id for j in jobs if isinstance(j, dict)):
-        try:
-            linked = repo.find_by_id(job_id)
-        except Exception:  # noqa: BLE001
-            linked = None
-        if (
-            isinstance(linked, dict)
-            and str(linked.get("order_id") or "") == str(order_id or "")
-        ):
-            jobs.append(linked)
+    jobs = linked_jobs(order)
 
     # The ghost carve-out needs to know whether ANY job on this order is cleared,
     # so compute it before the loop rather than per-job.
@@ -494,6 +522,21 @@ def undo_handover_if_order_refunded(repo, job: dict, previous_status: str) -> bo
     return True
 
 
+def assert_job_order_not_held(job: dict) -> None:
+    """400 when the job's ORDER still carries an active hold (Rx / stock /
+    online seller check). The order's own handover (orders.delivery._deliver)
+    refuses a held order, so a job DELIVERED door must refuse BEFORE its job
+    write - otherwise the job reads DELIVERED while the order stays behind
+    (DEC05-WORKSHOP-02 split brain). Unresolvable order or one already
+    DELIVERED -> pass (the same skips as gate_job_handover_payment)."""
+    order = _resolve_job_order(job)
+    if order is None or (order.get("status") or "").strip().upper() == "DELIVERED":
+        return
+    from ..orders._shared import assert_no_active_rx_hold
+
+    assert_no_active_rx_hold(order)
+
+
 def gate_job_handover_payment(
     job: dict,
     current_user: dict,
@@ -540,6 +583,8 @@ def gate_job_handover_payment(
         current_user=current_user,
         db=db,
     )
+    if isinstance(job, dict):
+        job[MONEY_CLEARED_KEY] = order.get("order_id")
 
 
 def evaluate_scan_transition_gate(
@@ -610,6 +655,10 @@ def evaluate_scan_transition_gate(
     # Orders-screen deliver door. Same helper, never re-derived. A missing
     # current_user is never-privileged (see docstring).
     if target == "DELIVERED":
+        try:
+            assert_job_order_not_held(job)
+        except HTTPException:
+            return "ORDER_ON_HOLD"
         try:
             gate_job_handover_payment(
                 job, current_user or {"roles": []}, approval_token, db=None

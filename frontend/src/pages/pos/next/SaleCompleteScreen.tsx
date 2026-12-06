@@ -215,7 +215,7 @@ function SendButton({
     state === 'sending'
       ? 'Sending...'
       : state === 'sent'
-        ? 'Sent - Resend'
+        ? 'Queued - Queue again'
         : state === 'failed'
           ? 'Failed - Retry'
           : note || 'Send';
@@ -693,8 +693,10 @@ export function CompletionScreen({
             </div>
             <SendButton
               label={`WhatsApp ${cfg.docName.toLowerCase()}`}
-              // Owner rule: never pretend a message was not already sent.
-              note={autoSent ? 'Sent automatically - Resend' : undefined}
+              // Owner rule: never pretend a message was not already sent -- and
+              // never claim it WAS: the screen only knows it was queued
+              // (nothing leaves until dispatch is armed). DELIVERY-WA-WORDING.
+              note={autoSent ? 'Queued automatically - Queue again' : undefined}
               state={sends.wa_doc}
               disabled={!phone}
               title={phone ? undefined : 'This customer has no phone number on file.'}

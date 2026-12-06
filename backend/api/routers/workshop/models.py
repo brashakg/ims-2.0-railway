@@ -176,9 +176,10 @@ class StatusBody(BaseModel):
     # Pickup record for the READY -> DELIVERED transition: who actually
     # collected the job (customer, relative, driver...). OPTIONAL -- a record,
     # not a gate: a delivery is never blocked on it. Ignored for any other
-    # transition.
-    picked_up_by_name: Optional[str] = None
-    picked_up_by_phone: Optional[str] = None
+    # transition. Same limits as the order's handover record
+    # (orders.delivery.HandoverDetails): this door also delivers the order.
+    picked_up_by_name: Optional[str] = Field(None, max_length=120)
+    picked_up_by_phone: Optional[str] = Field(None, max_length=20)
     # CREDIT_DELIVERY approval token for the -> DELIVERED transition when the
     # linked order still carries a balance and the caller is not a manager
     # (owner ruling: credit delivery is PIN-gated). Same token the Orders

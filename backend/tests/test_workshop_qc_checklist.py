@@ -146,6 +146,7 @@ class FakeRepo:
         notes: str = None,
         picked_up_by_name: str = None,
         picked_up_by_phone: str = None,
+        expected_status: str = None,  # the real repo's CAS kwarg (not modelled here)
     ) -> bool:
         self._status_updated.append((job_id, status))
         pickup = {}
@@ -174,6 +175,7 @@ class FakeRepo:
         checklist_items=None,
         waived=False,
         waive_reason=None,
+        expected_status=None,
     ) -> bool:
         target = "READY" if (passed or waived) else "QC_FAILED"
         qc_fields: Dict[str, Any] = {

@@ -6,6 +6,7 @@
 // and the QC gate wiring are unchanged - the backend remains the authority.
 // NO MOCK DATA - All data from API
 
+import { canConfirmFitting as canConfirmFittingFor } from '../orders/handoverRoles';
 import { useState, useEffect } from 'react';
 import { canonicalCategory } from '../../utils/categoryNormalize';
 import type { JobStatus, JobPriority } from '../../types';
@@ -70,11 +71,7 @@ export function useWorkshopPage() {
   // a SALES act, so workshop staff are deliberately absent from this list.
   const [fittingJob, setFittingJob] = useState<Job | null>(null);
   const [fittingSaving, setFittingSaving] = useState(false);
-  const FITTING_ROLES = [
-    'SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER',
-    'SALES_STAFF', 'SALES_CASHIER', 'CASHIER',
-  ];
-  const canConfirmFitting = FITTING_ROLES.includes(user?.activeRole || '');
+  const canConfirmFitting = canConfirmFittingFor(user);
 
   const handleFittingSave = async (jobId: string, value: LensFittingFormValue) => {
     setFittingSaving(true);
@@ -290,8 +287,10 @@ const loadJobs = async () => {
         newStatus === 'DELIVERED' && pickupName.trim()
           ? { picked_up_by_name: pickupName.trim() }
           : undefined;
-      await workshopApi.updateJobStatus(jobId, newStatus, undefined, pickup);
+      const res: any = await workshopApi.updateJobStatus(jobId, newStatus, undefined, pickup);
       toast.success(`Job status updated to ${newStatus}`);
+      // The job moved but its customer order could not follow (server says why).
+      if (res?.order_warning) toast.warning(res.order_warning);
       setPickupName('');
       setSelectedJob(null);
       await loadJobs();
@@ -374,6 +373,10 @@ const loadJobs = async () => {
             : 'QC failed — job flagged for rework',
         );
       }
+      // The customer order could not follow the job (or was pulled back off
+      // the pickup queue): the server says why. Without this the counter
+      // cannot find an order the bench was just told is ready.
+      if ((res as any)?.order_warning) toast.warning((res as any).order_warning);
       setQcModalJob(null);
       setSelectedJob(null);
       await loadJobs();

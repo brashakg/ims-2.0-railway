@@ -155,6 +155,7 @@ class _StatusRepo:
         checklist_items=None,
         waived=False,
         waive_reason=None,
+        expected_status=None,
     ):
         self._job.update({"qc_passed": passed, "qc_waived": waived})
         return self.update_status(job_id, "READY" if (passed or waived) else "QC_FAILED", by_user)
