@@ -261,6 +261,38 @@ describe('payslips: the incentive is an earnings line and the gross includes it'
     expect(row('Incentive')).toBe('Incentive₹100');
     expect(row('Gross Salary')).toBe('Gross Salary₹20,100');
     expect(row('Net Pay')).toBe('Net Pay₹20,000');
+    // No other allowances on this slip: no empty row for them.
+    expect(screen.queryByText('Other Allowances')).not.toBeInTheDocument();
+  });
+
+  // DEC05 residual (r3): special 2,000 AND other 500 are both earnings; the
+  // other 500 used to be dropped, so the rows fell 500 short of gross.
+  it('special 2,000 and other allowances 500 are separate rows that add up to gross', async () => {
+    const OTH = {
+      payslip: {
+        ...PAYSLIP.payslip, status: 'PAID',
+        breakdown: {
+          ...PAYSLIP.payslip.breakdown, basic: 15000, hra: 5000, conveyance: 0, medical: 0,
+          special_allowance: 2000, other_allowances: 500, incentive: 0,
+          gross_salary: 22500, pf_employee: 0, professional_tax: 0, tds: 0, advance_deduction: 0,
+          total_deductions: 0, net_pay: 22500,
+        },
+      },
+    };
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: OTH };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    const row = (label: string) => (screen.getByText(label).parentElement as HTMLElement).textContent;
+    expect(await screen.findByText('Other Allowances')).toBeInTheDocument();
+    expect(row('Special Allowance')).toBe('Special Allowance₹2,000');
+    expect(row('Other Allowances')).toBe('Other Allowances₹500');
+    expect(row('Gross Salary')).toBe('Gross Salary₹22,500');
   });
 });
 

@@ -115,6 +115,12 @@ export function PayslipsSection() {
                     <span className="text-gray-600">Special Allowance</span>
                     <span className="text-gray-900">₹{(payslip.breakdown.special_allowance ?? 0).toLocaleString()}</span>
                   </div>
+                  {!!payslip.breakdown.other_allowances && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-600">Other Allowances</span>
+                      <span className="text-gray-900">₹{payslip.breakdown.other_allowances.toLocaleString()}</span>
+                    </div>
+                  )}
                   {payslip.breakdown.incentive != null && (
                     <div className="flex justify-between">
                       <span className="text-gray-600">Incentive</span>

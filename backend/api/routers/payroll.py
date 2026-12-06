@@ -716,7 +716,10 @@ def _flatten_payroll_row(record: dict) -> dict:
     hra = float(earn.get("hra", 0))
     conveyance = float(earn.get("conveyance", 0))
     medical = float(earn.get("medical", 0))
-    special = float(earn.get("special_allowance", 0) or earn.get("other_allowances", 0))
+    # Two separate earnings, both inside gross: taking special OR other lost
+    # one of them from the itemised payslip (DEC05 residual, r3).
+    special = float(earn.get("special_allowance", 0) or 0)
+    other = float(earn.get("other_allowances", 0) or 0)
     # A stored 0 is a real figure (a month spent on unpaid leave earns 0), so
     # fall back only when the key is MISSING -- `or` turned 0 into full gross.
     earned_gross = earn.get("earned_gross")
@@ -751,7 +754,8 @@ def _flatten_payroll_row(record: dict) -> dict:
         "hra": hra,
         "conveyance": conveyance,
         "medical": medical,
-        "allowances": conveyance + medical + special,
+        "allowances": conveyance + medical + special + other,
+        "other_allowances": other,
         "incentive": incentive,
         "gross_salary": gross,
         "pf_employee": pf_emp,
@@ -769,6 +773,7 @@ def _flatten_payroll_row(record: dict) -> dict:
             "conveyance": conveyance,
             "medical": medical,
             "special_allowance": special,
+            "other_allowances": other,
             "incentive": incentive,
             "gross_salary": gross,
             "pf_employee": pf_emp,

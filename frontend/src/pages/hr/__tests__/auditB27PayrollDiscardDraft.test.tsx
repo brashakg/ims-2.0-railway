@@ -143,3 +143,41 @@ describe('b27 hunt: Payroll Run never shows a failed register read as "No payrol
     expect(await screen.findByText('ZZ EMP-D')).toBeInTheDocument();
   });
 });
+
+// DEC05 residual (r3): the Payroll Run payslip modal lists other allowances,
+// which the engine counts in gross; it used to drop them from the earnings.
+describe('Payroll Run payslip: other allowances are an earnings line', () => {
+  const earnings = (other: number) => ({
+    basic: 15000, hra: 5000, conveyance: 0, medical: 0, special_allowance: 2000,
+    other_allowances: other, full_gross: 22000 + other, earned_gross: 22000 + other,
+    incentive: 0, total_earnings: 22000 + other,
+  });
+  const withSlip = (other: number) => ({
+    ...row('EMP-P', 'PAID'),
+    breakdown: {
+      earnings: earnings(other),
+      deductions: { pf_employee: 0, esi_employee: 0, professional_tax: 0, tds: 0,
+        advance_recovery: 0, total_deductions: 0 },
+      employer_contributions: {}, net_pay: 22000 + other,
+    },
+  });
+  const openSlip = async () => {
+    const tr = await registerRow('ZZ EMP-P');
+    fireEvent.click(within(tr).getByRole('button', { name: 'Payslip' }));
+    return (label: string) => (screen.getByText(label).parentElement as HTMLElement).textContent;
+  };
+
+  it('special 2,000 + other 500 are separate rows; total 22,500', async () => {
+    payrollApi.listRunRows.mockResolvedValue({ rows: [withSlip(500)], total: 1, totals: {} });
+    const line = await openSlip();
+    expect(line('Special')).toBe('Special₹2,000');
+    expect(line('Other allowances')).toBe('Other allowances₹500');
+  });
+
+  it('no other allowances: no empty row', async () => {
+    payrollApi.listRunRows.mockResolvedValue({ rows: [withSlip(0)], total: 1, totals: {} });
+    const line = await openSlip();
+    expect(line('Special')).toBe('Special₹2,000');
+    expect(screen.queryByText('Other allowances')).not.toBeInTheDocument();
+  });
+});

@@ -181,6 +181,50 @@ def test_flatten_gross_without_total_earnings_adds_the_incentive():
     assert _flatten_payroll_row(lwp)["gross_salary"] == 0
 
 
+def test_flatten_lists_special_and_other_allowances_separately():
+    """DEC05 residual (r3): the engine stores special_allowance AND
+    other_allowances as separate prorated earnings and both count toward
+    gross. The flat row used to take special OR other, so special 2,000 +
+    other 500 lost the 500 (the itemised rows fell 500 short of gross), and
+    special 0 + other 500 showed the 500 under the 'Special' label."""
+    from api.routers.payroll import _flatten_payroll_row
+    from api.services.payroll_engine import compute_payroll
+    bd = compute_payroll(
+        {"employee_id": "emp-001", "basic": 15000, "hra": 5000,
+         "conveyance": 1000, "medical": 500, "special_allowance": 2000,
+         "other_allowances": [{"name": "Shift", "amount": 500}],
+         "pf_applicable": False, "esi_applicable": False, "pt_applicable": False},
+        month=11, year=2026,
+    )
+    flat = _flatten_payroll_row({"payroll_id": "pr-oth", "employee_id": "emp-001",
+                                 "status": "PAID", "breakdown": bd})
+    out = flat["breakdown"]
+    assert out["special_allowance"] == 2000
+    assert out["other_allowances"] == 500
+    assert flat["other_allowances"] == 500
+    # Every itemised earning adds up to the gross shown.
+    items = ("basic", "hra", "conveyance", "medical", "special_allowance",
+             "other_allowances", "incentive")
+    assert sum(out[k] for k in items) == out["gross_salary"] == 24000
+    # Salary sheet / CSV: Basic + HRA + Allow. + Incentive = Gross.
+    assert (flat["basic"] + flat["hra"] + flat["allowances"] + flat["incentive"]
+            == flat["gross_salary"])
+    assert flat["allowances"] == 1000 + 500 + 2000 + 500
+
+    # Other allowances only: the 500 is NOT labelled special.
+    bd2 = compute_payroll(
+        {"employee_id": "emp-001", "basic": 15000, "hra": 5000,
+         "other_allowances": [{"name": "Shift", "amount": 500}],
+         "pf_applicable": False, "esi_applicable": False, "pt_applicable": False},
+        month=11, year=2026,
+    )
+    out2 = _flatten_payroll_row({"payroll_id": "pr-oth2", "employee_id": "emp-001",
+                                 "status": "PAID", "breakdown": bd2})["breakdown"]
+    assert out2["special_allowance"] == 0
+    assert out2["other_allowances"] == 500
+    assert sum(out2[k] for k in items) == out2["gross_salary"] == 20500
+
+
 def test_flatten_gross_is_zero_for_a_month_of_unpaid_leave():
     """A month spent entirely on unpaid leave earns 0. The engine stores
     total_earnings 0.0 and earned_gross 0.0; a stored 0 is a figure, not a

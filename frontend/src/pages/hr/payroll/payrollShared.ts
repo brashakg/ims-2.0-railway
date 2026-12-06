@@ -25,6 +25,8 @@ interface SalaryBreakdown {
   conveyance: number;
   medical: number;
   special_allowance: number;
+  /** Other (named) allowances, part of gross. Absent on an old flat row. */
+  other_allowances?: number;
   /** Earned incentive for the month; gross_salary already includes it. Absent
    *  on a payslip from the old salary writer. */
   incentive?: number;
