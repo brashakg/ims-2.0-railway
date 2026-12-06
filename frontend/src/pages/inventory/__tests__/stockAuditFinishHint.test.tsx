@@ -11,6 +11,8 @@ vi.mock('../../../services/api', () => ({
           created_at: '2026-12-05T05:14:43', items_counted: 3 },
         { count_id: 'C2', audit_number: 'AUD-2', status: 'in_progress', category: 'All',
           created_at: '2026-12-05T05:14:43', items_counted: 0 },
+        { count_id: 'C3', audit_number: 'AUD-3', status: 'in_progress', category: 'FRAMES', zone: 'Wall A',
+          created_at: '2026-12-05T05:14:43', items_counted: 1 },
       ],
     })),
   },
@@ -32,6 +34,7 @@ describe('an open stock count, before Finish', () => {
     expect(hints.map((h) => h.textContent)).toEqual([
       "Scope: category FRAMES. Finish closes the count and shows coverage and what didn't match; it moves no stock.",
       "Scope: whole shop. Finish closes the count and shows coverage and what didn't match; it moves no stock.",
+      "Scope: category FRAMES. Finish closes the count and shows coverage and what didn't match; it moves no stock. Labelled zone Wall A: a zone count can never be written off.",
     ]);
   });
 });

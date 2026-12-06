@@ -313,8 +313,10 @@ describe('a damaged piece, inline on its row', () => {
     const draft = screen.getByTestId('receipt-draft-return');
     expect(within(draft).getByRole('link', { name: 'VR-GRN-G-NEW-0' })).toHaveAttribute(
       'href', '/purchase/vendor-returns?return_id=VR-GRN-G-NEW-0');
-    expect(draft).toHaveTextContent(/A draft return is not a posted credit/);
-    expect(screen.getByText(/Next, Accounts: book the vendor's bill .* for the 3 accepted piece\(s\) only/)).toBeInTheDocument();
+    expect(draft).toHaveTextContent(/A draft return is not a posted credit and records no money/);
+    expect(draft).not.toHaveTextContent(/owes/);
+    // No count in the money instruction: units_added is this attempt only.
+    expect(screen.getByText("Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.")).toBeInTheDocument();
   });
 
   it('prints the red DO NOT SHELVE label for the quarantined piece through the one quarantine-label door', async () => {

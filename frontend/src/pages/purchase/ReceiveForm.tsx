@@ -29,6 +29,7 @@ import { getErrorDetail, getErrorMessage } from '../../utils/errorHandler';
 import { AttachmentZone } from './AttachmentZone';
 import { SupplierFormModal } from './SupplierFormModal';
 import { heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
+import { DraftReturnNote } from './DraftReturnNote';
 import {
   creditClosed,
   expiryWarning,
@@ -532,7 +533,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               ? 'Sent to accounts: a task to book this bill (GST credit only from a GST-registered dealer).'
               : kind === 'DELIVERY_CHALLAN'
                 ? "Accounts match the vendor's invoice to this challan when it arrives."
-                : `Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the ${Number(acc?.units_added ?? 0)} accepted piece(s) only.`,
+                : "Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.",
           creditLines: creditLines(),
           returnIds: Array.isArray(acc?.rejection_return_ids) ? (acc?.rejection_return_ids as unknown[]).map(String) : [],
         },
@@ -605,23 +606,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
                 s.accounts
               )}
             </p>
-            {s.quarantined > 0 && (
-              <p className="text-sm" style={{ color: 'var(--ink-3)' }} data-testid="receipt-draft-return">
-                {s.returnIds.length > 0 && (
-                  <>
-                    Draft supplier return{s.returnIds.length === 1 ? '' : 's'}:{' '}
-                    {s.returnIds.map((id, i) => (
-                      <span key={id}>
-                        {i > 0 && ', '}
-                        <Link className="underline mono" to={`/purchase/vendor-returns?return_id=${encodeURIComponent(id)}`}>{id}</Link>
-                      </span>
-                    ))}
-                    .{' '}
-                  </>
-                )}
-                A draft return is not a posted credit: the supplier owes nothing for these pieces until Accounts confirm its debit note.
-              </p>
-            )}
+            {s.quarantined > 0 && <DraftReturnNote returnIds={s.returnIds} />}
             {s.creditLines.length > 0 && (
               <p className="text-sm" style={{ color: 'var(--ink-3)' }}>
                 Credit asked for {s.creditLines.join(', ')}: those pieces are closed off the{' '}

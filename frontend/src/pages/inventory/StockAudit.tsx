@@ -317,8 +317,9 @@ export function StockAudit() {
                     {audit.created_by_name ? ` by ${audit.created_by_name}` : ''} · {audit.items_counted} SKUs counted
                   </div>
                   <div className="s" data-testid="count-finish-hint">
-                    Scope: {audit.zone ? `zone ${audit.zone}` : audit.category && audit.category !== 'All' ? `category ${audit.category}` : 'whole shop'}.
+                    Scope: {audit.category && audit.category !== 'All' ? `category ${audit.category}` : 'whole shop'}.
                     {' '}Finish closes the count and shows coverage and what didn't match; it moves no stock.
+                    {audit.zone?.trim() && ` Labelled zone ${audit.zone.trim()}: a zone count can never be written off.`}
                   </div>
                 </div>
                 <span className="flex-1" />

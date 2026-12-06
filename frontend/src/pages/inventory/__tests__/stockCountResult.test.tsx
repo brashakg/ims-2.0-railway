@@ -161,7 +161,7 @@ describe('review round 1', () => {
   it('UXP-10: before the request it says scope, coverage, missing vs counted-zero vs not counted, and that a request moves no stock', async () => {
     auth.role = 'STORE_MANAGER';
     box.doc = {
-      ...DOC, coverage_percentage: 95.83, write_off_allowed: true,
+      ...DOC, coverage_percentage: 95.83, write_off_allowed: true, none_found_min_coverage_pct: 90,
       variances: [...DOC.variances, { product_id: 'P2', product_name: 'Oakley', sku: 'OK1', typed_quantity: 0,
         missing_units: [{ unit_id: 'u2', barcode: 'BV00000OK001' }] }],
       none_found: [{ product_id: 'P9', product_name: 'Carrera 5003', sku: 'C5003',
@@ -172,18 +172,39 @@ describe('review round 1', () => {
     expect(summary).toHaveTextContent('Scope: whole shop. Coverage: 95.83% (46 of 48 styles counted).');
     expect(summary).toHaveTextContent('Confirmed missing: 2 pieces of styles that were counted (1 style counted as zero).');
     expect(summary).toHaveTextContent('Not counted: 2 styles, 1 piece on our books with nothing found.');
-    expect(summary).toHaveTextContent(/Only an admin can write these off, with a second confirmation/);
+    expect(summary).toHaveTextContent(/Only an admin can write these off, with a second confirmation, and only because the count covered at least 90% of the styles/);
     expect(summary).toHaveTextContent('Sending to the admin moves no stock');
     // The button itself and its count are unchanged (S1).
     expect(screen.getByText('Send 3 pieces to admin for write-off')).toBeInTheDocument();
   });
 
-  it('UXP-10: a zone count names its scope as never written off; an admin is not told about a request', async () => {
+  it('UXP-10: a zone count is scoped to its category (the zone is a label), never written off, and its shortfall is not "confirmed"', async () => {
     auth.role = 'ADMIN';
-    box.doc = { ...DOC, zone: 'Wall A', write_off_allowed: false, coverage_percentage: null };
+    box.doc = { ...DOC, zone: 'Wall A', category: 'FRAMES', write_off_allowed: false, coverage_percentage: 95.83 };
     renderAt();
     const summary = await screen.findByTestId('count-request-summary');
-    expect(summary).toHaveTextContent('Scope: zone Wall A (a zone count is shown, never written off). Coverage: unknown.');
+    expect(summary).toHaveTextContent(
+      'Scope: category FRAMES (labelled zone Wall A: nothing from a zone count can be written off). Coverage: 95.83% (46 of 48 styles counted).');
+    expect(summary).toHaveTextContent(
+      'Short against the category FRAMES: 1 piece of styles that were counted (not confirmed missing: pieces kept outside the zone show here too).');
+    expect(summary).not.toHaveTextContent(/Confirmed missing/);
     expect(summary).not.toHaveTextContent('moves no stock');
+  });
+
+  it('UXP-10: a 50% count explains the floor before include-none-found; the missing-only write-off stays', async () => {
+    auth.role = 'ADMIN';
+    box.doc = {
+      ...DOC, coverage_percentage: 50, products_counted: 24, products_expected: 48, products_missed: 24,
+      write_off_allowed: true, none_found_min_coverage_pct: 90,
+      none_found: [{ product_id: 'P9', product_name: 'Carrera 5003', sku: 'C5003',
+        missing_units: [{ unit_id: 'u9', barcode: 'BV00000NF001' }] }],
+    };
+    renderAt();
+    const summary = await screen.findByTestId('count-request-summary');
+    expect(summary).toHaveTextContent(
+      'This count covered 50% of the styles, below the 90% floor Superadmin sets: these cannot be written off from it.');
+    expect(summary).toHaveTextContent(/the confirmed missing pieces can still be written off on their own/);
+    expect(screen.getByText(/pieces of styles with nothing found/).closest('button')).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Write off these 1 piece$/ })).toBeEnabled();
   });
 });

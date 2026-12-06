@@ -12,6 +12,7 @@ import { vendorsApi } from '../../services/api/inventory';
 import { useToast } from '../../context/ToastContext';
 import { PurchaseStatusChip } from '../../components/purchase/PurchaseStatusChip';
 import { heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
+import { DraftReturnNote } from './DraftReturnNote';
 
 interface WaitingRow {
   grn_id: string;
@@ -41,6 +42,9 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
   const [busy, setBusy] = useState<string | null>(null);
   // A failed read must not hide receipts that hold no stock yet.
   const [failed, setFailed] = useState(false);
+  // UXP-08: a receipt finished here that rejected pieces keeps its draft
+  // supplier return(s) on screen (a toast alone has no link and fades).
+  const [handoff, setHandoff] = useState<{ grnNumber: string; returnIds: string[] } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -107,6 +111,9 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
         return;
       }
       reportGrnAccept(toast, g.grn_number, res);
+      setHandoff((res?.quarantined_units ?? 0) > 0
+        ? { grnNumber: g.grn_number, returnIds: Array.isArray(res?.rejection_return_ids) ? res.rejection_return_ids.map(String) : [] }
+        : null);
       onAccepted(g.grn_id, g.grn_number);
     }, `Failed to accept GRN ${g.grn_number}`);
 
@@ -152,9 +159,17 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
       </div>
     );
   }
-  if (rows.length === 0) return null;
+  const handoffNote = handoff && (
+    <div className="card mb-4" style={{ padding: 16 }} data-testid="receipt-handoff">
+      <p className="text-sm font-medium">{handoff.grnNumber}: rejected pieces are in quarantine.</p>
+      <DraftReturnNote returnIds={handoff.returnIds} />
+    </div>
+  );
+  if (rows.length === 0) return handoffNote || null;
 
   return (
+    <>
+    {handoffNote}
     <div className="card border-amber-200 bg-amber-50/40 mb-4" style={{ padding: 16 }} data-testid="receipts-waiting">
       <div className="flex items-center gap-2 mb-2">
         <AlertCircle className="w-4 h-4 text-amber-600" />
@@ -203,5 +218,6 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
         ))}
       </div>
     </div>
+    </>
   );
 }

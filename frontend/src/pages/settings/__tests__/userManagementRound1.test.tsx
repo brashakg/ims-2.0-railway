@@ -14,6 +14,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 let currentRoles: string[] = [];
 let listed: Record<string, unknown>[] | Error = [];
 const updateUser = vi.fn();
+const createUser = vi.fn();
 
 const OPTIONS = {
   schema_version: 1,
@@ -39,7 +40,7 @@ vi.mock('../../../services/api', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   adminUserApi: {
     getUsers: () => (listed instanceof Error ? Promise.reject(listed) : Promise.resolve(listed)),
-    createUser: vi.fn(),
+    createUser: (...a: unknown[]) => createUser(...a),
     updateUser: (...a: unknown[]) => updateUser(...a),
     resetPassword: vi.fn(),
     setPassword: vi.fn(),
@@ -188,5 +189,22 @@ describe('UXP-14: the Add User password says what kind of password it is and who
     expect(pw).toHaveAccessibleDescription(/not asked to change it/);
     expect(pw).toHaveAccessibleDescription(/Staff Onboarding/);
     expect(pw).toHaveAccessibleDescription(/an Admin or Superadmin resets it here/);
+    expect(pw).toHaveAccessibleDescription(/At least 8 characters/);
+  });
+
+  it('a password under 8 characters is refused, never swapped for a default the Admin did not type', async () => {
+    currentRoles = ['ADMIN'];
+    createUser.mockReset();
+    page();
+    fireEvent.click(await screen.findByRole('button', { name: /Add User/i }));
+    fireEvent.change(screen.getByLabelText('Username *'), { target: { value: 'short.pw' } });
+    fireEvent.change(screen.getByLabelText('Full Name *'), { target: { value: 'Short Pw' } });
+    fireEvent.change(screen.getByLabelText('Email *'), { target: { value: 'short@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password *'), { target: { value: 'abc123' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Sales Staff' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create User' }));
+    expect(await screen.findByText('The password must be at least 8 characters.')).toBeInTheDocument();
+    expect(createUser).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Password *')).toHaveValue('abc123');
   });
 });

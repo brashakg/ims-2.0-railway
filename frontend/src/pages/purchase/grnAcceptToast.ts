@@ -9,6 +9,13 @@
 // only a line waiting to be catalogued goes on the shelf by itself, once its
 // product is finished (R1-91, R1-96).
 
+/** UXP-08: the one wording for a receipt's draft supplier return, on every
+ *  accept door. It promises no credit: a 'replacement' draft is owed pieces,
+ *  not money, and supplier credit is recorded only when it is issued. */
+export const DRAFT_RETURN_NOT_CREDIT =
+  'A draft return is not a posted credit and records no money. Next, on Vendor Returns, confirm replacement ' +
+  'or credit; Accounts price it before any note is issued.';
+
 export interface GrnAcceptResult {
   units_added?: number;
   quarantined_units?: number;
@@ -32,7 +39,7 @@ export function reportGrnAccept(
   const units = res?.units_added ?? fallbackUnits;
   const rejected = res?.quarantined_units ?? 0;
   const quarantineSummary = rejected > 0
-    ? ` · ${rejected} rejected unit(s) quarantined; draft returns for Accounts review`
+    ? ` · ${rejected} rejected unit(s) quarantined on a draft supplier return (not a posted credit)`
     : '';
   if (res?.grn_status === 'PARTIALLY_ACCEPTED') {
     const held = heldLinesSummary(res.unresolved_lines);

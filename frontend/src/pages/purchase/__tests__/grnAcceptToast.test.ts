@@ -20,7 +20,7 @@ describe('reportGrnAccept on a held receipt', () => {
     const msg = String(t.success.mock.calls[0][0]);
     expect(msg).toContain('2 units added to stock');
     expect(msg).toContain('1 rejected unit(s) quarantined');
-    expect(msg).toContain('draft returns for Accounts review');
+    expect(msg).toContain('a draft supplier return (not a posted credit)');
     expect(msg).not.toMatch(/note (raised|issued)/i);
   });
   it('a line held for the catalogue: it goes on the shelf by itself once finished', () => {

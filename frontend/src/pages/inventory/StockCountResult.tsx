@@ -134,9 +134,10 @@ export function StockCountResult() {
   const noCost = missing.some((m) => !m.unit_cost);
   const request = doc.write_off_request;
   // UXP-10: what a request / write-off would cover, said BEFORE the button.
-  const scope = doc.zone
-    ? `zone ${doc.zone} (a zone count is shown, never written off)`
-    : doc.category && doc.category !== 'All' ? `category ${doc.category}` : 'whole shop';
+  // The expected set is the category or the whole shop; a zone is only a label.
+  const scope = doc.category && doc.category !== 'All' ? `category ${doc.category}` : 'whole shop';
+  const floor: number | null = doc.none_found_min_coverage_pct ?? null;
+  const belowFloor = floor != null && (doc.coverage_percentage == null || doc.coverage_percentage < floor);
   const countedZero = lines.filter((l) => l.typed_quantity === 0).length;
 
   const writeOff = async (includeNoneFound = false) => {
@@ -372,20 +373,24 @@ export function StockCountResult() {
         {doc.status === 'completed' && (
           <div className="text-sm space-y-1" data-testid="count-request-summary">
             <p>
-              Scope: {scope}. Coverage:{' '}
+              Scope: {scope}{zoneCount && doc.zone ? ` (labelled zone ${doc.zone}: nothing from a zone count can be written off)` : ''}. Coverage:{' '}
               {doc.coverage_percentage == null
                 ? 'unknown'
                 : `${doc.coverage_percentage}% (${doc.products_counted} of ${doc.products_expected} styles counted)`}.
             </p>
             <ul className="list-disc pl-5 space-y-0.5">
               <li>
-                Confirmed missing: {missing.length} piece{missing.length === 1 ? '' : 's'} of styles that were counted
+                {zoneCount
+                  ? `Short against the ${scope}: ${missing.length} piece${missing.length === 1 ? '' : 's'} of styles that were counted (not confirmed missing: pieces kept outside the zone show here too)`
+                  : `Confirmed missing: ${missing.length} piece${missing.length === 1 ? '' : 's'} of styles that were counted`}
                 {countedZero > 0 && ` (${countedZero} style${countedZero === 1 ? '' : 's'} counted as zero)`}.
               </li>
               <li>
                 Not counted: {doc.products_missed ?? 0} style{doc.products_missed === 1 ? '' : 's'}
                 {noneFoundPieces > 0 && `, ${noneFoundPieces} piece${noneFoundPieces === 1 ? '' : 's'} on our books with nothing found`}.
-                {noneFoundPieces > 0 && ' Only an admin can write these off, with a second confirmation, and only when the count covered enough of the styles (the floor Superadmin sets, 90% by default).'}
+                {noneFoundPieces > 0 && (belowFloor
+                  ? ` This count covered ${doc.coverage_percentage ?? 'an unknown'}% of the styles, below the ${floor}% floor Superadmin sets: these cannot be written off from it. Count the rest first; the confirmed missing pieces can still be written off on their own.`
+                  : ` Only an admin can write these off, with a second confirmation, and only because the count covered ${floor != null ? `at least ${floor}%` : 'enough'} of the styles (the floor Superadmin sets).`)}
               </li>
             </ul>
             {!canWriteOff && (
@@ -409,7 +414,7 @@ export function StockCountResult() {
                 </button>
               )}
               {noneFoundPieces > 0 && (
-                <button className="btn" disabled={busy} onClick={() => writeOff(true)}>
+                <button className="btn" disabled={busy || belowFloor} onClick={() => writeOff(true)}>
                   Write off these {missing.length} and the {noneFoundPieces} pieces of styles with nothing found
                 </button>
               )}
