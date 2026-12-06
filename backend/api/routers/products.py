@@ -3830,7 +3830,9 @@ async def get_product(product_id: str, current_user: dict = Depends(get_current_
             return mask_cost(product, current_user, "product")
         raise HTTPException(status_code=404, detail="Product not found")
 
-    return {"product_id": product_id}
+    # DB not connected: a 503, never a stub the ?edit loader takes for a real
+    # (blank) product (STORE-B9-01/CAT03).
+    raise HTTPException(status_code=503, detail="Product could not be loaded. Please try again.")
 
 
 def _family_db_or_503():

@@ -907,7 +907,7 @@ export function useQuickAddForm() {
   // `backId` = the product the list re-opens when the walk ends; `toList` =
   // go back to the list then (after a save, or when the form holds nothing).
   const goNext = useCallback(
-    async (stash: ReviewQueueStash, at: number, backId: string, toList: boolean) => {
+    async (stash: ReviewQueueStash, at: number, backId: string, toList: boolean, failedId?: string) => {
       setEditBusy(true);
       let ids = stash.ids;
       let total = stash.total;
@@ -939,6 +939,13 @@ export function useQuickAddForm() {
         toast.info('That was the last product in this list.');
         if (toList) navigate(editListAddress(stash, backId));
         else setEditBusy(false);
+        return;
+      }
+      if (nextId === failedId) {
+        // The list still names the product that just 404'd: the address would
+        // not change, the load would never re-run and an empty Add Product
+        // would sit there (STORE-B9-01). Say so, lastingly, instead.
+        setEditLoadError({ id: failedId, notFound: true });
         return;
       }
       writeReviewQueue({ ...stash, ids, total, index: at + 1 }, EDIT_QUEUE_KEY);
@@ -1803,7 +1810,7 @@ export function useQuickAddForm() {
           const after = stash && at >= 0 ? removeFromReviewQueue(editId, EDIT_QUEUE_KEY) : null;
           if (stash && after) {
             forwarded = true;
-            await goNext(after, at - 1, stash.ids[at - 1] ?? editId, true);
+            await goNext(after, at - 1, stash.ids[at - 1] ?? editId, true, editId);
           } else {
             // Not walking: a lasting panel in place of the form (QuickAddPage).
             setEditLoadError({ id: editId, notFound });

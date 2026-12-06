@@ -13,6 +13,7 @@ import { useToast } from '../../context/ToastContext';
 import { formatDateTimeIST } from '../../utils/datetime';
 import clsx from 'clsx';
 import { getErrorMessage, getErrorStatus } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../settings/SettingsLoadError';
 
 interface Entry {
   entry_id: string; type: string; amount: number; delta: number;
@@ -53,6 +54,9 @@ export function StoreCreditLedgerCard({ customerId }: { customerId: string }) {
   const [balance, setBalance] = useState(0);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
+  // An unreadable ledger is UNKNOWN (with Retry), never Rs 0 / "No credit
+  // history" over a balance that may be real (STORE-B11-01).
+  const [loadFailed, setLoadFailed] = useState(false);
   const [mode, setMode] = useState<Mode | null>(null);
   const [amount, setAmount] = useState('');
   const [reason, setReason] = useState('');
@@ -85,6 +89,7 @@ export function StoreCreditLedgerCard({ customerId }: { customerId: string }) {
     setLoading(true);
     try {
       const r = await customerApi.getStoreCreditLedger(customerId);
+      setLoadFailed(false);
       setBalance(r.balance || 0);
       setEntries(r.entries || []);
       // A kept key whose line the ledger shows FINAL (landed, or voided)
@@ -96,7 +101,7 @@ export function StoreCreditLedgerCard({ customerId }: { customerId: string }) {
       }
       return r.entries || [];
     } catch {
-      /* fail-soft: leave empty */
+      setLoadFailed(true);
       return null;
     } finally {
       setLoading(false);
@@ -167,7 +172,7 @@ export function StoreCreditLedgerCard({ customerId }: { customerId: string }) {
         <h3 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
           <Wallet className="w-4 h-4" /> Store credit
         </h3>
-        <span className="text-lg font-bold text-emerald-700">{fc(balance)}</span>
+        <span className="text-lg font-bold text-emerald-700">{loadFailed ? 'Unknown' : fc(balance)}</span>
       </div>
 
       {canEdit && (
@@ -191,7 +196,7 @@ export function StoreCreditLedgerCard({ customerId }: { customerId: string }) {
             <button onClick={() => setMode('issue')} className="px-3 py-1.5 text-xs rounded-md bg-emerald-600 text-white inline-flex items-center gap-1 hover:bg-emerald-700">
               <Plus className="w-3.5 h-3.5" /> Issue
             </button>
-            <button onClick={() => setMode('redeem')} disabled={balance <= 0}
+            <button onClick={() => setMode('redeem')} disabled={loadFailed || balance <= 0}
               className="px-3 py-1.5 text-xs rounded-md bg-gray-100 text-gray-700 inline-flex items-center gap-1 hover:bg-gray-200 disabled:opacity-50">
               <Minus className="w-3.5 h-3.5" /> Redeem
             </button>
@@ -201,6 +206,8 @@ export function StoreCreditLedgerCard({ customerId }: { customerId: string }) {
 
       {loading ? (
         <div className="py-6 text-center"><Loader2 className="w-5 h-5 animate-spin text-gray-400 mx-auto" /></div>
+      ) : loadFailed ? (
+        <SettingsLoadError message="Store credit could not be loaded." onRetry={() => { load(); }} />
       ) : entries.length === 0 ? (
         <p className="text-sm text-gray-400 py-2">No credit history.</p>
       ) : (
