@@ -41,7 +41,12 @@ def _order_item_kind(it: dict) -> str:
 def _order_needs_fitting(order: dict) -> bool:
     """A spectacle job needs the lab/workshop when it has a lens to grind, or a
     frame paired with a prescription. Accessory / watch / contact-lens-box /
-    service- or eye-test-only orders do NOT."""
+    service- or eye-test-only orders do NOT.
+
+    The till's own rule (submitOrder.needsWorkshopJob: an Rx on the bill plus a
+    frame or lens line) is what makes a sale a 'prescription_order', and a
+    frame-only Rx sale billed before the till sent the Rx on its frame line
+    carries that Rx nowhere else -- so the order type counts as the Rx."""
     items = [it for it in order.get("items") or [] if isinstance(it, dict)]
     has_lens = any(
         _order_item_kind(it) in _WORKSHOP_LENS_TYPES or it.get("lens_details")
@@ -50,10 +55,28 @@ def _order_needs_fitting(order: dict) -> bool:
     if has_lens:
         return True
     has_frame = any(_order_item_kind(it) in _WORKSHOP_FRAME_TYPES for it in items)
-    has_rx = bool(order.get("prescription_id")) or any(
-        it.get("prescription_id") for it in items
+    has_rx = (
+        bool(order.get("prescription_id"))
+        or any(it.get("prescription_id") for it in items)
+        or str(order.get("order_type") or "").strip().lower() == "prescription_order"
     )
     return bool(has_frame and has_rx)
+
+
+def order_lacks_live_job(order: dict) -> bool:
+    """THE "needs the lab but has no job to QC" answer, for POST /ready and the
+    Orders read flag alike: the order needs fitting and none of its linked jobs
+    is live -- there is none (its auto-create failed) or every one is CANCELLED
+    (the QC gate skips a cancelled job, so it would pass un-QC'd)."""
+    if not _order_needs_fitting(order):
+        return False
+    from ..workshop.gates import linked_jobs
+
+    return not any(
+        str(j.get("status") or "").strip().upper() not in ("CANCELLED", "CANCELED")
+        for j in linked_jobs(order)
+        if isinstance(j, dict)
+    )
 
 
 def _ensure_workshop_job_for_order(

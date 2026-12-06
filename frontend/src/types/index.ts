@@ -399,8 +399,9 @@ export interface Order {
   tracking_token?: string;
   /** The order's workshop job (snake-case on the wire, set by ensure_workshop_job). */
   workshop_job_id?: string | null;
-  /** Does this order need the lab (server's _order_needs_fitting)? */
-  needsWorkshopJob?: boolean;
+  /** Would /ready refuse it for want of a live workshop job (server's
+   *  order_lacks_live_job: needs the lab, and no job or only a cancelled one)? */
+  needsWorkshopJobFirst?: boolean;
   /** Online orders: the delivery address typed at checkout (Shopify field
    *  names, kept as stored). */
   shippingAddress?: ShippingAddress | null;

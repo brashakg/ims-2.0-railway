@@ -164,23 +164,28 @@ describe('Orders detail: Mark ready', () => {
   // Residual r3: an order that needs the lab with NO workshop job would pass
   // /ready's linked-job QC gate un-QC'd. The server refuses it; the screen
   // never offers it.
-  it('a lens order with no workshop job shows Mark ready disabled and never calls the server', async () => {
+  it.each([
+    ['no workshop job', null],
+    // Residual rr4: its only job was CANCELLED -- the pointer is still set, but
+    // the QC gate skips a cancelled job, so the server says it needs one first.
+    ['only a cancelled workshop job', 'J-cancelled'],
+  ])('a lens order with %s shows Mark ready disabled and never calls the server', async (_label, jobId) => {
     currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
-    const jobless = { ...row, needsWorkshopJob: true, workshop_job_id: null };
+    const jobless = { ...row, needsWorkshopJobFirst: true, workshop_job_id: jobId };
     getOrder.mockResolvedValue(jobless);
     getOrders.mockResolvedValue({ orders: [jobless] });
     await openOrderDetail();
     const button = await screen.findByRole('button', { name: /^mark ready$/i });
     expect(button).toBeDisabled();
-    expect(button.getAttribute('title')).toMatch(/create the workshop job first/);
+    expect(button.getAttribute('title')).toMatch(/no live workshop job/);
     fireEvent.click(button);
     await new Promise((r) => setTimeout(r, 20));
     expect(markReady).not.toHaveBeenCalled();
   });
 
-  it('a no-lens order with no job (needsWorkshopJob false) keeps Mark ready enabled', async () => {
+  it('a no-lens order with no job (needsWorkshopJobFirst false) keeps Mark ready enabled', async () => {
     currentUser = { id: 'u-c', activeRole: 'CASHIER', roles: ['CASHIER'], activeStoreId: 'S1' };
-    const noLens = { ...row, needsWorkshopJob: false, workshop_job_id: null };
+    const noLens = { ...row, needsWorkshopJobFirst: false, workshop_job_id: null };
     getOrder.mockResolvedValue(noLens);
     getOrders.mockResolvedValue({ orders: [noLens] });
     await openOrderDetail();

@@ -22,8 +22,12 @@ export function mapCategory(cat: string): string {
 }
 
 /** THE order lines the till sends -- to create the order AND to price it, so
- *  the quote is always for exactly the lines the order will carry. */
-export function orderLinesOf(cart: any[]) {
+ *  the quote is always for exactly the lines the order will carry.
+ *  `rxId` is the bill's prescription: a frame/sunglass line with no Rx of its
+ *  own carries it, so a frame-only Rx sale stores the Rx the lab fits to (the
+ *  server's _order_needs_fitting and its job creator read it there). Only lens
+ *  lines set linked_prescription_id (LensDetailsModal). */
+export function orderLinesOf(cart: any[], rxId?: string | null) {
   return (cart || []).map((item: any) => ({
     item_type: mapCategory(item.category),
     product_id: item.product_id,
@@ -37,7 +41,9 @@ export function orderLinesOf(cart: any[]) {
     unit_price: item.unit_price,
     discount_percent: item.discount_percent,
     discount_reason: item.discount_reason || undefined,
-    prescription_id: item.linked_prescription_id,
+    prescription_id:
+      item.linked_prescription_id ||
+      (rxId && ['FRAME', 'SUNGLASS'].includes(canonicalCategory(item.category)) ? rxId : undefined),
     lens_details: item.lens_details,
     item_note: item.item_note || undefined,
   }));
@@ -61,7 +67,7 @@ export function orderPayloadOf(store: any, discountApprovalId?: string | null) {
     order_type: store.sale_type,
     salesperson_id: store.salesperson_id,
     salesperson_name: store.salesperson_name,
-    items: orderLinesOf(store.cart),
+    items: orderLinesOf(store.cart, store.prescription?.id),
     notes: store.cart_note || undefined,
     // Phase 6.7 — pass delivery + cart-discount fields through to backend
     delivery_date: store.delivery_date || undefined,

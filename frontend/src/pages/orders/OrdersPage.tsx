@@ -986,7 +986,7 @@ export function OrdersPage() {
                         isOnRxHold(selectedOrder)
                           ? `On ${holdLabel(selectedOrder).toLowerCase()} - clear the hold before marking it ready`
                           : needsWorkshopJobFirst(selectedOrder)
-                            ? 'Needs the lab - create the workshop job first, and pass QC, before marking it ready'
+                            ? 'Needs the lab - it has no live workshop job (none, or cancelled). Create the job and pass QC, or cancel the order'
                             : 'Put this order on the Delivery Counter queue'
                       }
                       className={clsx(

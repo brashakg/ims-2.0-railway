@@ -805,7 +805,7 @@ def test_a_lens_order_with_no_workshop_job_is_never_marked_ready(client, env):
     assert not _order(env).get("delivered_at")
     # The list/detail read tells the screen, so it never offers the button.
     got = client.get("/api/v1/orders/O-1", headers=_cashier()).json()
-    assert got["needsWorkshopJob"] is True and not got.get("workshop_job_id")
+    assert got["needsWorkshopJobFirst"] is True and not got.get("workshop_job_id")
 
 
 def test_a_no_lens_order_with_no_job_still_marks_ready(client, env):
@@ -820,4 +820,62 @@ def test_a_no_lens_order_with_no_job_still_marks_ready(client, env):
     r = client.post("/api/v1/orders/O-1/ready", headers=_cashier())
     assert r.status_code == 200, r.text
     assert _order(env)["status"] == "READY"
-    assert client.get("/api/v1/orders/O-1", headers=_cashier()).json()["needsWorkshopJob"] is False
+    assert client.get("/api/v1/orders/O-1", headers=_cashier()).json()["needsWorkshopJobFirst"] is False
+
+
+def _assert_never_handed_over(client, env):
+    r = client.post("/api/v1/orders/O-1/ready", headers=_cashier())
+    assert r.status_code == 400, r.text
+    assert "workshop job" in r.json()["detail"]
+    d = client.post("/api/v1/orders/O-1/deliver", headers=_cashier())
+    assert d.status_code == 400, d.text
+    assert _order(env)["status"] == "CONFIRMED"
+    assert not _order(env).get("delivered_at")
+    assert client.get("/api/v1/orders/O-1", headers=_cashier()).json()["needsWorkshopJobFirst"] is True
+
+
+@pytest.mark.parametrize("frame_rx", [None, "rx-1"])
+def test_a_frame_rx_order_with_no_workshop_job_is_never_marked_ready(client, env, frame_rx):
+    """Residual rr4: a Billing frame + Rx sale (no lens line) is a
+    prescription_order. Billed before the till sent the Rx on the frame line,
+    the stored order carried the Rx nowhere and passed /ready and /deliver with
+    no job and no QC. The order type counts as the Rx; the till now also
+    stores the Rx on the frame line (frame_rx)."""
+    _seed_jobless(env)
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"},
+        {"$set": {"items": [{"item_type": "FRAME", "product_id": "p-f", "quantity": 1,
+                             "unit_price": 3000.0, "item_total": 3000.0,
+                             "prescription_id": frame_rx}],
+                  "order_type": "prescription_order"}},
+    )
+    _assert_never_handed_over(client, env)
+
+
+def test_the_safety_net_makes_a_frame_rx_order_its_job_with_the_frame_rx(env):
+    """The confirm safety net uses the same rule: the missing job is created,
+    carrying the Rx the till stored on the frame line."""
+    from api.routers.orders.workshop import ensure_workshop_job
+
+    _seed_jobless(env)
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"},
+        {"$set": {"items": [{"item_type": "FRAME", "product_id": "p-f", "quantity": 1,
+                             "unit_price": 3000.0, "prescription_id": "rx-1"}],
+                  "order_type": "prescription_order"}},
+    )
+    job_id = ensure_workshop_job(_order(env), "u-test", env["jobs"], env["orders"])
+    assert job_id and _job(env, job_id)["prescription_id"] == "rx-1"
+    assert _order(env)["workshop_job_id"] == job_id
+
+
+def test_a_lens_order_whose_only_job_was_cancelled_is_never_marked_ready(client, env):
+    """Residual rr4: a cancelled job is skipped by the QC gate, so a lens order
+    whose only job a manager cancelled went READY and DELIVERED un-QC'd through
+    the Orders 'Mark ready' button (the pointer still named the job)."""
+    _seed(env, paid=3000.0, jobs=(("J-1", "PENDING"),))
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", json={"status": "CANCELLED"}, headers=_mgr())
+    assert r.status_code == 200, r.text
+    assert _job(env)["status"] == "CANCELLED" and _order(env)["status"] == "CONFIRMED"
+    assert _order(env)["workshop_job_id"] == "J-1"
+    _assert_never_handed_over(client, env)

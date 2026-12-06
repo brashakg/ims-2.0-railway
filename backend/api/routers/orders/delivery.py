@@ -84,18 +84,20 @@ async def mark_ready(order_id: str, current_user: dict = Depends(get_current_use
 
         assert_linked_job_qc_cleared(order)
 
-        # The QC gate judges LINKED jobs only, so an order that needs the lab
-        # but has NO job (its auto-create failed) would pass it un-QC'd and
-        # then deliver from READY. Same "needs the lab" rule as the job creator.
-        from .workshop import _order_needs_fitting
-        from ..workshop.gates import linked_jobs
+        # The QC gate judges LINKED, non-cancelled jobs only, so an order that
+        # needs the lab but has no live job (its auto-create failed, or its only
+        # job was cancelled) would pass it un-QC'd and then deliver from READY.
+        # Same "needs the lab" rule as the job creator and the Orders read flag.
+        from .workshop import order_lacks_live_job
 
-        if _order_needs_fitting(order) and not linked_jobs(order):
+        if order_lacks_live_job(order):
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    "This order needs the lab but has no workshop job yet. Create "
-                    "its job on the Workshop screen and pass QC before marking it ready."
+                    "This order needs the lab but has no live workshop job (none was "
+                    "created, or it was cancelled). Its lenses must pass QC on a "
+                    "workshop job before it is marked ready - create the job on the "
+                    "Workshop screen, or if its job was cancelled, cancel the order."
                 ),
             )
 

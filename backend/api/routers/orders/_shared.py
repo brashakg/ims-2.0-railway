@@ -487,11 +487,17 @@ def order_to_frontend(order: dict, user: Optional[dict] = None) -> dict:
             # Keep other fields as-is (already camelCase or no mapping needed)
             result[key] = value
 
-    # Does this order need the lab (a workshop job)? The SAME predicate the job
-    # creator and POST /ready use, so the Orders screen never re-derives it.
-    from .workshop import _order_needs_fitting
+    # Would POST /ready refuse it for want of a live workshop job? The SAME
+    # answer /ready gives (order_lacks_live_job), so the Orders screen never
+    # re-derives it from the job pointer. Asked only where Mark ready can show.
+    # ponytail: one job read per CONFIRMED/PROCESSING fitting row of a list;
+    # batch by order_id if list latency ever shows it.
+    from .workshop import order_lacks_live_job
 
-    result["needsWorkshopJob"] = _order_needs_fitting(order)
+    result["needsWorkshopJobFirst"] = order.get("status") in (
+        "CONFIRMED",
+        "PROCESSING",
+    ) and order_lacks_live_job(order)
 
     # Whole order, at any depth: a legacy `order_items` line passes through
     # unconverted and carries the same cost_at_sale.
