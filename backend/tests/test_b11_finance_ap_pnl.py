@@ -542,6 +542,11 @@ def test_d162_a_returned_piece_damaged_before_the_return_notes_it_is_still_one_c
     (["DAMAGE", "UNDO", "RESTOCK"], (0.0, 0.0, 500.0)),  # back on sale: cost back
     (["RESTOCK", "QUARANTINE", "DAMAGE", "UNDO"], (0.0, 0.0, 500.0)),  # gave back at release
     (["DAMAGE"], (500.0, 500.0, 500.0)),  # D162: on the Stock loss line
+    # rr3: the undo did not save (status moved, loss row left open); the next
+    # move closes the stale row with an undo dated after that move.
+    (["DAMAGE", "UNDO_FAILS", "DAMAGE"], (500.0, 500.0, 500.0)),  # as DAMAGE once
+    (["DAMAGE", "UNDO_FAILS", "RESTOCK"], (0.0, 0.0, 500.0)),  # back on sale: cost back
+    (["DAMAGE", "UNDO_FAILS", "RTV"], (500.0, 0.0, 0.0)),  # as straight RTV
 ])
 def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkeypatch, path, want):
     """Residual rr2. A customer-returned piece the return set aside: a DAMAGE
@@ -562,9 +567,20 @@ def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkey
                            "order_id": "O-X", "quarantined_stock_ids": ["U-X"]})
     db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1",
                                "status": "QUARANTINED", "barcode": "BC-U-X", "quantity": 1})
+    from api.services import writeoff_itc
+
     for step in path:
         if step in ("UNDO", "QUARANTINE"):
             asyncio.run(ie_router.quarantine_in("U-X", ie_router.QuarantineInRequest(reason="DEFECTIVE"), adm))
+        elif step == "UNDO_FAILS":  # the event commits, then its undo raises
+            def _boom(*_a, **_k):
+                raise RuntimeError("undo did not save")
+            with monkeypatch.context() as m:
+                m.setattr(writeoff_itc, "undo_writeoff", _boom)
+                with pytest.raises(RuntimeError):
+                    asyncio.run(ie_router.quarantine_in("U-X", ie_router.QuarantineInRequest(reason="DEFECTIVE"),
+                                                        adm))
+            assert db.stock_units.find_one({"stock_id": "U-X"})["status"] == "QUARANTINED"
         else:
             asyncio.run(ie_router.quarantine_release("U-X", ie_router.QuarantineReleaseRequest(disposition=step),
                                                      adm))
@@ -572,8 +588,10 @@ def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkey
     assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == want
     for step in path:  # an undo pressed again, or a retry, adds nothing
         if step == "UNDO":
-            from api.services.writeoff_itc import undo_writeoff
-            undo_writeoff(db, db.stock_units.find_one({"stock_id": "U-X"}))
+            writeoff_itc.undo_writeoff(db, db.stock_units.find_one({"stock_id": "U-X"}))
+    if path[-1:] == ["DAMAGE"]:  # pressed again
+        asyncio.run(ie_router.quarantine_release("U-X", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"),
+                                                 adm))
     assert _pnl_range("2026-11-01", "2099-12-31") == pnl
 
 
