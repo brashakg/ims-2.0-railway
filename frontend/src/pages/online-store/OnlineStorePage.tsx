@@ -341,11 +341,13 @@ export default function OnlineStorePage() {
                 }
                 title="Whether IMS is the live Shopify writer yet (the cutover kill-switch)"
               >
-                Shopify push: {summary?.shopify_writes_enabled ? 'LIVE' : 'OFF'}
+                {/* HQ-UX-08: no push_mode = the server could not read the
+                    gates; that is unknown, never an authoritative OFF. */}
+                Shopify push: {!summary?.push_known ? 'unknown' : summary.shopify_writes_enabled ? 'LIVE' : 'OFF'}
               </span>
             </div>
             {/* OS-034: per-storefront posture (names from the storefront registry). */}
-            {storefronts && storefronts.length > 0 && (
+            {summary?.push_known && storefronts && storefronts.length > 0 && (
               <div className="flex items-center gap-1.5 flex-wrap">
                 {storefronts.map((sf) => (
                   <span

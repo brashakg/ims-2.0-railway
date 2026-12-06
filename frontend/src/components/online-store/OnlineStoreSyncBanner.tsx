@@ -121,11 +121,14 @@ const OnlineStoreSyncBanner = forwardRef<OnlineStoreSyncBannerHandle, Props>(
           role="status"
         >
           <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 text-gray-700 border border-gray-200 px-2.5 py-1 text-xs font-semibold">
-            <EyeOff className="w-3.5 h-3.5" /> Shopify posture not visible to your role
+            <EyeOff className="w-3.5 h-3.5" /> Push gate details are admin-only
           </span>
+          {/* HQ-UX-08: the Online Store home's module status (readable by this
+              role) DOES report the real switch -- one explanation, not two
+              contradicting ones. Which gate is off stays admin-only. */}
           <span className="text-sm text-gray-600">
-            Push status is admin-only. This does <span className="font-semibold">not</span> mean
-            writes are off — publishing runs under admin control.
+            Whether Shopify push is LIVE or OFF is shown in the module status on the Online
+            Store home; only which gate (switch, dispatch, credentials) is admin-only.
           </span>
         </div>
       );
