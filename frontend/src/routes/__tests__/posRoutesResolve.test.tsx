@@ -317,4 +317,29 @@ describe('STORE-UX-04: + New customer is never under the customer dropdown', () 
       expect(screen.queryByText('Add New Customer')).toBeNull();
     }, 60000);
   });
+
+  // Round 2 (ec4c23a1): on /pos/new the customer card's height cap + scroller
+  // clipped the search dropdown to a sliver. They belong to the PICKED card only.
+  it('/pos/new: the empty customer card is not a scroller; the picked card is', async () => {
+    customersSearch.getCustomers.mockResolvedValue({
+      customers: [{ customer_id: 'C-ASHA', name: 'Asha Synthetic', phone: '9000000001', patients: [] }],
+    });
+    const user = userEvent.setup();
+    renderAt('/pos/new');
+    await screen.findByPlaceholderText(/Scan barcode/, undefined, FIND);
+    const search = screen.getByRole('textbox', { name: 'Search customer by phone or name' });
+    const card = search.closest('.rounded-xl.shrink-0') as HTMLElement;
+    expect(card).not.toBeNull();
+    const scrolls = () => /overflow-y-auto|max-h-/.test(card.className);
+    expect(scrolls()).toBe(false);
+    await user.type(search, 'Asha');
+    await screen.findByText('Asha Synthetic', undefined, FIND);
+    // The open dropdown sits inside the card, which must not clip it.
+    expect(scrolls()).toBe(false);
+    await user.click(screen.getByText('Asha Synthetic'));
+    await waitFor(() => expect(usePOSStore.getState().customer?.id).toBe('C-ASHA'));
+    expect(card.isConnected).toBe(true);
+    expect(card.className).toContain('lg:overflow-y-auto');
+    expect(card.className).toContain('lg:max-h-[45%]');
+  }, 60000);
 });

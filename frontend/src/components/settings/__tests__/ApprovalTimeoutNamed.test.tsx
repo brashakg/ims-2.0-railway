@@ -36,6 +36,19 @@ beforeEach(() => {
   server.stored = [wf('wf-1', 'Refund Approval', 25), wf('wf-2', 'Discount Approval', 24)];
 });
 
+describe('Approval workflow trigger controls (UXP-28)', () => {
+  it('the Trigger Condition select and the threshold input carry names', async () => {
+    render(<MemoryRouter><ApprovalWorkflows /></MemoryRouter>);
+    await screen.findByText('Refund Approval');
+    fireEvent.click(screen.getAllByTitle('Configure')[0]);
+    const select = screen.getByRole('combobox', { name: 'Trigger Condition' });
+    fireEvent.change(select, { target: { value: 'PERCENTAGE' } });
+    expect(screen.getByRole('spinbutton', { name: 'Threshold percentage' })).toBeInTheDocument();
+    fireEvent.change(select, { target: { value: 'AMOUNT' } });
+    expect(screen.getByRole('spinbutton', { name: /Threshold amount/ })).toBeInTheDocument();
+  });
+});
+
 describe('Approval workflow timeout input', () => {
   it('is named "Auto-Escalation Timeout" in every open card, each by its own label', async () => {
     render(<MemoryRouter><ApprovalWorkflows /></MemoryRouter>);
