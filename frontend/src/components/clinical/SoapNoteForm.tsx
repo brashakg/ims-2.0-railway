@@ -259,7 +259,7 @@ export function SoapNoteForm({ data, onChange }: SoapNoteFormProps) {
                 type="text" list="soap-colour-vision-options"
                 value={data.colourVision}
                 onChange={e => set('colourVision', e.target.value)}
-                placeholder="Normal"
+                placeholder="Not assessed"
                 className="input-field"
               />
               <datalist id="soap-colour-vision-options">

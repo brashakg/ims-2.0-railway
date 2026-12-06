@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { Eye } from 'lucide-react';
+import { NOT_ASSESSED, markSlitLampAllNormal, typedOverSeed } from './eyeTestTypes';
 import type { SlitLampData, SlitLampEye } from './eyeTestTypes';
 
 interface SlitLampTabProps {
@@ -24,6 +25,9 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
     });
   };
 
+  // D159: explicit "All normal" (see markSlitLampAllNormal).
+  const markAllNormal = () => onChange(markSlitLampAllNormal(data));
+
   const renderEyeFields = (eye: 'rightEye' | 'leftEye', label: string, badge: 'R' | 'L') => {
     const badgeColor = badge === 'R' ? 'bg-blue-100 text-blue-600' : 'bg-green-100 text-green-600';
     return (
@@ -39,7 +43,9 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
               <input
                 type="text"
                 value={value as string}
-                onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, e.target.value)}
+                aria-label={`${label} ${formatSlitLampLabel(key)}`}
+                onFocus={(e) => { if (e.target.value === NOT_ASSESSED) e.target.select(); }}
+                onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, typedOverSeed(value as string, e.target.value))}
                 className="input-field flex-1 text-sm"
               />
             </div>
@@ -53,7 +59,15 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
     <div className="space-y-4">
       <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 flex items-center gap-2">
         <Eye className="w-5 h-5 text-purple-600" />
-        <span className="text-sm text-purple-700">Anterior segment examination findings</span>
+        <span className="text-sm text-purple-700 flex-1">Anterior segment examination findings</span>
+        <button
+          type="button"
+          onClick={markAllNormal}
+          title="Record every finding still Not assessed as Normal / Clear. Findings you typed are kept."
+          className="btn-secondary text-sm"
+        >
+          All normal
+        </button>
       </div>
 
       <div className="grid grid-cols-2 gap-4">

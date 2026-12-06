@@ -261,7 +261,12 @@ export const createEmptyPowerReading = (): PowerReading => ({
   va: '',
 });
 
-export const createEmptySlitLampEye = (): SlitLampEye => ({
+// D159 (owner 2026-12-05): a finding nobody looked at is "Not assessed", never
+// "Normal". Normal/Clear is recorded only when the optometrist types it or
+// presses "All normal" (SLIT_LAMP_ALL_NORMAL). Stored exams are never rewritten.
+export const NOT_ASSESSED = 'Not assessed';
+
+export const SLIT_LAMP_ALL_NORMAL = {
   lids: 'Normal',
   conjunctiva: 'Normal',
   cornea: 'Clear',
@@ -270,6 +275,42 @@ export const createEmptySlitLampEye = (): SlitLampEye => ({
   pupil: 'Normal',
   lens: 'Clear',
   fundus: 'Normal',
+} as const;
+
+// D159: the optometrist's explicit "All normal". Fills only findings still Not
+// assessed (or blank, as an older exam without slit lamp hydrates) in BOTH eyes;
+// typed findings are kept and IOP, a measurement, is never defaulted.
+export function markSlitLampAllNormal(data: SlitLampData): SlitLampData {
+  const fill = (e: SlitLampEye): SlitLampEye => {
+    const next = { ...e };
+    for (const [k, v] of Object.entries(SLIT_LAMP_ALL_NORMAL) as [keyof typeof SLIT_LAMP_ALL_NORMAL, string][]) {
+      const cur = (next[k] ?? '').trim();
+      if (cur === '' || cur === NOT_ASSESSED) next[k] = v;
+    }
+    return next;
+  };
+  return { ...data, rightEye: fill(data.rightEye), leftEye: fill(data.leftEye) };
+}
+
+// D159: typing into a "Not assessed" box replaces the seed. Select-on-focus does
+// this in most browsers, but a click's mouseup can drop that selection (WebKit),
+// so a keystroke appended/prepended to the untouched seed is stripped here.
+export function typedOverSeed(prev: string, next: string): string {
+  if (prev !== NOT_ASSESSED || next === prev) return next;
+  if (next.startsWith(prev)) return next.slice(prev.length);
+  if (next.endsWith(prev)) return next.slice(0, -prev.length);
+  return next;
+}
+
+export const createEmptySlitLampEye = (): SlitLampEye => ({
+  lids: NOT_ASSESSED,
+  conjunctiva: NOT_ASSESSED,
+  cornea: NOT_ASSESSED,
+  ac: NOT_ASSESSED,
+  iris: NOT_ASSESSED,
+  pupil: NOT_ASSESSED,
+  lens: NOT_ASSESSED,
+  fundus: NOT_ASSESSED,
   iop: '',
 });
 

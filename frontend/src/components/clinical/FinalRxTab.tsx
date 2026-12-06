@@ -306,7 +306,7 @@ export function FinalRxTab({ data, onChange, subjectiveRxData, findings, onFindi
               type="text" list="colour-vision-options"
               value={findings.colourVision}
               onChange={(e) => setFinding('colourVision', e.target.value)}
-              placeholder="Normal"
+              placeholder="Not assessed"
               className="input-field"
             />
             <datalist id="colour-vision-options">
