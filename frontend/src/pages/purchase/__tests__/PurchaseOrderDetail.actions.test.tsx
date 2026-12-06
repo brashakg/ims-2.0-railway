@@ -75,6 +75,8 @@ describe('PO detail modal - one honest word: Send to vendor (F20)', () => {
     expect(screen.queryByRole('button', { name: /print po now/i })).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole('button', { name: /send to vendor/i }));
     expect(await screen.findByRole('status')).toHaveTextContent(/sent to essilor india/i);
+    // UXP-08: a printed or saved PO is not proof the vendor got it.
+    expect(screen.getByRole('status')).toHaveTextContent(/not proof the vendor received it: confirm with them/i);
     expect(screen.getByRole('button', { name: /print po now/i })).toBeInTheDocument();
   });
 

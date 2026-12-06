@@ -251,6 +251,7 @@ export const reportsApi = {
       returning_customers: number;
       total_customers: number;
       retention_percent: number;
+      period_buyers?: number;
     };
   },
 

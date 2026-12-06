@@ -29,6 +29,7 @@ import { getErrorDetail, getErrorMessage } from '../../utils/errorHandler';
 import { AttachmentZone } from './AttachmentZone';
 import { SupplierFormModal } from './SupplierFormModal';
 import { heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
+import { DraftReturnNote } from './DraftReturnNote';
 import {
   creditClosed,
   expiryWarning,
@@ -72,6 +73,8 @@ interface Success {
   match: { match_status: string; exception_count: number } | null;
   accounts: string;
   creditLines: string[];
+  /** The draft supplier returns accept made for the rejected pieces. */
+  returnIds: string[];
 }
 
 type Stage =
@@ -461,6 +464,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               match: r.match_preview,
               accounts: r.match_preview ? '' : 'The bill is waiting for accounts to book it.',
               creditLines: [],
+              returnIds: [],
             },
           });
           onSaved();
@@ -529,8 +533,9 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               ? 'Sent to accounts: a task to book this bill (GST credit only from a GST-registered dealer).'
               : kind === 'DELIVERY_CHALLAN'
                 ? "Accounts match the vendor's invoice to this challan when it arrives."
-                : 'Accounts book the bill against this receipt on the Bills page.',
+                : "Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.",
           creditLines: creditLines(),
+          returnIds: Array.isArray(acc?.rejection_return_ids) ? (acc?.rejection_return_ids as unknown[]).map(String) : [],
         },
       });
     } catch (err) {
@@ -601,6 +606,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
                 s.accounts
               )}
             </p>
+            {s.quarantined > 0 && <DraftReturnNote returnIds={s.returnIds} />}
             {s.creditLines.length > 0 && (
               <p className="text-sm" style={{ color: 'var(--ink-3)' }}>
                 Credit asked for {s.creditLines.join(', ')}: those pieces are closed off the{' '}

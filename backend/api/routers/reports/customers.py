@@ -192,6 +192,9 @@ async def customer_acquisition(
         "returning_customers": returning_customers,
         "total_customers": len(all_customers),
         "retention_percent": retention_percent,
+        # The retention denominator, so the screen can say "1 of 55 buyers"
+        # (UXP-31): the unique customers who bought in the window.
+        "period_buyers": total_buyers,
     }
 
 

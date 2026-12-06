@@ -382,3 +382,24 @@ def test_dropping_unreceived_extra_keeps_rejected_custody_and_receipt(app_world)
     assert db.stock_units.count_documents({"status": "QUARANTINED"}) == 1
     assert db.stock_units.count_documents({"status": "AVAILABLE"}) == 0
     assert db.vendor_returns.count_documents({"status": "draft"}) == 1
+
+
+def test_uxp08_the_returned_draft_id_is_stored_and_opens_for_own_store_only(app_world):
+    """UXP-08 readback: the id accept hands the receive screen is a stored draft
+    return, which the receiving manager's link opens; another shop's manager
+    gets a 404 that never confirms it exists."""
+    receipt(app_world)
+    response = post(app_world)
+    assert response.status_code == 200, response.text
+    ids = response.json()["rejection_return_ids"]
+    assert len(ids) == 1
+    stored = app_world["db"].vendor_returns.find_one({"return_id": ids[0]})
+    assert stored["status"] == "draft" and stored["receipt_rejection"] is True
+    assert stored["store_id"] == STORE and stored["total_value"] is None
+    own = app_world["as_"](MANAGER).get(f"/vendor-returns/{ids[0]}")
+    assert own.status_code == 200, own.text
+    assert own.json()["return_id"] == ids[0] and own.json()["status"] == "draft"
+    foreign = {**MANAGER, "user_id": "u-mgr-2", "store_ids": ["BV-OTHER-01"], "active_store_id": "BV-OTHER-01"}
+    other = app_world["as_"](foreign).get(f"/vendor-returns/{ids[0]}")
+    assert other.status_code == 404, other.text
+    assert ids[0] not in other.text and STORE not in other.text

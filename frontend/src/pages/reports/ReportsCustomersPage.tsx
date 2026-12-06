@@ -34,18 +34,26 @@ export function ReportsCustomersPage() {
             <div className="bg-white rounded p-3">
               <p className="text-xs text-gray-500">New Customers</p>
               <p className="text-xl font-bold text-green-600 mt-1">{customerAcquisition.new_customers}</p>
+              <p className="text-xs text-gray-500 mt-1">Customer records created in this period.</p>
             </div>
             <div className="bg-white rounded p-3">
               <p className="text-xs text-gray-500">Returning</p>
               <p className="text-xl font-bold text-blue-600 mt-1">{customerAcquisition.returning_customers}</p>
+              <p className="text-xs text-gray-500 mt-1">Buyers with more than one order in this period.</p>
             </div>
             <div className="bg-white rounded p-3">
               <p className="text-xs text-gray-500">Retention Rate</p>
               <p className="text-xl font-bold text-bv-red-600 mt-1">{customerAcquisition.retention_percent}%</p>
+              <p className="text-xs text-gray-500 mt-1">
+                Returning as a share of everyone who bought in this period
+                {customerAcquisition.period_buyers != null
+                  && ` (${customerAcquisition.returning_customers} of ${customerAcquisition.period_buyers} buyers)`}.
+              </p>
             </div>
             <div className="bg-white rounded p-3">
               <p className="text-xs text-gray-500">Total Customers</p>
               <p className="text-xl font-bold text-orange-600 mt-1">{customerAcquisition.total_customers}</p>
+              <p className="text-xs text-gray-500 mt-1">Every customer record, whenever created. Not New plus Returning.</p>
             </div>
           </div>
         ) : (

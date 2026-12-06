@@ -55,6 +55,9 @@ async def get_stock_count(
         # ruling S1: that list IS the missing list). A style whose last piece
         # has no label is found by searching the catalogue, not from a sheet.
         count_doc["pieces_scanned"] = len(count_doc.get("scans") or [])
+        # UXP-10: the screen explains the none-found floor before the button
+        # (read-only; the reconcile door still enforces it).
+        count_doc["none_found_min_coverage_pct"] = _none_found_floor()
         # Values at cost: the roles that see product cost only (D7).
         return mask_cost(_withhold_expected_while_open(count_doc), current_user, "product")
     except HTTPException:
@@ -109,16 +112,22 @@ def _refuse_partial_scope(count_doc: dict) -> None:
 NONE_FOUND_COVERAGE_KEY = "inventory.count_none_found_min_coverage_pct"
 
 
+def _none_found_floor() -> float:
+    """The coverage a count needs before its none-found styles may be written
+    off (SUPERADMIN-tunable, default 90%)."""
+    try:
+        from ...services.policy_engine import get_policy
+
+        return float(get_policy(NONE_FOUND_COVERAGE_KEY, None, default=90.0))
+    except Exception:  # noqa: BLE001 -- unreadable policy: the safe default
+        return 90.0
+
+
 def _refuse_none_found_below_coverage(count_doc: dict) -> None:
     """Writing off styles nobody found needs a count that walked most of its
     scope (SUPERADMIN-tunable, default 90%): on a half-walked shop every
     unwalked style would otherwise read as missing (S1 review round 2)."""
-    try:
-        from ...services.policy_engine import get_policy
-
-        need = float(get_policy(NONE_FOUND_COVERAGE_KEY, None, default=90.0))
-    except Exception:  # noqa: BLE001 -- unreadable policy: the safe default
-        need = 90.0
+    need = _none_found_floor()
     got = count_doc.get("coverage_percentage")
     if got is None or float(got) < need:
         raise HTTPException(

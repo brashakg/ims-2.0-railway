@@ -152,6 +152,12 @@ export function UserManagementSection() {
   const handleSaveUser = async (userData: UserFormData, password?: string) => {
     const phoneErr = validatePhone(userData.phone);
     if (phoneErr) { toast.error(phoneErr); return; }
+    // UXP-14: below 8 characters createUser would silently swap in a default
+    // temporary password, so the typed one would never work. Refuse instead.
+    if (!editingUser?.id && (password || '').length < 8) {
+      toast.error('The password must be at least 8 characters.');
+      return;
+    }
     if (savingUserRef.current) return; // one save at a time (a second Enter/click)
     savingUserRef.current = true;
     try {
@@ -979,8 +985,15 @@ function UserModal({
                 type="password"
                 value={password}
                 onChange={e => setPassword(e.target.value)}
+                aria-describedby="user-password-help"
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:border-bv-red-500 focus:outline-none"
               />
+              <p id="user-password-help" className="text-xs text-gray-500 mt-1">
+                At least 8 characters. This is their own password: they sign in with it and are not asked to change it. For a temporary
+                password they must change at first sign-in, add them through Staff Onboarding instead. If they
+                forget it, an Admin or Superadmin resets it here (the key icon on their row), which gives a temporary
+                password they must change.
+              </p>
             </div>
           )}
 
