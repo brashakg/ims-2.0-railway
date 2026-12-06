@@ -26,10 +26,11 @@ import { TasksSplitView } from '../TasksSplitView';
 
 const api = tasksApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
-async function createdLine(created_at: string) {
+async function createdLine(created_at: string, extra: Record<string, unknown> = {}, line = /^Created /) {
   api.getTasks.mockResolvedValue({ tasks: [{
     task_id: 'TASK-R8EF2F86EC388', title: 'Check the window', description: '', priority: 'P2',
     status: 'OPEN', assigned_to: 'u-sm', assigned_by_name: 'Manager', store_id: 'S1', created_at,
+    ...extra,
   }], total: 1 });
   api.getTaskSummary.mockResolvedValue({ summary: {}, total: 1, overdue: 0 });
   api.getSilentTasks.mockResolvedValue({ silent: [], count: 0 });
@@ -38,9 +39,9 @@ async function createdLine(created_at: string) {
   const view = render(
     <MemoryRouter><QueryClientProvider client={qc}><TasksSplitView scope="team" emptyLine="none" /></QueryClientProvider></MemoryRouter>,
   );
-  const line = (await screen.findByText(/^Created /)).textContent;
+  const text = (await screen.findByText(line)).textContent;
   view.unmount();
-  return line;
+  return text;
 }
 
 describe('task Created shows the saved instant in IST', () => {
@@ -52,5 +53,21 @@ describe('task Created shows the saved instant in IST', () => {
   });
   it('18:45 UTC is the next India day', async () => {
     expect(await createdLine('2026-12-04T18:45:00')).toMatch(/^Created 05 Dec, 12:15 am/);
+  });
+});
+
+// Same mapper, completion side: cutting completed_at to its UTC date showed
+// the PREVIOUS India day for anything done before 05:30 am IST.
+describe('task Completed shows the saved instant in IST', () => {
+  const done = (completed_at: string) => createdLine(
+    '2026-12-04T10:00:00',
+    { status: 'COMPLETED', completed_at, completion_notes: 'Done' },
+    /^Completed /,
+  );
+  it('00:30 IST on 05 Dec (stored 04 Dec 19:00 UTC) reads 05 Dec', async () => {
+    expect(await done('2026-12-04T19:00:00')).toMatch(/^Completed 05 Dec, 12:30 am/);
+  });
+  it('a mid-day completion keeps its clock', async () => {
+    expect(await done('2026-12-05T04:49:31')).toMatch(/^Completed 05 Dec, 10:19 am/);
   });
 });

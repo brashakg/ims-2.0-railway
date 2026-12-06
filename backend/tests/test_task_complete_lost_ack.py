@@ -73,3 +73,26 @@ def test_lost_close_ack_on_a_flag_task_settles_its_flags_on_the_re_press(world, 
     assert [f["status"] for f in flags] == [flag, "open"]  # only this task's flag
     assert flags[0]["fixed_by"] == "u-admin"
     assert db.tasks.find_one({"task_id": tid}) == task_before  # task untouched
+
+
+@pytest.mark.parametrize("door", ["complete", "cancel"])
+def test_re_press_by_a_non_fixer_on_a_closed_flag_task_is_refused_and_leaves_flags_open(world, monkeypatch, door):
+    """The re-press settles flags only for people who may clear a flag
+    (catalog_flags.clears_flags: ADMIN / CATALOG_MANAGER / SUPERADMIN). A shop
+    manager re-pressing Cancel/Complete on an already-closed catalogue-flag
+    task gets 403 and the flag stays 'open' -- never 400 with it withdrawn."""
+    as_role, db = world
+    tid = "P-SALES_STAFF"
+    final = {"complete": "COMPLETED", "cancel": "CANCELLED"}[door]
+    db.tasks.update_one({"task_id": tid}, {"$set": {"payload": {"kind": "catalog_flag"}, "status": final}})
+    db.products.insert_one({"product_id": "p1", "flags": [{"flag_id": "f1", "task_id": tid, "status": "open"}]})
+    monkeypatch.setattr(deps, "get_product_repository", lambda: SimpleNamespace(collection=db.products))
+    path, body = {
+        "complete": (f"/api/v1/tasks/{tid}/complete", {"completion_notes": "fixed it"}),
+        "cancel": (f"/api/v1/tasks/{tid}", {"status": "CANCELLED"}),
+    }[door]
+    task_before = db.tasks.find_one({"task_id": tid})
+    resp = as_role("STORE_MANAGER").patch(path, json=body)
+    assert resp.status_code == 403, resp.text
+    assert db.products.find_one({"product_id": "p1"})["flags"][0]["status"] == "open"
+    assert db.tasks.find_one({"task_id": tid}) == task_before

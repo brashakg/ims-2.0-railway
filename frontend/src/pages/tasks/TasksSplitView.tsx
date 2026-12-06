@@ -561,7 +561,7 @@ function TaskDetailPanel({
             </p>
             {task.completedDate && (
               <div style={{ fontSize: 11, color: 'var(--ink-4)', marginTop: 4 }}>
-                Completed {task.completedDate}
+                Completed {formatDayTimeIST(task.completedDate, '-')}
               </div>
             )}
           </div>
