@@ -390,7 +390,7 @@ export function PurchaseOrderDetail({ po, onClose, onAction }: PurchaseOrderDeta
         {sentHere && po.status === 'SENT' && (
           <div role="status" className="px-6 py-4 border-t border-blue-200 bg-blue-50 flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-blue-900">
-              Sent to {po.supplierName}. Print the PO to hand over, or save it as a PDF to share with them.
+              Sent to {po.supplierName}. Print the PO to hand over, or save it as a PDF to share with them. A printed or saved PO is not proof the vendor received it: confirm with them.
             </p>
             <button
               type="button"

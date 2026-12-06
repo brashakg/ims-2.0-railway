@@ -292,6 +292,31 @@ describe('a damaged piece, inline on its row', () => {
     expect(screen.getByText(/Credit asked for Carrera 1234: those pieces are closed off the/)).toBeInTheDocument();
   });
 
+  it('UXP-08: the success names the draft supplier return (a link), says it is not a credit, and the Accounts step for accepted pieces only', async () => {
+    api.acceptGRN.mockResolvedValueOnce({ grn_status: 'ACCEPTED', units_added: 3, quarantined_units: 1, rejection_return_ids: ['VR-GRN-G-NEW-0'], po_status: 'PARTIALLY_RECEIVED' });
+    await openPO();
+    fireEvent.click(screen.getByRole('button', { name: /Everything arrived as ordered/ }));
+    fireEvent.change(screen.getByLabelText('Damaged on line 1'), { target: { value: '1' } });
+    await attachBill();
+    fireEvent.change(screen.getByLabelText('What is wrong on line 1'), { target: { value: 'Scratched lens' } });
+    fireEvent.click(screen.getByLabelText('Credit (order line closes short)'));
+    cockpit.uploadDoc.mockResolvedValueOnce({ file_id: 'F-DMG', filename: 'dmg.jpg', mime: 'image/jpeg', size: 900, persisted: true });
+    fireEvent.change(screen.getByLabelText('Photo of the damaged piece on line 1'), {
+      target: { files: [new File(['jpg'], 'dmg.jpg', { type: 'image/jpeg' })] },
+    });
+    await screen.findByText('Photo attached');
+    fireEvent.click(receiveBtn());
+    await screen.findByText('Received and put on the shelf.');
+    // The receipt reference and the 3 + 1 split stay as they were.
+    expect(screen.getByText(/1 to quarantine, with a draft debit note for accounts/)).toBeInTheDocument();
+    expect(screen.getByText('GRN-0400')).toBeInTheDocument();
+    const draft = screen.getByTestId('receipt-draft-return');
+    expect(within(draft).getByRole('link', { name: 'VR-GRN-G-NEW-0' })).toHaveAttribute(
+      'href', '/purchase/vendor-returns?return_id=VR-GRN-G-NEW-0');
+    expect(draft).toHaveTextContent(/A draft return is not a posted credit/);
+    expect(screen.getByText(/Next, Accounts: book the vendor's bill .* for the 3 accepted piece\(s\) only/)).toBeInTheDocument();
+  });
+
   it('prints the red DO NOT SHELVE label for the quarantined piece through the one quarantine-label door', async () => {
     labels.printQuarantineLabels.mockResolvedValue({ method: 'html', message: '' });
     inv.getUnits.mockResolvedValue({

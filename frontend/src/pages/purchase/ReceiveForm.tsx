@@ -72,6 +72,8 @@ interface Success {
   match: { match_status: string; exception_count: number } | null;
   accounts: string;
   creditLines: string[];
+  /** The draft supplier returns accept made for the rejected pieces. */
+  returnIds: string[];
 }
 
 type Stage =
@@ -461,6 +463,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               match: r.match_preview,
               accounts: r.match_preview ? '' : 'The bill is waiting for accounts to book it.',
               creditLines: [],
+              returnIds: [],
             },
           });
           onSaved();
@@ -529,8 +532,9 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               ? 'Sent to accounts: a task to book this bill (GST credit only from a GST-registered dealer).'
               : kind === 'DELIVERY_CHALLAN'
                 ? "Accounts match the vendor's invoice to this challan when it arrives."
-                : 'Accounts book the bill against this receipt on the Bills page.',
+                : `Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the ${Number(acc?.units_added ?? 0)} accepted piece(s) only.`,
           creditLines: creditLines(),
+          returnIds: Array.isArray(acc?.rejection_return_ids) ? (acc?.rejection_return_ids as unknown[]).map(String) : [],
         },
       });
     } catch (err) {
@@ -601,6 +605,23 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
                 s.accounts
               )}
             </p>
+            {s.quarantined > 0 && (
+              <p className="text-sm" style={{ color: 'var(--ink-3)' }} data-testid="receipt-draft-return">
+                {s.returnIds.length > 0 && (
+                  <>
+                    Draft supplier return{s.returnIds.length === 1 ? '' : 's'}:{' '}
+                    {s.returnIds.map((id, i) => (
+                      <span key={id}>
+                        {i > 0 && ', '}
+                        <Link className="underline mono" to={`/purchase/vendor-returns?return_id=${encodeURIComponent(id)}`}>{id}</Link>
+                      </span>
+                    ))}
+                    .{' '}
+                  </>
+                )}
+                A draft return is not a posted credit: the supplier owes nothing for these pieces until Accounts confirm its debit note.
+              </p>
+            )}
             {s.creditLines.length > 0 && (
               <p className="text-sm" style={{ color: 'var(--ink-3)' }}>
                 Credit asked for {s.creditLines.join(', ')}: those pieces are closed off the{' '}
