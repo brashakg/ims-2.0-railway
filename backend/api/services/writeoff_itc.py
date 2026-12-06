@@ -698,6 +698,38 @@ def undo_writeoff(db, unit: dict) -> None:
                      sid, exc_info=True)
 
 
+UNDO_UNFINISHED = ("Quarantined, but its damage write-off was not taken back. "
+                   "Press Quarantine again to finish it.")
+
+
+def finish_undo(db, unit: dict) -> None:
+    """undo_writeoff for a quarantine door, whose move has already saved: a
+    failure is a 500 naming the press that finishes it -- Quarantine again on
+    the now-QUARANTINED piece re-runs this (undo_unfinished), each step
+    idempotent, so nothing is taken back twice."""
+    try:
+        undo_writeoff(db, unit)
+    except Exception:  # noqa: BLE001
+        logger.error("[WRITEOFF_ITC] %s quarantined, its write-off NOT taken back", _sid(unit), exc_info=True)
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=500, detail=UNDO_UNFINISHED)
+
+
+def undo_unfinished(db, unit: dict) -> bool:
+    """A QUARANTINED piece back from DAMAGED whose undo did not finish: a
+    damage loss row of it still has no reversal (undo_writeoff takes the GST
+    row back first, the loss row second, so an open loss row covers a
+    failure at either step)."""
+    from .item_events import StockState, canonical_state
+
+    if db is None or canonical_state(unit.get("status")) != StockState.QUARANTINED:
+        return False
+    coll = db.get_collection("stock_shrinkage")
+    return any(not coll.find_one({"line_key": f"undo:{r.get('line_key')}"})
+               for r in coll.find({"source": "QUARANTINE_DAMAGE", "stock_id": _sid(unit)}, {"line_key": 1}))
+
+
 def _undo_reversal(db, unit: dict) -> None:
     """undo_writeoff's GST steps: the piece's reversal row deleted, or kept
     and re-claimed once its month is filed."""

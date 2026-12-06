@@ -188,6 +188,12 @@ async def quarantine_in(
     frm = ie.canonical_state(unit.get("status"))
     if frm is None:
         raise HTTPException(status_code=409, detail={"code": "unknown_state"})
+    from ..services.writeoff_itc import finish_undo, undo_unfinished
+
+    if undo_unfinished(db, unit):
+        # Pressed again after its undo did not save: finish it (idempotent).
+        finish_undo(db, unit)
+        return {"event": None, "message": "Damage write-off taken back"}
     ok, ev = ie.record_event_atomic(
         db,
         event_type=ie.ItemEventType.QUARANTINE_IN,
@@ -211,10 +217,9 @@ async def quarantine_in(
     if frm == ie.StockState.DAMAGED:
         # Back from its write-off, as on the inventory door: its GST
         # reversal and its D162 loss row are taken back (written off again
-        # later, both are booked again -- one piece, one loss).
-        from ..services.writeoff_itc import undo_writeoff
-
-        undo_writeoff(db, unit)
+        # later, both are booked again -- one piece, one loss). A failure
+        # names the press that finishes it.
+        finish_undo(db, unit)
     return {"event": ev, "message": "Stock unit quarantined"}
 
 

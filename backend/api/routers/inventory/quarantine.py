@@ -144,6 +144,12 @@ async def quarantine_stock_unit(
         )
 
     current_status = (unit.get("status") or "AVAILABLE").strip().upper()
+    from ...services.writeoff_itc import finish_undo, undo_unfinished
+
+    if undo_unfinished(_get_db(), unit):
+        # Pressed again after its undo did not save: finish it (idempotent).
+        finish_undo(_get_db(), unit)
+        return mask_cost({"stock_unit": unit, "message": "Damage write-off taken back"}, current_user, "product")
     if current_status == STOCK_STATUS_QUARANTINED:
         raise HTTPException(
             status_code=409,
@@ -204,10 +210,9 @@ async def quarantine_stock_unit(
         raise _stock_changed()
     if current_status == "DAMAGED":
         # Back from its write-off: the GST credit it reversed is claimed again
-        # (services/writeoff_itc) -- written off again later, it reverses again.
-        from ...services.writeoff_itc import undo_writeoff
-
-        undo_writeoff(_get_db(), unit)
+        # (services/writeoff_itc) -- written off again later, it reverses
+        # again. A failure names the press that finishes it.
+        finish_undo(_get_db(), unit)
 
     # Per-store online stock (owner ruling 2026-09-06): an AVAILABLE unit just
     # left this shop's shelf, so its Shopify location goes down now, like a

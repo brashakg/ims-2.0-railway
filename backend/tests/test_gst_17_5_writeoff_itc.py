@@ -575,6 +575,59 @@ def test_a_damaged_piece_brought_back_after_its_month_is_filed_is_reclaimed(worl
     assert (rul["camt"], oth["camt"], portal["itc_net"]["camt"]) == (77.5, 77.5, 0.0)
 
 
+@pytest.mark.parametrize("fails", ["gst", "loss"])
+@pytest.mark.parametrize("door", ["item", "inventory"])
+def test_a_damage_undo_that_did_not_save_is_finished_by_pressing_quarantine_again(world, october, monkeypatch,
+                                                                                    door, fails):
+    """Residual f5. The quarantine move saves, then its undo raises (at the
+    GST step or the loss step): the 500 names the press that finishes it,
+    and that press -- on the now-QUARANTINED piece -- takes back both the
+    GST reversal and the loss line, once. Pressed a third time it is a plain
+    'already quarantined' again."""
+    from fastapi import HTTPException
+
+    from api.services import product_cost, writeoff_itc as wo
+
+    def press():
+        if door == "item":
+            return _run(iev.quarantine_in(sid, iev.QuarantineInRequest(reason="DEFECTIVE"), ADMIN))
+        return _requarantine(sid)
+
+    db = world["db"]
+    _stocked(db, "GRN-WO-0031")
+    _line_bill("GRN-WO-0031", "TAX-WO-31")
+    sid = "SU-GRN-WO-0031-0"
+    _damage(db, sid)
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 1
+    loss = product_cost.stock_loss_by(db)[None]
+    assert loss > 0
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("did not save")
+    with monkeypatch.context() as m:
+        if fails == "gst":
+            m.setattr(wo, "_undo_reversal", _boom)
+        else:
+            m.setattr(product_cost, "reverse_stock_loss", _boom)
+        with pytest.raises(HTTPException) as err:
+            press()
+    assert err.value.status_code == 500 and err.value.detail == wo.UNDO_UNFINISHED
+    assert db.stock_units.find_one({"stock_id": sid})["status"] == "QUARANTINED"
+    assert product_cost.stock_loss_by(db)[None] == loss  # stuck: still a loss
+
+    out = press()  # the press the 500 names
+    assert out["message"] == "Damage write-off taken back"
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == 0
+    assert _written_off(r3b._compute_gstr3b(OCTOBER, STORE)) == 0.0
+    assert product_cost.stock_loss_by(db)[None] == 0.0
+    rows = db.stock_shrinkage.count_documents({})
+    with pytest.raises(HTTPException) as again:
+        press()  # nothing left to finish: a plain double press
+    assert again.value.status_code == 409
+    assert db.stock_shrinkage.count_documents({}) == rows
+    assert product_cost.stock_loss_by(db)[None] == 0.0
+
+
 @pytest.mark.parametrize("door", ["restock", "lift"])
 def test_a_quarantined_piece_put_back_on_sale_keeps_no_reversal(world, october, door):
     """A reversal left on a quarantined piece (a damage cut off after its
