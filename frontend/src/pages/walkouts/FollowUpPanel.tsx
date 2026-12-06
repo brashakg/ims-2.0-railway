@@ -29,7 +29,6 @@ import { adminUserApi } from '../../services/api/stores';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import {
-  FOLLOWUP_MODES,
   FOLLOWUP_STATUSES,
   type WalkoutFollowUp,
   type Walkout,
@@ -40,6 +39,7 @@ import {
 } from '../../types';
 import { getErrorMessage } from '../../utils/errorHandler';
 import { istDayString } from '../../utils/datetime';
+import { NO_PHONE_FOLLOWUP_COPY, followUpModesFor } from './walkoutRules';
 
 type RoundNum = 1 | 2 | 3;
 
@@ -197,6 +197,7 @@ export function FollowUpPanel({ walkout, canEdit, onChanged, storeId }: FollowUp
             <ScheduleRow
               key={round}
               round={round}
+              modes={followUpModesFor(walkout)}
               supervisors={supervisors}
               onCancel={() => setScheduling(null)}
               onSubmit={handleSchedule}
@@ -465,9 +466,11 @@ function StatusButton({
 }
 
 function ScheduleRow({
-  round, supervisors, onCancel, onSubmit, busy,
+  round, modes, supervisors, onCancel, onSubmit, busy,
 }: {
   round: RoundNum;
+  /** Server-provided usable modes (D161: no phone -> IN-PERSON only). */
+  modes: FollowUpMode[];
   supervisors: StaffOption[];
   onCancel: () => void;
   onSubmit: (payload: CreateFollowUpRequest) => void;
@@ -476,7 +479,10 @@ function ScheduleRow({
   const today = istDayString(new Date()) ?? '';
   const [scheduledDate, setScheduledDate] = useState(today);
   const [scheduledTime, setScheduledTime] = useState('10:00');
-  const [mode, setMode] = useState<FollowUpMode>('WHATSAPP');
+  const [mode, setMode] = useState<FollowUpMode>(
+    modes.includes('WHATSAPP') ? 'WHATSAPP' : modes[0],
+  );
+  const phoneModesBlocked = !modes.includes('WHATSAPP');
   const [supervisorId, setSupervisorId] = useState('');
   const [notes, setNotes] = useState('');
 
@@ -508,8 +514,13 @@ function ScheduleRow({
           onChange={e => setScheduledTime(e.target.value)}
           className="fu-input"
         />
-        <select value={mode} onChange={e => setMode(e.target.value as FollowUpMode)} className="fu-input">
-          {FOLLOWUP_MODES.map(m => <option key={m} value={m}>{m}</option>)}
+        <select
+          value={mode}
+          onChange={e => setMode(e.target.value as FollowUpMode)}
+          className="fu-input"
+          aria-label="Follow-up mode"
+        >
+          {modes.map(m => <option key={m} value={m}>{m}</option>)}
         </select>
         <select
           value={supervisorId}
@@ -522,6 +533,11 @@ function ScheduleRow({
           ))}
         </select>
       </div>
+      {phoneModesBlocked && (
+        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mb-2">
+          {NO_PHONE_FOLLOWUP_COPY}
+        </p>
+      )}
       <textarea
         rows={2}
         value={notes}

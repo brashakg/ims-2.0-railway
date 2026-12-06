@@ -24,6 +24,7 @@ import {
   WALKOUT_PRICE_RANGES,
   WALKOUT_REASONS,
   WALKOUT_PURCHASE_PLANS,
+  WALKOUT_YES_NO,
   type AgeGroup,
   type WalkoutGender,
   type WalkoutProductCategory,
@@ -309,7 +310,7 @@ export function WalkoutDetailPage() {
               <Select
                 value={valueOf('has_prescription')}
                 onChange={(v) => update('has_prescription', v as YesNo)}
-                options={['YES', 'NO']}
+                options={WALKOUT_YES_NO}
                 disabled={!canEdit}
               />
             </Field>

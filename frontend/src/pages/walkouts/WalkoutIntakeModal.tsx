@@ -22,6 +22,7 @@ import {
   WALKOUT_PRICE_RANGES,
   WALKOUT_REASONS,
   WALKOUT_PURCHASE_PLANS,
+  WALKOUT_YES_NO,
 } from '../../types';
 import type {
   AgeGroup,
@@ -34,6 +35,7 @@ import type {
   CreateWalkoutRequest,
 } from '../../types';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { NO_PHONE_FOLLOWUP_COPY } from './walkoutRules';
 
 interface WalkoutIntakeModalProps {
   isOpen: boolean;
@@ -230,8 +232,11 @@ export function WalkoutIntakeModal({ isOpen, onClose, onSaved }: WalkoutIntakeMo
           <div>
             <h2 className="text-lg font-semibold text-gray-900">Log Walkout</h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Capture the customer who walked out without buying. The
-              system auto-creates a customer record if their mobile is new.
+              Record a visitor who left without buying. This logs the visit
+              only: a follow-up is scheduled separately from the saved
+              walkout, and it is not the General Counter &quot;+1 walk-in&quot;
+              footfall count. If they didn&apos;t tell you something, choose
+              NOT KNOWN rather than guessing.
             </p>
           </div>
           <button onClick={onClose} className="p-1.5 hover:bg-gray-100 rounded text-gray-500" aria-label="Close">
@@ -243,7 +248,11 @@ export function WalkoutIntakeModal({ isOpen, onClose, onSaved }: WalkoutIntakeMo
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {/* SECTION 1 — Customer */}
           <Section title="Customer">
-            <Field label="Full name *" error={errors.customer_name}>
+            <Field
+              label="Full name *"
+              hint="If they didn't give a name, write Not known"
+              error={errors.customer_name}
+            >
               <input
                 type="text"
                 value={form.customer_name}
@@ -299,7 +308,7 @@ export function WalkoutIntakeModal({ isOpen, onClose, onSaved }: WalkoutIntakeMo
                 <Select
                   value={form.has_prescription}
                   onChange={(v) => set('has_prescription', v as YesNo)}
-                  options={['YES', 'NO']}
+                  options={WALKOUT_YES_NO}
                 />
               </Field>
             </Row>
@@ -441,8 +450,7 @@ export function WalkoutIntakeModal({ isOpen, onClose, onSaved }: WalkoutIntakeMo
             </div>
           </div>
           <div className="px-5 py-4 text-sm text-gray-700">
-            You won&apos;t be able to schedule call / WhatsApp / SMS follow-ups,
-            only in-person.
+            {NO_PHONE_FOLLOWUP_COPY}
           </div>
           <div className="px-5 py-3 bg-gray-50 border-t border-gray-200 flex justify-end gap-2">
             <button
