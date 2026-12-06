@@ -215,7 +215,7 @@ export function HRLayout() {
             </div>
             <div>
               <p className="text-sm text-gray-500">Pending Leaves</p>
-              <p className="text-2xl font-bold text-amber-700">{pendingLeaves}</p>
+              <p className="text-2xl font-bold text-amber-700">{leavesQ.isError && !leavesQ.data ? '—' : pendingLeaves}</p>
             </div>
           </div>
         </div>

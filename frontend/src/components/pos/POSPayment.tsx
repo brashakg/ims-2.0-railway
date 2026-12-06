@@ -52,7 +52,8 @@ const STORE_CREDIT_METHOD = 'STORE_CREDIT' as unknown as PaymentEntry['method'];
 // control there was no tender to SPEND it -- the liability sat on the books
 // forever. The balance shown is the server's scoped read (the ledger GET
 // 404s a customer outside the operator's store), and it is fail-CLOSED: an
-// unreadable balance is Rs 0 spendable, never a guess.
+// unreadable balance is nothing spendable, never a guess -- and it is SAID to
+// be unknown (with Retry), never shown as Rs 0 / "no store credit" (STORE-B11-01).
 function StoreCreditRedeemControl({
   customerId,
   balanceDue,
@@ -68,18 +69,22 @@ function StoreCreditRedeemControl({
   removePayment: (index: number) => void;
 }) {
   const [available, setAvailable] = useState<number | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reload, setReload] = useState(0);
   const [amount, setAmount] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let alive = true;
     setAvailable(null);
+    setLoadFailed(false);
     customerApi
       .getStoreCreditLedger(customerId)
       .then((d) => { if (alive) setAvailable(Math.max(0, Number(d?.balance) || 0)); })
-      .catch(() => { if (alive) setAvailable(0); }); // fail-closed
+      // fail-closed: `available` stays null, so nothing can be applied.
+      .catch(() => { if (alive) setLoadFailed(true); });
     return () => { alive = false; };
-  }, [customerId]);
+  }, [customerId, reload]);
 
   const appliedIdx = (payments || []).findIndex((p) => (p.method as string) === 'STORE_CREDIT');
   const applied = appliedIdx >= 0 ? payments[appliedIdx] : null;
@@ -112,7 +117,7 @@ function StoreCreditRedeemControl({
         <p className="text-sm text-gray-600">
           Available:{' '}
           <span className="font-semibold text-emerald-700">
-            {available === null ? '…' : fc(available)}
+            {loadFailed ? 'Unknown' : available === null ? '…' : fc(available)}
           </span>
         </p>
       </div>
@@ -128,6 +133,17 @@ function StoreCreditRedeemControl({
             className="px-3 py-2 min-h-[44px] rounded-lg text-sm font-medium text-red-600 border border-red-300 bg-white hover:bg-red-50"
           >
             Remove
+          </button>
+        </div>
+      ) : loadFailed ? (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-red-700">
+          <span>The store credit balance could not be loaded, so it cannot be used right now.</span>
+          <button
+            type="button"
+            onClick={() => setReload((n) => n + 1)}
+            className="px-3 py-2 min-h-[44px] rounded-lg text-sm font-medium border border-red-300 bg-white hover:bg-red-50"
+          >
+            Retry
           </button>
         </div>
       ) : available !== null && available <= 0 ? (

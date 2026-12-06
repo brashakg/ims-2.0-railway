@@ -17,7 +17,7 @@
 // Assertions read the PAYMENT LEGS (posStore / the target's addPayment), not
 // button states — a leg with the wrong amount is the bug, not a grey button.
 
-import { render, screen, act, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 // Complete Map-backed localStorage for the posStore persist middleware.
@@ -132,12 +132,50 @@ describe('POS store-credit tender (cart mode)', () => {
     expect(storeCreditLegs()).toHaveLength(0);
   });
 
-  it('an unreadable balance is fail-CLOSED: shows no credit, Apply disabled', async () => {
-    ledgerMock.mockRejectedValue(new Error('network'));
+  // STORE-B11-01: an unreadable balance is UNKNOWN (with Retry), never shown
+  // as Rs 0 / "no store credit" -- and still nothing can be spent.
+  it('KEY: an unreadable balance is fail-CLOSED and said to be unknown, with Retry', async () => {
+    ledgerMock.mockRejectedValue(Object.assign(new Error('503'), { response: { status: 503 } }));
+    // Codex's packet: Rs 1,000 credit against a Rs 118 bill.
+    seedCart(118);
+    render(<StepPayment />);
+    await openStoreCredit();
+    const alert = await screen.findByText(/balance could not be loaded/);
+    expect(screen.getByText('Unknown')).toBeTruthy();
+    expect(screen.queryByText('This customer has no store credit.')).toBeNull();
+    expect(screen.queryByText('₹0')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();
+    expect(screen.queryByLabelText('Store credit amount')).toBeNull();
+    expect(storeCreditLegs()).toHaveLength(0);
+    // The ledger is back: Retry shows the real 1,000 and spending re-opens,
+    // still capped by the server-read balance AND by what the bill owes.
+    ledgerMock.mockResolvedValue({ customer_id: 'cust-1', balance: 1000, entries: [] });
+    fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Retry' }));
+    await screen.findByText('₹1,000');
+    const amount = () => screen.getByLabelText('Store credit amount');
+    fireEvent.change(amount(), { target: { value: '119' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(await screen.findByText(/Only ₹118 is still due on this bill/)).toBeTruthy();
+    expect(storeCreditLegs()).toHaveLength(0);
+    fireEvent.change(amount(), { target: { value: '1001' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(await screen.findByText(/Only ₹1,000 of store credit is available/)).toBeTruthy();
+    expect(storeCreditLegs()).toHaveLength(0);
+    fireEvent.change(amount(), { target: { value: '118' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    const legs = storeCreditLegs();
+    expect(legs).toHaveLength(1);
+    expect(legs[0].method).toBe('STORE_CREDIT');
+    expect(legs[0].amount).toBe(118);
+  });
+
+  it('a real zero balance still says "no store credit" (distinct from unknown)', async () => {
+    ledgerMock.mockResolvedValue({ customer_id: 'cust-1', balance: 0, entries: [] });
     seedCart(1200);
     render(<StepPayment />);
     await openStoreCredit();
     expect(await screen.findByText('This customer has no store credit.')).toBeTruthy();
+    expect(screen.queryByText(/balance could not be loaded/)).toBeNull();
     expect(storeCreditLegs()).toHaveLength(0);
   });
 

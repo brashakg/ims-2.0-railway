@@ -1883,7 +1883,8 @@ async def list_leaves(
     scope = _scope_for_request(store_id, current_user)
 
     if leave_repo is None:
-        return {"leaves": [], "total": 0}
+        # DB not connected: say so, never an empty list (HQ-FINAL-HR-01).
+        raise HTTPException(status_code=503, detail="Leave requests could not be loaded. Please try again.")
 
     filter_dict = {}
     if scope is not None:
@@ -1893,7 +1894,11 @@ async def list_leaves(
     if status:
         filter_dict["status"] = status
 
-    leaves = leave_repo.find_many(filter_dict)
+    try:
+        # strict: a read error after startup is a 503, never "No leave requests".
+        leaves = leave_repo.find_many(filter_dict, strict=True)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail="Leave requests could not be loaded. Please try again.") from e
 
     return {"leaves": leaves or [], "total": len(leaves) if leaves else 0}
 

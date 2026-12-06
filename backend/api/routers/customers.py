@@ -3511,16 +3511,17 @@ async def get_store_credit_ledger(
 ):
     """Full credit-note ledger for a customer + current balance, newest first."""
     repo = get_customer_repository()
-    # Object-level store scope (cross-store IDOR fix): out-of-scope -> 404.
-    existing = (
-        _scoped_customer_or_404(customer_id, current_user) if repo is not None else None
-    )
     coll = _ledger_coll()
-    entries = []
-    if coll is not None:
-        entries = list(
-            coll.find({"customer_id": customer_id}, {"_id": 0}).sort("created_at", -1)
-        )
+    if repo is None or coll is None:
+        # DB not connected: a 503, never balance 0 + no entries (the POS would
+        # say "no store credit" over a real balance, STORE-B11-01) and never a
+        # read that skips the store-scope check below.
+        raise HTTPException(status_code=503, detail="Store credit could not be loaded. Please try again.")
+    # Object-level store scope (cross-store IDOR fix): out-of-scope -> 404.
+    existing = _scoped_customer_or_404(customer_id, current_user)
+    entries = list(
+        coll.find({"customer_id": customer_id}, {"_id": 0}).sort("created_at", -1)
+    )
     balance = _current_credit_balance(customer_id, existing)
     return {"customer_id": customer_id, "balance": balance, "entries": entries}
 

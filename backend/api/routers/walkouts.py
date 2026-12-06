@@ -1097,24 +1097,30 @@ async def list_walkouts(
                 detail="No active store on this session",
             )
 
-    items = repo.list_walkouts(
-        store_id=effective_store,
-        date_from=date_from,
-        date_to=date_to,
-        sales_person_id=sales_person_id,
-        primary_walkout_reason=primary_walkout_reason,
-        result=result,
-        skip=skip,
-        limit=limit,
-    )
-    total = repo.count_walkouts(
-        store_id=effective_store,
-        date_from=date_from,
-        date_to=date_to,
-        sales_person_id=sales_person_id,
-        primary_walkout_reason=primary_walkout_reason,
-        result=result,
-    )
+    # strict: a read error is a 503, never "0 total / No walkouts" (STORE-F03).
+    try:
+        items = repo.list_walkouts(
+            store_id=effective_store,
+            date_from=date_from,
+            date_to=date_to,
+            sales_person_id=sales_person_id,
+            primary_walkout_reason=primary_walkout_reason,
+            result=result,
+            skip=skip,
+            limit=limit,
+            strict=True,
+        )
+        total = repo.count_walkouts(
+            store_id=effective_store,
+            date_from=date_from,
+            date_to=date_to,
+            sales_person_id=sales_person_id,
+            primary_walkout_reason=primary_walkout_reason,
+            result=result,
+            strict=True,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=503, detail="Walkouts could not be loaded. Please try again.") from e
 
     return {
         "items": [_serialize_walkout(w) for w in items],

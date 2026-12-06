@@ -107,6 +107,7 @@ def _month_year(month: Optional[int], year: Optional[int]) -> tuple:
 
 
 _ATTENDANCE_READ_FAILED = "Your attendance could not be loaded just now. Please try again."
+_LEAVES_READ_FAILED = "Your leaves could not be loaded just now. Please try again."
 
 
 @router.get("/me/attendance")
@@ -249,7 +250,8 @@ async def my_leaves(
 
     Fills the gap left by ``/hr/leaves/balance/{employee_id}`` (a stub that
     returns an empty balance). Self-only: filters the ``leaves`` collection to
-    the caller's employee_id. Fail-soft.
+    the caller's employee_id. A DB outage is a 503, never a 200 with zero
+    leaves (STORE-B4-01): the screen must say "could not load", not "none".
     """
     _, yr = _month_year(None, year)
     caller = _caller_id(current_user)
@@ -258,9 +260,11 @@ async def my_leaves(
         "leaves": [],
         "summary": {"approved_days": 0, "pending_days": 0, "by_type": {}},
     }
-    db = _get_db()
-    if db is None or not caller:
+    if not caller:
         return empty
+    db = _get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail=_LEAVES_READ_FAILED)
 
     try:
         docs = list(
@@ -324,7 +328,7 @@ async def my_leaves(
         }
     except Exception as e:
         logger.error("Self leaves read failed: %s", e)
-        return empty
+        raise HTTPException(status_code=503, detail=_LEAVES_READ_FAILED) from e
 
 
 @router.post("/me/leaves", status_code=201)

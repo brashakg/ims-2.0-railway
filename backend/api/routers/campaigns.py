@@ -421,16 +421,9 @@ async def list_campaigns(
     conversion) for the dashboard header."""
     db = _marketing_get_db()
     if db is None:
-        return {
-            "campaigns": [],
-            "total": 0,
-            "summary": {
-                "active": 0,
-                "total_sent": 0,
-                "open_rate": 0.0,
-                "conversion": 0.0,
-            },
-        }
+        # DB not connected: a 503, never "No campaigns yet" + zeros over saved
+        # drafts (HQ-UX10).
+        raise HTTPException(status_code=503, detail="Campaigns could not be loaded. Please try again.")
     query: Dict[str, Any] = {}
     scope = _list_scope(store_id, current_user)
     if scope:

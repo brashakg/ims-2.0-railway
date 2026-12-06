@@ -258,10 +258,10 @@ describe('Save & next: review fixes (PR #1267)', () => {
     ]);
   });
 
-  it('a next product that will not load is dropped and the walk moves on', async () => {
+  it('a next product that no longer exists (404) is dropped and the walk moves on', async () => {
     stashQueue(['P-A', 'P-B', 'P-C']);
     productSpies.getProduct.mockImplementation(async (id: unknown) => {
-      if (id === 'P-B') throw new Error('404');
+      if (id === 'P-B') throw Object.assign(new Error('404'), { response: { status: 404 } });
       return product(String(id));
     });
     renderAt('/catalog/add?edit=P-A&from=list');
@@ -276,6 +276,87 @@ describe('Save & next: review fixes (PR #1267)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
     await waitFor(() => expect(productSpies.updateProduct).toHaveBeenCalledTimes(1));
     expect(productSpies.updateProduct.mock.calls[0][0]).toBe('P-C');
+  });
+
+  // STORE-B9-01 / CAT03: a read that FAILED (503) is not a gone product. The
+  // one-result list used to drop it, re-fetch the same list, land on the same
+  // id and leave an empty Add Product with no Retry.
+  it('one-result list + product read 503: keeps the product, a lasting panel with Try again, no save', async () => {
+    stashQueue(['P-A'], 1);
+    productSpies.getProducts.mockImplementation(async () => ({ products: [{ product_id: 'P-A' }], total_count: 1 }));
+    productSpies.getProduct.mockRejectedValue(Object.assign(new Error('503'), { response: { status: 503 } }));
+    renderAt('/catalog/add?edit=P-A&from=list');
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product P-A/);
+    await sleep(30);
+    expect(where()).toBe('/catalog/add?edit=P-A&from=list');
+    expect(readReviewQueue(EDIT_QUEUE_KEY)?.ids).toEqual(['P-A']); // not dropped
+    expect(screen.queryByRole('button', { name: /Save product/ })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    await sleep(30);
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    expect(productSpies.updateProduct).not.toHaveBeenCalled();
+    // Healthy again: Try again opens the SAME product, and Save writes it.
+    productSpies.getProduct.mockImplementation(async (id: unknown) => product(String(id)));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('button', { name: /Save changes/ });
+    await sleep(30);
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(productSpies.updateProduct).toHaveBeenCalledTimes(1));
+    expect(productSpies.updateProduct.mock.calls[0][0]).toBe('P-A');
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+  });
+
+  // STORE-B9-01: a GENUINE 404 on a one-result list. The product is dropped
+  // and the list re-read: if the list still names it, the address could not
+  // change and an empty Add Product sat there -- now the lasting panel.
+  it('one-result list + product 404 while the list still returns it: the lasting panel, no empty form', async () => {
+    stashQueue(['P-A'], 1);
+    productSpies.getProducts.mockImplementation(async () => ({ products: [{ product_id: 'P-A' }], total_count: 1 }));
+    productSpies.getProduct.mockRejectedValue(Object.assign(new Error('404'), { response: { status: 404 } }));
+    renderAt('/catalog/add?edit=P-A&from=list');
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product P-A/);
+    expect(panel.textContent).toMatch(/No product has this id/);
+    await sleep(30);
+    expect(screen.queryByText(/One screen\. One SKU/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Save product/ })).toBeNull();
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    expect(productSpies.updateProduct).not.toHaveBeenCalled();
+  });
+
+  it('one-result list + product 404 and the list is now empty: back to the list', async () => {
+    stashQueue(['P-A'], 1);
+    productSpies.getProducts.mockImplementation(async () => ({ products: [], total_count: 0 }));
+    productSpies.getProduct.mockRejectedValue(Object.assign(new Error('404'), { response: { status: 404 } }));
+    renderAt('/catalog/add?edit=P-A&from=list');
+    await waitFor(() => expect(where()).toMatch(/^\/catalog\?/));
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    expect(productSpies.updateProduct).not.toHaveBeenCalled();
+  });
+
+  it('walking a longer list, a next product read 503 stops on THAT product with Try again (not skipped)', async () => {
+    stashQueue(['P-A', 'P-B', 'P-C']);
+    productSpies.getProduct.mockImplementation(async (id: unknown) => {
+      if (id === 'P-B') throw Object.assign(new Error('503'), { response: { status: 503 } });
+      return product(String(id));
+    });
+    renderAt('/catalog/add?edit=P-A&from=list');
+    await screen.findByTestId('edit-queue-pos');
+    await sleep(30);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product P-B/);
+    expect(new URLSearchParams(where().split('?')[1]).get('edit')).toBe('P-B');
+    expect(loadedIds()).toEqual(['P-A', 'P-B']); // P-C was not opened behind it
+    expect(readReviewQueue(EDIT_QUEUE_KEY)?.ids).toEqual(['P-A', 'P-B', 'P-C']);
+    productSpies.getProduct.mockImplementation(async (id: unknown) => product(String(id)));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('button', { name: /Save changes/ });
+    await sleep(30);
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(productSpies.updateProduct).toHaveBeenCalledTimes(1));
+    expect(productSpies.updateProduct.mock.calls[0][0]).toBe('P-B');
   });
 
   it('from Save & next until the next product is in the form, nothing can be saved', async () => {

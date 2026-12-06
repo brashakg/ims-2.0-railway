@@ -776,7 +776,7 @@ class _ProductRepo:
     def find_by_sku(self, _sku):
         return dict(_PRODUCT)
 
-    def find_by_id(self, _pid):
+    def find_by_id(self, _pid, *, strict=False):
         return dict(_PRODUCT)
 
     def find_many(self, _flt, skip=0, limit=50, strict=False):

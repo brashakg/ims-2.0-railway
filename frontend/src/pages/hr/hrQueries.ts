@@ -79,13 +79,14 @@ export function useAttendance(storeId: string | undefined) {
   });
 }
 
-/** Leave requests. Store-gated only because the old page gated it. */
+/** Leave requests. Store-gated only because the old page gated it.
+ *  A failed read THROWS (isError) -- never "No leave requests" (HQ-FINAL-HR-01). */
 export function useLeaveRequests(storeId: string | undefined) {
   return useQuery({
     queryKey: ['hr', 'leaves', storeId ?? 'none'] as const,
     enabled: !!storeId,
     queryFn: async () => {
-      const data = await hrApi.getLeaves().catch(() => ({ leaves: [] }));
+      const data = await hrApi.getLeaves();
       return unwrapHrList<LeaveRequest>(data, 'leaves');
     },
   });
