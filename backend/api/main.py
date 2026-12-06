@@ -84,6 +84,7 @@ from .routers import (
     clinical_device_import_router,
     admin_router,
     admin_catalog_router,
+    lens_master_read_router,
     admin_extras_router,
     handoffs_router,
     transfers_router,
@@ -1496,6 +1497,11 @@ app.include_router(
 app.include_router(admin_router, prefix="/api/v1/admin", tags=["Admin"])
 app.include_router(
     admin_catalog_router, prefix="/api/v1/admin", tags=["Admin · Catalog"]
+)
+# DEC05-SALES-01: sale-role READS of the lens masters for the Billing +Lens
+# wizard; writes stay on the Admin router above.
+app.include_router(
+    lens_master_read_router, prefix="/api/v1/lens-masters", tags=["Lens masters"]
 )
 app.include_router(
     admin_extras_router, prefix="/api/v1/admin", tags=["Admin · Discounts & System"]

@@ -24,10 +24,10 @@ const put = api.put as unknown as ReturnType<typeof vi.fn>;
 const del = api.delete as unknown as ReturnType<typeof vi.fn>;
 
 const LISTS: Record<string, unknown> = {
-  '/admin/lens/brands': { brands: [{ brand_id: 'LB-1', name: 'Zeiss', code: 'ZEISS' }, { brand_id: 'LB-2', name: 'Hoya', code: 'HOYA' }] },
-  '/admin/lens/indices': { indices: [{ index_id: 'LI-1', value: '1.60', multiplier: 1.2, description: 'Thin' }] },
-  '/admin/lens/coatings': { coatings: [{ coating_id: 'LC-1', name: 'Blue Cut', code: 'BLUE_CUT', price: 500 }] },
-  '/admin/lens/addons': { addons: [{ addon_id: 'LA-1', name: 'Tint', code: 'TINT', price: 300, type: 'ADDON' }] },
+  '/lens-masters/brands': { brands: [{ brand_id: 'LB-1', name: 'Zeiss', code: 'ZEISS' }, { brand_id: 'LB-2', name: 'Hoya', code: 'HOYA' }] },
+  '/lens-masters/indices': { indices: [{ index_id: 'LI-1', value: '1.60', multiplier: 1.2, description: 'Thin' }] },
+  '/lens-masters/coatings': { coatings: [{ coating_id: 'LC-1', name: 'Blue Cut', code: 'BLUE_CUT', price: 500 }] },
+  '/lens-masters/addons': { addons: [{ addon_id: 'LA-1', name: 'Tint', code: 'TINT', price: 300, type: 'ADDON' }] },
 };
 
 beforeEach(() => {

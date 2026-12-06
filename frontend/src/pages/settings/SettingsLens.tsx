@@ -6,7 +6,7 @@ import { useState, useEffect } from 'react';
 import { Plus, Edit2, Trash2 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
 import { adminLensApi } from '../../services/api';
-import { getErrorMessage } from '../../utils/errorHandler';
+import { getErrorMessage, getErrorStatus } from '../../utils/errorHandler';
 import type { LensBrand, LensIndex, LensCoating, LensAddon } from './settingsTypes';
 
 // L1-F08: a price must be a plain non-negative rupee amount (up to 2 decimals).
@@ -19,6 +19,37 @@ function parseLensPrice(raw: string | null): number | null {
   // A 400-digit string passes the pattern but is Infinity as a number.
   const n = Number(t);
   return Number.isFinite(n) ? n : null;
+}
+
+// DEC05-SALES-01 (Settings side): a failed lens-master read is NOT an empty
+// setup. These screens used to turn every failed read into an empty list, so a
+// refused read or an outage showed "No lens brands configured" over masters an
+// Admin had already saved, and offered Add buttons on top of it. Same split as
+// the Billing +Lens window: refused (401/403) vs unreachable (5xx/network).
+export const LENS_SETTINGS_LOAD_MESSAGES = {
+  denied:
+    'Your sign-in is not allowed to read the lens masters. Lens Master and Lens Pricing are managed by an Admin or Superadmin.',
+  unavailable:
+    'Could not load the lens masters just now (connection or server problem). Nothing has been changed; press Retry.',
+};
+
+export function lensSettingsLoadError(settled: PromiseSettledResult<unknown>[]): string | null {
+  const failed = settled.flatMap((r) => (r.status === 'rejected' ? [getErrorStatus(r.reason) ?? 0] : []));
+  if (failed.length === 0) return null;
+  return failed.some((st) => st === 401 || st === 403)
+    ? LENS_SETTINGS_LOAD_MESSAGES.denied
+    : LENS_SETTINGS_LOAD_MESSAGES.unavailable;
+}
+
+export function LensLoadErrorBanner({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="p-4 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700 flex flex-wrap items-center justify-between gap-3">
+      <span>{message}</span>
+      <button type="button" onClick={onRetry} className="btn-secondary text-sm">
+        Retry
+      </button>
+    </div>
+  );
 }
 
 // Audit L1-F09: the row actions were bare 12px SVGs with a click handler - no
@@ -63,21 +94,25 @@ export function LensMasterSection() {
     loadLensData();
   }, []);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const loadLensData = async () => {
-    try {
-      const [brandsRes, indicesRes, coatingsRes, addonsRes] = await Promise.all([
-        adminLensApi.getLensBrands().catch(() => ({ brands: [] })),
-        adminLensApi.getLensIndices().catch(() => ({ indices: [] })),
-        adminLensApi.getLensCoatings().catch(() => ({ coatings: [] })),
-        adminLensApi.getLensAddons().catch(() => ({ addons: [] })),
-      ]);
-      setLensBrands(brandsRes?.brands || brandsRes || []);
-      setLensIndices(indicesRes?.indices || indicesRes || []);
-      setLensCoatings(coatingsRes?.coatings || coatingsRes || []);
-      setLensAddons(addonsRes?.addons || addonsRes || []);
-    } catch {
-      // Lens API not available
-    }
+    const settled = await Promise.allSettled([
+      adminLensApi.getLensBrands(),
+      adminLensApi.getLensIndices(),
+      adminLensApi.getLensCoatings(),
+      adminLensApi.getLensAddons(),
+    ]);
+    const failure = lensSettingsLoadError(settled);
+    setLoadError(failure);
+    if (failure) return;
+    const [brandsRes, indicesRes, coatingsRes, addonsRes] = settled.map((r) =>
+      r.status === 'fulfilled' ? r.value : {},
+    );
+    setLensBrands(brandsRes?.brands || []);
+    setLensIndices(indicesRes?.indices || []);
+    setLensCoatings(coatingsRes?.coatings || []);
+    setLensAddons(addonsRes?.addons || []);
   };
 
   return (
@@ -87,6 +122,10 @@ export function LensMasterSection() {
         <p className="text-sm text-gray-500 mb-6">
           Configure lens brands, indices, coatings, and add-ons for the lens selection workflow in POS.
         </p>
+
+        {loadError ? (
+          <LensLoadErrorBanner message={loadError} onRetry={loadLensData} />
+        ) : (<>
 
         {/* Lens Brands */}
         <div className="mb-6">
@@ -389,6 +428,7 @@ export function LensMasterSection() {
             )}
           </div>
         </div>
+        </>)}
       </div>
     </div>
   );

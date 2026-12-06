@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import clsx from 'clsx';
 import { useToast } from '../../../context/ToastContext';
+import { useAuth } from '../../../context/AuthContext';
 import { productApi } from '../../../services/api/products';
 import { hsnOptions } from '../../../constants/gstRuntime';
 import {
@@ -47,6 +48,9 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
     markDifferent, answeredIds,
     copyFromLastFields, copyFromLast, lastSaved, images,
   } = form;
+  // Brand Master (settingsSections 'brands') is SUPERADMIN/ADMIN only; hasRole
+  // passes both.
+  const canManageBrands = useAuth().hasRole(['ADMIN']);
   // "Auto-fill with AI" (description) round-trip in flight.
   const [generatingDesc, setGeneratingDesc] = useState(false);
   // A finished product's category is locked in the editor; an ordered draft's is not.
@@ -182,14 +186,25 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
       )}
       {/* Brand Master is the single source for brands: an EMPTY options list
           (owner hasn't added brands yet) gets a pointer instead of silently
-          offering nothing. */}
+          offering nothing. HQ-UX-02: Brand Master is Admin-only, so only an
+          Admin gets the link; everyone else is told who adds brands. */}
       {field.type === 'select' && field.options?.length === 0 && (
-        <p className="text-amber-600 text-xs mt-1">
-          No {field.name === 'brand_name' ? 'brands' : 'values'} saved yet — add them in{' '}
-          <Link to="/settings" className="underline font-medium">
-            Settings → {field.name === 'brand_name' ? 'Brand Master' : 'Catalog Dictionary'}
-          </Link>.
-        </p>
+        field.name === 'brand_name' && !canManageBrands ? (
+          <p className="text-amber-600 text-xs mt-1" data-testid="qa-no-brands-ask-admin">
+            No brands saved yet. Brands are added by an Admin in Settings → Brand Master;
+            ask your Admin to add this brand, then reopen Add product.
+          </p>
+        ) : (
+          <p className="text-amber-600 text-xs mt-1">
+            No {field.name === 'brand_name' ? 'brands' : 'values'} saved yet — add them in{' '}
+            <Link
+              to={field.name === 'brand_name' ? '/settings/brands' : '/settings/catalog-dictionary'}
+              className="underline font-medium"
+            >
+              Settings → {field.name === 'brand_name' ? 'Brand Master' : 'Catalog Dictionary'}
+            </Link>.
+          </p>
+        )
       )}
       {errors[field.name] && (
         <p className="text-red-500 text-xs mt-1">{errors[field.name]}</p>

@@ -12,10 +12,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const { lists } = vi.hoisted(() => ({
   lists: {
-    '/admin/lens/brands': { brands: [{ brand_id: 'LB-1', name: 'D44 Lens', code: 'D44' }] },
-    '/admin/lens/indices': { indices: [{ index_id: 'LI-1', value: '1.67', description: 'Thin', multiplier: 1.2 }] },
-    '/admin/lens/coatings': { coatings: [{ coating_id: 'LC-1', name: 'D44 Coat', code: 'DC', price: 500 }] },
-    '/admin/lens/addons': {
+    '/lens-masters/brands': { brands: [{ brand_id: 'LB-1', name: 'D44 Lens', code: 'D44' }] },
+    '/lens-masters/indices': { indices: [{ index_id: 'LI-1', value: '1.67', description: 'Thin', multiplier: 1.2 }] },
+    '/lens-masters/coatings': { coatings: [{ coating_id: 'LC-1', name: 'D44 Coat', code: 'DC', price: 500 }] },
+    '/lens-masters/addons': {
       addons: [
         { addon_id: 'LA-1', name: 'D44 Tint', code: 'T', price: 300, type: 'TINT' },
         { addon_id: 'LA-2', name: 'D44 Protect', code: 'P', price: 200, type: 'PROTECT' },

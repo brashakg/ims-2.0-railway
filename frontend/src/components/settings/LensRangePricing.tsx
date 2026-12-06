@@ -18,6 +18,7 @@ import { adminLensApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { lensSettingsLoadError, LensLoadErrorBanner } from '../../pages/settings/SettingsLens';
 
 type Parameter = 'sphere' | 'cylinder' | 'addition';
 type Category = 'SINGLE_VISION' | 'BIFOCAL' | 'PROGRESSIVE' | 'OFFICE';
@@ -60,6 +61,7 @@ export function LensRangePricingSection() {
   const [ranges, setRanges] = useState<RangeRow[]>([]);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [filterBrand, setFilterBrand] = useState('');
   const [filterIndex, setFilterIndex] = useState('');
   const [filterCategory, setFilterCategory] = useState('');
@@ -85,24 +87,26 @@ export function LensRangePricingSection() {
   // ---- Data load -------------------------------------------------
   const load = async () => {
     setLoading(true);
-    try {
-      const [brandsR, indicesR, rangesR] = await Promise.all([
-        adminLensApi.getLensBrands().catch(() => ({ brands: [] })),
-        adminLensApi.getLensIndices().catch(() => ({ indices: [] })),
-        adminLensApi.listLensPricingRanges({
-          brand_id: filterBrand || undefined,
-          index_id: filterIndex || undefined,
-          category: filterCategory || undefined,
-        }).catch(() => ({ ranges: [], total: 0 })),
-      ]);
-      setBrands((brandsR as { brands?: LensBrand[] })?.brands || (brandsR as LensBrand[]) || []);
-      setIndices((indicesR as { indices?: LensIndex[] })?.indices || (indicesR as LensIndex[]) || []);
+    // DEC05-SALES-01: a failed read is shown as a failure, never as "No active
+    // ranges yet" over brackets an Admin already saved.
+    const settled = await Promise.allSettled([
+      adminLensApi.getLensBrands(),
+      adminLensApi.getLensIndices(),
+      adminLensApi.listLensPricingRanges({
+        brand_id: filterBrand || undefined,
+        index_id: filterIndex || undefined,
+        category: filterCategory || undefined,
+      }),
+    ]);
+    const failure = lensSettingsLoadError(settled);
+    setLoadError(failure);
+    if (!failure) {
+      const [brandsR, indicesR, rangesR] = settled.map((r) => (r.status === 'fulfilled' ? r.value : {}));
+      setBrands((brandsR as { brands?: LensBrand[] })?.brands || []);
+      setIndices((indicesR as { indices?: LensIndex[] })?.indices || []);
       setRanges((rangesR as { ranges?: RangeRow[] })?.ranges || []);
-    } catch {
-      toast.error('Could not load range pricing');
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   useEffect(() => {
@@ -265,6 +269,8 @@ export function LensRangePricingSection() {
           <div className="flex items-center justify-center py-12">
             <Loader2 className="w-6 h-6 animate-spin text-bv-red-600" />
           </div>
+        ) : loadError ? (
+          <LensLoadErrorBanner message={loadError} onRetry={load} />
         ) : groupKeys.length === 0 ? (
           <div className="text-center py-10 text-sm text-gray-500 border border-dashed border-gray-300 rounded-lg">
             No active ranges yet. Add one below.
@@ -379,7 +385,7 @@ export function LensRangePricingSection() {
         )}
 
         {/* Add row */}
-        {canEdit && (
+        {canEdit && !loadError && (
           <div className="mt-6 border-t border-gray-200 pt-4">
             <p className="text-sm font-medium text-gray-700 mb-2">Add new range</p>
             <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-7 gap-2">

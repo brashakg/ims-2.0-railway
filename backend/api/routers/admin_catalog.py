@@ -35,7 +35,8 @@ from datetime import datetime
 import uuid
 
 from .admin import _require_admin_role
-from .auth import get_current_user
+from .auth import get_current_user, require_roles
+from .orders._shared import SALE_ROLES
 from ..services.gst_rates import (
     seed_hsn_gst_master,
     invalidate_cache as invalidate_gst_cache,
@@ -44,6 +45,14 @@ from ..services.gst_rates import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[Depends(_require_admin_role)])
+
+# DEC05-SALES-01: the Billing +Lens wizard READS the four lens masters (brands,
+# indices, coatings, add-ons). Those reads are open to every role that may ring
+# a sale (orders/_shared.SALE_ROLES), mounted at /api/v1/lens-masters; every
+# master WRITE stays on the ADMIN-gated `router` above. The masters are
+# chain-wide reference data (no store field), so there is no store scope to
+# narrow. Settings > Lens Master (Admin) reads through the same routes.
+lens_master_read_router = APIRouter(dependencies=[Depends(require_roles(*SALE_ROLES))])
 
 
 # ============================================================================
@@ -85,10 +94,17 @@ def _list_envelope(
     plural_key: str,
     filter_: Optional[Dict] = None,
     sort_field: str = "name",
+    strict: bool = False,
 ) -> Dict:
-    """Standard list-response shape for any master-data collection."""
+    """Standard list-response shape for any master-data collection.
+
+    strict=True (the sale-role lens-master reads, DEC05-SALES-01): an offline
+    DB or a failing query is a 503, never a 200 empty list - the +Lens wizard
+    must not tell staff "nothing is set up" during an outage."""
     coll = _coll(coll_name)
     if coll is None:
+        if strict:
+            raise HTTPException(status_code=503, detail="Database not available")
         return {plural_key: [], "total": 0}
     docs: List[Dict] = []
     try:
@@ -97,8 +113,10 @@ def _list_envelope(
             scrubbed = _scrub(doc)
             if scrubbed is not None:
                 docs.append(scrubbed)
-    except Exception:
-        pass
+    except Exception as exc:
+        if strict:
+            logger.warning("master list read failed for %s: %s", coll_name, exc)
+            raise HTTPException(status_code=503, detail="Lens list could not be read") from exc
     return {plural_key: docs, "total": len(docs)}
 
 
@@ -798,9 +816,9 @@ class LensPricingCreate(_LensNumbers):
 # ---------------- Lens brands ----------------
 
 
-@router.get("/lens/brands")
+@lens_master_read_router.get("/brands")
 async def list_lens_brands():
-    return _list_envelope("lens_brand_masters", "brands", sort_field="name")
+    return _list_envelope("lens_brand_masters", "brands", sort_field="name", strict=True)
 
 
 @router.post("/lens/brands", status_code=201)
@@ -849,9 +867,9 @@ async def delete_lens_brand(brand_id: str):
 # ---------------- Lens indices ----------------
 
 
-@router.get("/lens/indices")
+@lens_master_read_router.get("/indices")
 async def list_lens_indices():
-    return _list_envelope("lens_index_masters", "indices", sort_field="value")
+    return _list_envelope("lens_index_masters", "indices", sort_field="value", strict=True)
 
 
 @router.post("/lens/indices", status_code=201)
@@ -883,9 +901,9 @@ async def delete_lens_index(index_id: str):
 # ---------------- Lens coatings ----------------
 
 
-@router.get("/lens/coatings")
+@lens_master_read_router.get("/coatings")
 async def list_lens_coatings():
-    return _list_envelope("lens_coating_masters", "coatings", sort_field="name")
+    return _list_envelope("lens_coating_masters", "coatings", sort_field="name", strict=True)
 
 
 @router.post("/lens/coatings", status_code=201)
@@ -916,9 +934,9 @@ async def delete_lens_coating(coating_id: str):
 # ---------------- Lens add-ons ----------------
 
 
-@router.get("/lens/addons")
+@lens_master_read_router.get("/addons")
 async def list_lens_addons():
-    return _list_envelope("lens_addon_masters", "addons", sort_field="name")
+    return _list_envelope("lens_addon_masters", "addons", sort_field="name", strict=True)
 
 
 @router.post("/lens/addons", status_code=201)

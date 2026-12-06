@@ -1,5 +1,5 @@
 """
-POLICY rows: /lens-catalog, /lens-enums, /catalog-field-options, /lens-stock, /loyalty.
+POLICY rows: /lens-masters, /lens-catalog, /lens-enums, /catalog-field-options, /lens-stock, /loyalty.
 
 Moved VERBATIM from the flat ``api/services/rbac_policy.py`` lines 3908-4171.
 These rows are load-bearing DATA. Their ORDER is preserved (``policy_for``
@@ -12,7 +12,25 @@ from __future__ import annotations
 
 from typing import Dict, List
 
+_SALE: List[str] = [
+    "ADMIN",
+    "AREA_MANAGER",
+    "CASHIER",
+    "SALES_CASHIER",
+    "SALES_STAFF",
+    "STORE_MANAGER",
+    "SUPERADMIN",
+]
+
 ROWS: List[Dict[str, object]] = [
+    # --- /api/v1/lens-masters (DEC05-SALES-01) ---
+    # READ-only lens masters for the Billing +Lens wizard: exactly the roles
+    # that may ring a sale (orders/_shared.SALE_ROLES, mirrored by the
+    # POST /api/v1/orders row). Master writes stay /api/v1/admin/lens/* ADMIN.
+    {"method": "GET", "path": "/api/v1/lens-masters/addons", "allowed": _SALE},
+    {"method": "GET", "path": "/api/v1/lens-masters/brands", "allowed": _SALE},
+    {"method": "GET", "path": "/api/v1/lens-masters/coatings", "allowed": _SALE},
+    {"method": "GET", "path": "/api/v1/lens-masters/indices", "allowed": _SALE},
     # --- /api/v1/lens-catalog ---
     {"method": "GET", "path": "/api/v1/lens-catalog", "allowed": "AUTHENTICATED"},
     {

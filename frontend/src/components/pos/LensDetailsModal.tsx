@@ -7,6 +7,7 @@
 import { useState, useEffect } from 'react';
 import { X, Eye, ChevronRight, ChevronLeft, Check, AlertCircle } from 'lucide-react';
 import { adminLensApi } from '../../services/api';
+import { getErrorStatus } from '../../utils/errorHandler';
 
 export interface LensDetails {
   brandId: string;
@@ -64,6 +65,17 @@ interface LensAddon {
 
 type Step = 'brand' | 'index' | 'coating' | 'addons' | 'summary';
 
+// What the +Lens window says when it cannot offer a lens. Each names who can
+// act and what the person at the till can do now.
+export const LENS_LOAD_MESSAGES = {
+  denied:
+    'Your sign-in is not allowed to read the lens list. Ask your Store Manager or Admin to check your role. The frame and the rest of the bill are unchanged.',
+  unavailable:
+    'Could not load the lens list just now (connection or server problem). Press Retry; nothing on the bill has changed.',
+  empty:
+    'No lens brands or indices have been set up yet. An Admin adds them in Settings → Lens Master; ask your Admin, then press Retry.',
+};
+
 export function LensDetailsModal({ onClose, onSave }: LensDetailsModalProps) {
   const [step, setStep] = useState<Step>('brand');
   const [isLoading, setIsLoading] = useState(false);
@@ -94,33 +106,44 @@ export function LensDetailsModal({ onClose, onSave }: LensDetailsModalProps) {
     setIsLoading(true);
     setError(null);
 
-    try {
-      const [brandsRes, indicesRes, coatingsRes, addonsRes] = await Promise.all([
-        adminLensApi.getLensBrands().catch(() => ({ brands: [] })),
-        adminLensApi.getLensIndices().catch(() => ({ indices: [] })),
-        adminLensApi.getLensCoatings().catch(() => ({ coatings: [] })),
-        adminLensApi.getLensAddons().catch(() => ({ addons: [] })),
-      ]);
-
-      const loadedBrands = brandsRes?.brands || brandsRes || [];
-      const loadedIndices = indicesRes?.indices || indicesRes || [];
-      const loadedCoatings = coatingsRes?.coatings || coatingsRes || [];
-      const loadedAddons = addonsRes?.addons || addonsRes || [];
-
-      setBrands(loadedBrands);
-      setIndices(loadedIndices);
-      setCoatings(loadedCoatings);
-      setAddons(loadedAddons);
-
-      // If no data, show error
-      if (loadedBrands.length === 0 && loadedIndices.length === 0) {
-        setError('No lens configuration found. Please configure lens brands and options in Settings first.');
-      }
-    } catch {
-      setError('Failed to load lens configuration. Please try again.');
-    } finally {
+    // DEC05-SALES-01: a failed read is NOT an empty setup. Swallowing each
+    // error into an empty list told Sales staff (403 on the old Admin-only
+    // reads) that "no lens configuration" existed and sent them to Settings
+    // they cannot open. Any failed list now says what actually happened.
+    const settled = await Promise.allSettled([
+      adminLensApi.getLensBrands(),
+      adminLensApi.getLensIndices(),
+      adminLensApi.getLensCoatings(),
+      adminLensApi.getLensAddons(),
+    ]);
+    const statuses = settled.map((r) =>
+      r.status === 'rejected' ? getErrorStatus(r.reason) ?? 0 : 200,
+    );
+    if (statuses.some((st) => st === 401 || st === 403)) {
+      setError(LENS_LOAD_MESSAGES.denied);
       setIsLoading(false);
+      return;
     }
+    if (statuses.some((st) => st !== 200)) {
+      setError(LENS_LOAD_MESSAGES.unavailable);
+      setIsLoading(false);
+      return;
+    }
+    const [brandsRes, indicesRes, coatingsRes, addonsRes] = settled.map((r) =>
+      r.status === 'fulfilled' ? r.value : {},
+    );
+    const loadedBrands = brandsRes?.brands || [];
+    const loadedIndices = indicesRes?.indices || [];
+    setBrands(loadedBrands);
+    setIndices(loadedIndices);
+    setCoatings(coatingsRes?.coatings || []);
+    setAddons(addonsRes?.addons || []);
+
+    // Read fine, nothing saved: a genuinely empty setup, owned by Admin.
+    if (loadedBrands.length === 0 && loadedIndices.length === 0) {
+      setError(LENS_LOAD_MESSAGES.empty);
+    }
+    setIsLoading(false);
   };
 
   // THE made-to-order lens price. Every figure on this window is per LENS
@@ -263,7 +286,7 @@ export function LensDetailsModal({ onClose, onSave }: LensDetailsModalProps) {
                   <h3 className="font-medium text-gray-900 mb-4">Select Lens Brand</h3>
                   {brands.length === 0 ? (
                     <p className="text-gray-500 text-center py-8">
-                      No lens brands configured. Please add brands in Settings.
+                      No lens brands set up yet. An Admin adds them in Settings → Lens Master.
                     </p>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
@@ -332,7 +355,7 @@ export function LensDetailsModal({ onClose, onSave }: LensDetailsModalProps) {
                   <h3 className="font-medium text-gray-900 mb-4">Select Lens Index</h3>
                   {indices.length === 0 ? (
                     <p className="text-gray-500 text-center py-8">
-                      No lens indices configured. Please add indices in Settings.
+                      No lens indices set up yet. An Admin adds them in Settings → Lens Master.
                     </p>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
@@ -366,7 +389,7 @@ export function LensDetailsModal({ onClose, onSave }: LensDetailsModalProps) {
                   <h3 className="font-medium text-gray-900 mb-4">Select Coating</h3>
                   {coatings.length === 0 ? (
                     <p className="text-gray-500 text-center py-8">
-                      No coatings configured. Please add coatings in Settings.
+                      No coatings set up yet. An Admin adds them in Settings → Lens Master.
                     </p>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
