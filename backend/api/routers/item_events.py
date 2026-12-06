@@ -343,7 +343,8 @@ def _book_damage_loss(db, stock_id, current_user) -> None:
     the piece out of DAMAGED but its undo did not save) is taken back first,
     so one piece is never two losses. A customer-returned piece set aside
     books its row too: finance customer_return_adjustments gives its sale
-    cost back on this row's day, so it is one cost in either order. Raises
+    cost back on this row's day, so it is one cost in either order, and
+    charges it back on the day the row is undone. Raises
     when a row cannot be written."""
     from ..services.product_cost import book_stock_loss, reverse_stock_loss, written_off_cost
     from ..utils.event_time import parse_event_utc, utc_event_iso, utc_now_iso

@@ -905,8 +905,11 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
     -> AVAILABLE, the ledger both release doors write); a Shopify refund's
     unit put back through Goods back (its review row's goods_landed, one
     entry per landed unit of every press, a partial one too; a legacy row's
-    goods_restock by goods_back_at). A set-aside piece written off or sent to
-    the supplier stays in the cost of goods. A HISTORICAL order (our Shopify
+    goods_restock by goods_back_at). A set-aside piece written off as damaged
+    gives its sale cost back on its D162 loss row's day (the loss line holds
+    it from then); that damage undone charges it back on the undo day. A
+    set-aside piece sent to the supplier (RTV) stays in the cost of goods,
+    as does one held, never damaged or released. A HISTORICAL order (our Shopify
     order-history import; IMS never held its stock, no unit ever goes back)
     gives back the cost its sale recorded with a credit note that brought
     goods back, at the note's date (decisions D42(c), D45(b)): its goods
@@ -1045,13 +1048,16 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
             )
         } if order_ids else {}
         picked = [p for p in picked if p[0].get("order_id") in orders and is_real_sale(orders[p[0]["order_id"]])]
-        # When each set-aside piece left the sale's cost: its first release
-        # back to sale, or its first damage write-off -- its D162 loss row
-        # (item_events._book_damage_loss) carries the cost from that day, so
-        # the sale cost comes back the same day, read from that same row
+        # When each set-aside piece's sale cost left COGS, and came back: its
+        # first release back to sale, or a damage write-off -- its D162 loss
+        # row (item_events._book_damage_loss) carries the cost from that day,
+        # so the sale cost comes back the same day, read from that same row
         # whatever order the return noted the piece and the write-off ran in.
+        # That damage undone (its undo:{line_key} row, the piece set aside
+        # again) charges the sale cost back on the undo day, so the piece is
+        # once more held at its sale cost, as one never damaged (rr2).
         held = {sid for p in picked for sid in (p[0].get("quarantined_stock_ids") or [])}
-        releases: Dict[str, list] = {}
+        moves: Dict[str, list] = {}  # stock_id -> [(at, rank, kind, line_key)]
         if held:
             for ev in db.get_collection("item_events").find(
                 {"stock_id": {"$in": list(held)}, "event_type": "quarantine.out", "to_state": "AVAILABLE"},
@@ -1059,14 +1065,36 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
             ):
                 at = parse_event_utc_naive(ev.get("at"))
                 if at is not None:
-                    releases.setdefault(ev["stock_id"], []).append(at)
+                    moves.setdefault(ev["stock_id"], []).append((at, 0, "out", None))
             for row in db.get_collection("stock_shrinkage").find(
-                {"source": "QUARANTINE_DAMAGE", "stock_id": {"$in": list(held)}},
-                {"_id": 0, "stock_id": 1, "written_off_at": 1, "recorded_at": 1},
+                {"source": {"$in": ["QUARANTINE_DAMAGE", "QUARANTINE_DAMAGE_UNDONE"]},
+                 "stock_id": {"$in": list(held)}},
+                {"_id": 0, "stock_id": 1, "source": 1, "line_key": 1, "reverses": 1,
+                 "written_off_at": 1, "recorded_at": 1},
             ):
                 at = parse_event_utc_naive(row.get("written_off_at") or row.get("recorded_at"))
-                if at is not None:
-                    releases.setdefault(row["stock_id"], []).append(at)
+                if at is None:
+                    continue
+                if row.get("source") == "QUARANTINE_DAMAGE":
+                    moves.setdefault(row["stock_id"], []).append((at, 0, "out", row.get("line_key")))
+                else:
+                    moves.setdefault(row["stock_id"], []).append((at, 1, "undo", row.get("reverses")))
+
+        def _held_moves(sid, since) -> list:
+            """The set-aside piece's sale-cost moves after the return: +1 the
+            cost comes back (released to sale, or a damage loss row while the
+            sale cost is still held), -1 it is charged back (the damage that
+            gave it back undone). Each a (when, sign)."""
+            out_moves, cost_held, giver = [], True, None
+            for at, _rank, kind, key in sorted((m for m in moves.get(sid, []) if m[0] >= since),
+                                               key=lambda m: (m[0], m[1])):
+                if kind == "out" and cost_held:
+                    out_moves.append((at, 1.0))
+                    cost_held, giver = False, key
+                elif kind == "undo" and not cost_held and key and key == giver:
+                    out_moves.append((at, -1.0))
+                    cost_held, giver = True, None
+            return out_moves
         units = db.get_collection("stock_units")
         empty = {"gross": 0.0, "taxable": 0.0, "tax": 0.0, "cogs_reversal": 0.0, "count": 0}
         for ret, when, taxable, tax, gross, noted in picked:
@@ -1252,9 +1280,11 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                     for sid in audited.get(k, []):
                         _lands(sid, max(when, landed_at[(sid, k)]), items)
                 set_aside = [it for it in items if str(it.get("condition") or "").upper() != "GOOD"]
+                held_moves: Dict[str, list] = {}
                 for sid in ret.get("quarantined_stock_ids") or []:
-                    _lands(sid, min((t for t in releases.get(sid, []) if t >= when), default=None),
-                           set_aside or items)
+                    held_moves[sid] = _held_moves(sid, when)
+                    if held_moves[sid]:
+                        _lands(sid, held_moves[sid][0][0], set_aside or items)
                 for sid, at in goods.get(ret.get("shopify_refund_id")) or []:
                     if sid and at is not None:
                         _lands(sid, max(when, at), items)
@@ -1262,8 +1292,14 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                 # its product never takes a line another unit owns.
                 for sid, (at, among) in sorted(landed.items(), key=lambda kv: str(kv[0]) not in line_of_unit):
                     it = _unit_item(sid, among)
-                    if it is not None and _in_range(at):
-                        _give_back(it)
+                    if it is None:
+                        continue
+                    # A set-aside piece whose first move won: every later
+                    # charge-back / give-back of it too, each on its own day.
+                    hm = held_moves.get(sid) or []
+                    for m_at, sign in (hm if hm and hm[0][0] == at else [(at, 1.0)]):
+                        if _in_range(m_at):
+                            _give_back(it, sign)
             if not noted and not reversal:
                 continue
             shares = [(ret.get("store_id"), 1.0)]
