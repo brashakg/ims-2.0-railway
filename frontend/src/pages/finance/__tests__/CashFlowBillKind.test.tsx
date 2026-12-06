@@ -236,3 +236,22 @@ describe('the goods/services declaration on the Record-Bill form', () => {
     expect(hint).not.toHaveTextContent(/typed by\s+name/);
   });
 });
+
+describe('HQ-UX-04 (Codex review 2026-12-06): the bill fields keep their names once filled', () => {
+  it('kind, number, date, taxable and tax are named by role; the payload is unchanged', async () => {
+    await openBillForm();
+    fireEvent.change(screen.getByRole('combobox', { name: 'This bill is for' }), { target: { value: 'SERVICES' } });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Bill / invoice no' }), { target: { value: 'FW-9' } });
+    fireEvent.change(screen.getByLabelText('Bill date'), { target: { value: '2026-10-09' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Taxable amount' }), { target: { value: '1000' } });
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Tax (GST)' }), { target: { value: '180' } });
+    // Filled: the placeholder is gone from view, the visible name is not.
+    expect(screen.getByText('Bill date')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(apis.vendorApApi.createBill).toHaveBeenCalledTimes(1));
+    expect(apis.vendorApApi.createBill.mock.calls[0][1]).toMatchObject({
+      bill_kind: 'SERVICES', bill_number: 'FW-9', bill_date: '2026-10-09',
+      taxable_amount: 1000, tax_amount: 180, total_amount: 1180,
+    });
+  });
+});

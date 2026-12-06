@@ -86,6 +86,9 @@ export interface OnlineStoreSummary {
   status?: string | null;
   /** Whether IMS is the live Shopify writer yet (kill-switch). Default false. */
   shopify_writes_enabled?: boolean | null;
+  /** HQ-UX-08: the server actually read the push gates (its push_mode was an
+   *  object). false => shopify_writes_enabled/storefronts are NOT a real OFF. */
+  push_known?: boolean;
   /** false => the backend answered but its DB was unreachable — every count is
    *  a fail-soft zero, NOT business truth (OS-021). */
   db_connected?: boolean | null;
@@ -125,6 +128,8 @@ export const onlineStoreApi = {
         reason: null,
         status: data.status ?? 'FOUNDATION',
         shopify_writes_enabled: data.shopify_writes_enabled ?? false,
+        push_known: typeof (res?.data as { push_mode?: unknown } | undefined)?.push_mode === 'object'
+          && (res?.data as { push_mode?: unknown }).push_mode !== null,
         // A stale backend that omits the flag answered 200 -> assume connected;
         // an explicit false means every count below is a fail-soft zero.
         db_connected: data.db_connected ?? true,

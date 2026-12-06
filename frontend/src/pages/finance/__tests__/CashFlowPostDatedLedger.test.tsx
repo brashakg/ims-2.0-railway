@@ -112,6 +112,9 @@ describe('the vendor ledger drawer lists post-dated rows apart', () => {
     apis.vendorApApi.ledger.mockResolvedValue(ledgerWith([]));
     await openLedger();
     expect(screen.queryByTestId('ledger-post-dated')).toBeNull();
+    // UXP-28: the drawer's close X has its own name (the record form's X is 'Close'), and it closes the drawer.
+    fireEvent.click(screen.getByRole('button', { name: 'Close ledger' }));
+    expect(screen.queryByText('Payable balance')).toBeNull();
   });
 
   it('copes with a ledger response that has no post_dated key', async () => {

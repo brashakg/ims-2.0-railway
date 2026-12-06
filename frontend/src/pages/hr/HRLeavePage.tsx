@@ -81,7 +81,7 @@ export function HRLeavePage() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="font-medium text-gray-900">{leave.userName}</span>
+                      <span className="font-medium text-gray-900">{leave.userName || leave.userId || 'Unknown employee'}</span>
                       <span className={statusConfig.class}>{statusConfig.label}</span>
                       {leave.status === 'PENDING' && leave.fast_path && (
                         <span

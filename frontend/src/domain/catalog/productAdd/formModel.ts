@@ -176,7 +176,7 @@ function clipErrors(attrs: Record<string, string>, already: Record<string, strin
   if (!said(attrs.clip_on, CLIP_ON_IN_BOX)) {
     const first = filled.indexOf(true);
     if (first >= 0 && !already[CLIP_SLOTS[first]]) {
-      out[CLIP_SLOTS[first]] = `Clips are recorded only when Clip-On is "${CLIP_ON_IN_BOX}"`;
+      out[CLIP_SLOTS[first]] = `Remove this clip: clips are recorded only when Clip-On is "${CLIP_ON_IN_BOX}"`;
     }
     return out;
   }

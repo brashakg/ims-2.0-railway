@@ -47,6 +47,18 @@ afterEach(() => {
 });
 
 describe('DuplicateProductModal', () => {
+  it('HQ-UX-05: an active DRAFT reads as POS-ready with the catalogue left to finish, never "not sellable"', () => {
+    // Codex 2026-12-05: the catalogue chip said POS-ready while this popup said
+    // "not sellable yet" for the same SKU. catalog_status DRAFT blocks supplier
+    // orders and the website (product_master.compute_catalog_status), not the
+    // counter.
+    renderModal({ info: { ...INFO, catalog_status: 'DRAFT' } });
+    expect(
+      screen.getByText('POS-ready, catalogue not finished — finish it before a supplier order or the website'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not sellable/i)).toBeNull();
+  });
+
   it('shows the existing product name, SKU, colour, size, price and status', () => {
     renderModal();
     expect(screen.getByText('Ray-Ban RB-2140')).toBeInTheDocument();

@@ -23,7 +23,8 @@
 //    that replaced it -- i.e. the retirement's own precondition regresses.
 
 import { Suspense } from 'react';
-import { render, screen, act } from '@testing-library/react';
+import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 // jsdom in this repo ships a partial localStorage; posStore's persist
@@ -101,6 +102,12 @@ vi.mock('../../services/api', () => {
     storeApi: { getStore: () => Promise.resolve({}) },
   };
 });
+// The customer search reads this module directly (not the barrel). Inert
+// unless a STORE-UX-04 case points it at a no-match / error / pending answer.
+const customersSearch = vi.hoisted(() => ({ getCustomers: vi.fn(() => Promise.resolve({ customers: [] })) }));
+vi.mock('../../services/api/customers', () => ({
+  customerApi: { getCustomers: customersSearch.getCustomers, createCustomer: () => Promise.resolve({}) },
+}));
 vi.mock('../../services/api/walkouts', () => ({
   walkoutsApi: { walkinsPosIncrement: () => Promise.resolve({ total: 1 }) },
 }));
@@ -232,4 +239,107 @@ describe('REPLACED capabilities are reachable on the new surfaces', () => {
     expect(screen.getByLabelText('Note for this bill')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Complete sale/ })).toBeInTheDocument();
   }, 30000);
+});
+
+// STORE-UX-04 (Codex 2026-12-05): with a no-match customer query the
+// "No customers found" dropdown (absolute, z-50, opens DOWN from the search)
+// sat on top of "+ New customer", which was rendered BELOW the search: the
+// pointer hit the overlay and the operator had to clear the query first. The
+// door now sits ABOVE the search, before it in document and tab order, so the
+// dropdown cannot cover it in any search state. jsdom has no layout, so the
+// pointer hit-test itself is browser evidence (evidence/STORE-UX-04); here:
+// every state is really reached, the door is reached by keyboard (Shift+Tab
+// from the search, Enter) and by pointer, it OPENS the New customer modal,
+// the typed query survives, and picking an existing customer still works.
+describe('STORE-UX-04: + New customer is never under the customer dropdown', () => {
+  beforeEach(() => {
+    customersSearch.getCustomers.mockReset();
+    act(() => {
+      usePOSStore.getState().setStoreId('S1');
+      usePOSStore.getState().setCustomer(null);
+    });
+  });
+
+  const STATES: Array<[string, () => void, (() => Promise<unknown>) | null]> = [
+    ['no match', () => customersSearch.getCustomers.mockResolvedValue({ customers: [] }),
+      () => screen.findByText('No customers found', undefined, FIND)],
+    ['error', () => customersSearch.getCustomers.mockRejectedValue(new Error('503')),
+      () => screen.findByText(/Could not search just now/, undefined, FIND)],
+    // Never answers: the search is still loading when the door is used.
+    ['loading', () => customersSearch.getCustomers.mockReturnValue(new Promise(() => {})), null],
+  ];
+
+  describe.each(['/pos/new', '/pos/counter'])('%s', (url) => {
+    it.each(STATES)('%s state: Shift+Tab from the search reaches the door, Enter opens New customer', async (_s, arrange, reached) => {
+      arrange();
+      const user = userEvent.setup();
+      renderAt(url);
+      await screen.findByPlaceholderText(/Scan barcode/, undefined, FIND);
+      const search = screen.getByRole('textbox', { name: 'Search customer by phone or name' });
+      const door = screen.getByRole('button', { name: /\+ New customer/ });
+      expect(door.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await user.type(search, 'AUDITNOMATCH');
+      await waitFor(() => expect(customersSearch.getCustomers).toHaveBeenCalled(), FIND);
+      if (reached) await reached();
+      // The open dropdown never contains the door.
+      expect(door.closest('.absolute.z-50')).toBeNull();
+      await user.tab({ shift: true });
+      expect(door).toHaveFocus();
+      expect(screen.queryByText('Add New Customer')).toBeNull();
+      await user.keyboard('{Enter}');
+      expect(await screen.findByText('Add New Customer', undefined, FIND)).toBeInTheDocument();
+      expect((search as HTMLInputElement).value).toBe('AUDITNOMATCH');
+    }, 60000);
+
+    it('no match: a pointer click on the door opens New customer and keeps the query', async () => {
+      customersSearch.getCustomers.mockResolvedValue({ customers: [] });
+      const user = userEvent.setup();
+      renderAt(url);
+      await screen.findByPlaceholderText(/Scan barcode/, undefined, FIND);
+      const search = screen.getByRole('textbox', { name: 'Search customer by phone or name' });
+      await user.type(search, 'AUDITNOMATCH');
+      await screen.findByText('No customers found', undefined, FIND);
+      await user.click(screen.getByRole('button', { name: /\+ New customer/ }));
+      expect(await screen.findByText('Add New Customer', undefined, FIND)).toBeInTheDocument();
+      expect((search as HTMLInputElement).value).toBe('AUDITNOMATCH');
+    }, 60000);
+
+    it('results: picking an existing customer from the overlay still puts them on the bill', async () => {
+      customersSearch.getCustomers.mockResolvedValue({
+        customers: [{ customer_id: 'C-ASHA', name: 'Asha Synthetic', phone: '9000000001', patients: [] }],
+      });
+      const user = userEvent.setup();
+      renderAt(url);
+      await screen.findByPlaceholderText(/Scan barcode/, undefined, FIND);
+      await user.type(screen.getByRole('textbox', { name: 'Search customer by phone or name' }), 'Asha');
+      await user.click(await screen.findByText('Asha Synthetic', undefined, FIND));
+      await waitFor(() => expect(usePOSStore.getState().customer?.id).toBe('C-ASHA'));
+      expect(screen.queryByText('Add New Customer')).toBeNull();
+    }, 60000);
+  });
+
+  // Round 2 (ec4c23a1): on /pos/new the customer card's height cap + scroller
+  // clipped the search dropdown to a sliver. They belong to the PICKED card only.
+  it('/pos/new: the empty customer card is not a scroller; the picked card is', async () => {
+    customersSearch.getCustomers.mockResolvedValue({
+      customers: [{ customer_id: 'C-ASHA', name: 'Asha Synthetic', phone: '9000000001', patients: [] }],
+    });
+    const user = userEvent.setup();
+    renderAt('/pos/new');
+    await screen.findByPlaceholderText(/Scan barcode/, undefined, FIND);
+    const search = screen.getByRole('textbox', { name: 'Search customer by phone or name' });
+    const card = search.closest('.rounded-xl.shrink-0') as HTMLElement;
+    expect(card).not.toBeNull();
+    const scrolls = () => /overflow-y-auto|max-h-/.test(card.className);
+    expect(scrolls()).toBe(false);
+    await user.type(search, 'Asha');
+    await screen.findByText('Asha Synthetic', undefined, FIND);
+    // The open dropdown sits inside the card, which must not clip it.
+    expect(scrolls()).toBe(false);
+    await user.click(screen.getByText('Asha Synthetic'));
+    await waitFor(() => expect(usePOSStore.getState().customer?.id).toBe('C-ASHA'));
+    expect(card.isConnected).toBe(true);
+    expect(card.className).toContain('lg:overflow-y-auto');
+    expect(card.className).toContain('lg:max-h-[45%]');
+  }, 60000);
 });

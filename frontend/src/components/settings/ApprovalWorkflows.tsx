@@ -4,7 +4,7 @@
 // Configure approval rules for discounts, refunds, POs, stock adjustments,
 // and credit sales. Designed for Indian optical retail ERP.
 
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useId } from 'react';
 import {
   Shield,
   ShieldCheck,
@@ -112,6 +112,8 @@ function WorkflowCard({
 }) {
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState<ApprovalWorkflow>(workflow);
+  const timeoutId = useId();
+  const triggerId = useId();
   const [saving, setSaving] = useState(false);
   const toast = useToast();
   const Icon = WORKFLOW_ICONS[workflow.type] ?? Shield;
@@ -231,11 +233,12 @@ function WorkflowCard({
         <div className="border-t border-gray-100 bg-gray-50/50 p-4 space-y-5">
           {/* Threshold Configuration */}
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-2">
+            <label htmlFor={triggerId} className="block text-xs font-semibold text-gray-700 mb-2">
               Trigger Condition
             </label>
             <div className="flex items-center gap-3">
               <select
+                id={triggerId}
                 value={editing.thresholdType}
                 onChange={(e) =>
                   setEditing((prev) => ({
@@ -261,6 +264,7 @@ function WorkflowCard({
                   <input
                     type="number"
                     min={0}
+                    aria-label={editing.thresholdType === 'AMOUNT' ? 'Threshold amount (₹)' : 'Threshold percentage'}
                     value={editing.thresholdValue ?? 0}
                     onChange={(e) =>
                       setEditing((prev) => ({
@@ -329,11 +333,12 @@ function WorkflowCard({
 
           {/* Escalation Timeout */}
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-2">
+            <label htmlFor={timeoutId} className="block text-xs font-semibold text-gray-700 mb-2">
               Auto-Escalation Timeout
             </label>
             <div className="flex items-center gap-2">
               <input
+                id={timeoutId}
                 type="number"
                 min={0}
                 max={168}

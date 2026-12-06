@@ -8,6 +8,8 @@
 //   offered Cashier but no Design Manager.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 
 let currentRoles: string[] = [];
 let listed: Record<string, unknown>[] = [];
@@ -70,7 +72,7 @@ async function userManagementRoleLabels(role: string): Promise<string[]> {
 
 async function wizardRoleLabels(role: string): Promise<string[]> {
   currentRoles = [role];
-  const { unmount } = render(<ToastProvider><SetupPage /></ToastProvider>);
+  const { unmount } = render(<MemoryRouter><ToastProvider><SetupPage /></ToastProvider></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: /Onboard Employee/ }));
   fireEvent.change(screen.getByPlaceholderText('e.g. Priya Sharma'), { target: { value: 'Priya Sharma' } });
   fireEvent.change(screen.getByPlaceholderText(/10-digit mobile/), { target: { value: '9876543210' } });
@@ -134,5 +136,62 @@ describe('L1-F03: User Management creates with the role default, never a silent 
     await within(modal).findByText('Maximum discount this person can give');
     const caps = [...modal.querySelectorAll('input[type="number"]')] as HTMLInputElement[];
     expect(caps.map((c) => c.value)).toEqual(['0']);
+  });
+});
+
+
+describe('Codex 2026-12-05 naming residuals on these two doors', () => {
+  it('HQ-UX-01: onboarding names the real maintenance screen and links to it', () => {
+    currentRoles = ['ADMIN'];
+    render(<MemoryRouter><ToastProvider><SetupPage /></ToastProvider></MemoryRouter>);
+    expect(screen.queryByText(/Users & Roles/)).toBeNull();
+    const link = screen.getByRole('link', { name: /Settings → User Management/ });
+    expect(link.getAttribute('href')).toBe('/settings/users');
+  });
+
+  // HQ-FINAL-A11Y-01: the X is reached and pressed from the KEYBOARD (Shift+Tab
+  // out of the first field, then Space / Enter), is announced as "Close", and
+  // closing a FILLED draft -- by the X or by Cancel -- creates nobody and the
+  // next Add User opens empty.
+  async function openFilledDraft(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: /Add User/ }));
+    await user.type(screen.getByLabelText('Username *'), 'draft.person');
+    await user.type(screen.getByLabelText('Full Name *'), 'Draft Person');
+    await user.type(screen.getByLabelText('Email *'), 'draft@example.invalid');
+  }
+  const expectClosedAndClean = async (user: ReturnType<typeof userEvent.setup>) => {
+    expect(screen.queryByRole('heading', { name: 'Add New User' })).toBeNull();
+    expect(createUser).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: /Add User/ }));
+    expect((screen.getByLabelText('Username *') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Full Name *') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Email *') as HTMLInputElement).value).toBe('');
+  };
+
+  it.each([['{Enter}'], [' ']])('HQ-FINAL-A11Y-01: the X closes a filled draft from the keyboard (%s)', async (key) => {
+    currentRoles = ['ADMIN'];
+    const user = userEvent.setup();
+    render(<ToastProvider><UserManagementSection /></ToastProvider>);
+    await openFilledDraft(user);
+    const modal = screen.getByRole('heading', { name: 'Add New User' }).closest('div.bg-white') as HTMLElement;
+    const close = within(modal).getByRole('button', { name: 'Close' });
+    expect(close).toHaveAttribute('type', 'button');
+    expect(close.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    screen.getByLabelText('Username *').focus();
+    await user.tab({ shift: true });
+    expect(close).toHaveFocus();
+    await user.keyboard(key);
+    await expectClosedAndClean(user);
+  });
+
+  it('HQ-FINAL-A11Y-01: Cancel closes a filled draft from the keyboard, nothing created', async () => {
+    currentRoles = ['ADMIN'];
+    const user = userEvent.setup();
+    render(<ToastProvider><UserManagementSection /></ToastProvider>);
+    await openFilledDraft(user);
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
+    cancel.focus();
+    await user.keyboard('{Enter}');
+    await expectClosedAndClean(user);
   });
 });

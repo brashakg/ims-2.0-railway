@@ -311,17 +311,21 @@ describe('F13 / D5 - the SKU is previewed before saving', () => {
     expect(within(card).queryByText('SKU')).toBeNull();
   });
 
-  it("a SKU another product has is shown as the save mints it: with a number added", async () => {
-    // An edit moves a product's identity but never its SKU, so the identity it
-    // left can be added again while its SKU is taken (sku-preview `taken`).
+  it("a SKU in use never promises a numbered copy of the same product (HQ-UX-06)", async () => {
+    // Codex 2026-12-05: the preview showed "<sku>-<number>" but saving an
+    // IDENTICAL product is a 409 (open it / add a variant). Only a different
+    // product sharing the base (an edit moved its identity, never its SKU)
+    // gets the number -- the preview must say both, and promise neither alone.
     previewSku.mockResolvedValue({ category: 'SUNGLASS', sku: 'SG-RAYBAN-RB4165-601', taken: true });
     const user = userEvent.setup();
     renderPage();
     await sunglass(user);
     expect(
-      await screen.findByText('SG-RAYBAN-RB4165-601-<number> (SG-RAYBAN-RB4165-601 is in use)'),
+      await screen.findByText(
+        'SG-RAYBAN-RB4165-601 is already used — the same product: open it or add a variant; a different product gets a number added',
+      ),
     ).toBeInTheDocument();
-    expect(screen.queryByText('SG-RAYBAN-RB4165-601')).not.toBeInTheDocument();
+    expect(screen.queryByText(/<number>/)).not.toBeInTheDocument();
   });
 
   it('a long SKU is shown whole: its row spans the Review grid and wraps', async () => {

@@ -29,6 +29,7 @@
 // POST /users/{id}/assign-store. A role-above-actor attempt surfaces the backend
 // 403 reason cleanly.
 import { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { adminStoreApi, adminUserApi } from '../../services/api';
@@ -259,8 +260,10 @@ export default function SetupPage() {
           Use <span className="font-semibold text-gray-700">Onboard Employee</span> to add a new staff account.
         </p>
         <p className="text-xs mt-1">
-          Manage existing staff (edit role, reset password, deactivate) under
-          Settings &rarr; Users &amp; Roles.
+          Manage existing staff (edit role, reset password, deactivate) under{' '}
+          <Link to="/settings/users" className="font-medium text-blue-600 hover:underline">
+            Settings &rarr; User Management
+          </Link>.
         </p>
       </div>
 
@@ -536,7 +539,7 @@ function OnboardingWizard({
             form.assignedStores.map((sid) => adminUserApi.assignStore(newUserId, sid)),
           );
           if (results.some((r) => r.status === 'rejected')) {
-            onError('Account created, but one or more store assignments need to be re-applied under Users & Roles.');
+            onError('Account created, but one or more store assignments need to be re-applied under Settings -> User Management.');
           }
         }
       }

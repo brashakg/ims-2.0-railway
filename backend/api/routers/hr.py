@@ -1893,9 +1893,31 @@ async def list_leaves(
     if status:
         filter_dict["status"] = status
 
-    leaves = leave_repo.find_many(filter_dict)
+    leaves = leave_repo.find_many(filter_dict) or []
+    _name_leave_employees(leaves)
 
-    return {"leaves": leaves or [], "total": len(leaves) if leaves else 0}
+    return {"leaves": leaves, "total": len(leaves)}
+
+
+def _name_leave_employees(leaves: list) -> None:
+    """STORE-B4-02: a leave row stores only employee_id, so the manager's
+    approval card showed no one. Name each row from the user record (full_name
+    / name / username) and fall back to the stable employee_id -- never blank.
+    The rows are already store-scoped by the caller; this adds no reach."""
+    ids = sorted({lv.get("employee_id") for lv in leaves if lv.get("employee_id")})
+    names: dict = {}
+    repo = get_user_repository() if ids else None
+    if repo is not None:
+        try:
+            for u in repo.find_many({"user_id": {"$in": ids}}, limit=len(ids)) or []:
+                names[u.get("user_id")] = (
+                    u.get("full_name") or u.get("name") or u.get("username")
+                )
+        except Exception:  # noqa: BLE001 - a name lookup never blanks the list
+            names = {}
+    for lv in leaves:
+        if not lv.get("employee_name"):
+            lv["employee_name"] = names.get(lv.get("employee_id")) or lv.get("employee_id") or ""
 
 
 @router.post("/leaves", status_code=201)

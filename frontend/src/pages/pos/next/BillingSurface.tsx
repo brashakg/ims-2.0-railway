@@ -330,7 +330,11 @@ export function BillingSurface() {
                 height showed as an empty band under the power table. The
                 product results below take the free space instead, where more
                 rows are actually useful. */}
-            <div className="rounded-xl border border-gray-200 bg-white p-3 shrink-0 lg:max-h-[45%] lg:overflow-y-auto">
+            {/* STORE-UX-04: the cap + scroll are for the picked customer's card.
+                With no customer the card holds only the search, and a scroller
+                here clipped its results dropdown to a sliver (no-match, error
+                and existing-customer rows had to be scrolled to inside it). */}
+            <div className={'rounded-xl border border-gray-200 bg-white p-3 shrink-0' + (store.customer ? ' lg:max-h-[45%] lg:overflow-y-auto' : '')}>
               {store.customer ? (
                 /* Change = clear the pick (customer, member AND Rx go together:
                    setCustomer(null) drops all three). Without it a wrong pick
@@ -338,14 +342,14 @@ export function BillingSurface() {
                 <CustomerCardWithLoyalty onChange={() => store.setCustomer(null)} />
               ) : (
                 <div>
-                  <div className="text-[10px] font-medium uppercase tracking-widest text-gray-500 mb-1.5">
-                    Customer <span className="text-red-500">*</span>
-                  </div>
-                  <CustomerSearchBar store={store} />
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <span className="text-[11px] text-gray-500 flex-1">
-                      Every bill needs a customer — no anonymous sale on any counter.
-                    </span>
+                  {/* STORE-UX-04: + New customer sits ABOVE the search. Below it, the
+                      results/no-match/error dropdown (absolute, z-50) covered it, so a
+                      no-match search had to be cleared before a new customer could be
+                      added. Here the dropdown opens away from it in every state. */}
+                  <div className="mb-1.5 flex items-center gap-2">
+                    <div className="flex-1 text-[10px] font-medium uppercase tracking-widest text-gray-500">
+                      Customer <span className="text-red-500">*</span>
+                    </div>
                     {/* A first-time customer could not be billed here AT ALL:
                         the assistant had to leave the till, register them on
                         the Customers screen and come back. Same modal and same
@@ -357,6 +361,10 @@ export function BillingSurface() {
                     >
                       + New customer
                     </button>
+                  </div>
+                  <CustomerSearchBar store={store} />
+                  <div className="mt-1.5 text-[11px] text-gray-500">
+                    Every bill needs a customer — no anonymous sale on any counter.
                   </div>
                 </div>
               )}

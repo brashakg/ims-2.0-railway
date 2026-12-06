@@ -355,7 +355,7 @@ function VendorLedgerDrawer({ vendorId, vendorName, onClose, onChanged }: { vend
       <div className="bg-white w-full max-w-xl h-full overflow-y-auto shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-gray-100 px-5 py-3 sticky top-0 bg-white">
           <h3 className="font-semibold text-gray-900">{vendorName}</h3>
-          <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700"><X className="w-5 h-5" /></button>
+          <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700" aria-label="Close ledger" title="Close ledger"><X className="w-5 h-5" aria-hidden="true" /></button>
         </div>
         <div className="p-5">
           {loading ? (
@@ -661,7 +661,7 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
     <div className="border border-gray-200 rounded-lg p-3 mb-4 bg-gray-50/60">
       <div className="flex items-center justify-between mb-2">
         <h4 className="text-sm font-medium">{RECORD_TITLES[kind]}</h4>
-        <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700"><X className="w-4 h-4" /></button>
+        <button type="button" onClick={onClose} className="text-gray-400 hover:text-gray-700" aria-label="Close" title="Close"><X className="w-4 h-4" aria-hidden="true" /></button>
       </div>
       <div className="grid grid-cols-2 gap-2">
         {kind === 'bill' && <>
@@ -669,6 +669,7 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
             className={`${cls} col-span-2`}
             value={billKind}
             onChange={(e) => { setBillKind(e.target.value as '' | 'GOODS' | 'SERVICES'); setReceiptId(''); }}
+            aria-label="This bill is for"
           >
             <option value="">This bill is for…</option>
             <option value="GOODS">Goods (frames, lenses, stock — needs the goods receipt)</option>
@@ -695,10 +696,19 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
               testId="bill-shop"
             />
           )}
-          <input className={cls} placeholder="Bill / invoice no" onChange={(e) => set('bill_number', e.target.value)} />
-          <input className={cls} type="date" defaultValue={today} onChange={(e) => set('bill_date', e.target.value)} />
-          <input className={cls} type="number" placeholder="Taxable amount" onChange={(e) => set('taxable_amount', e.target.value)} />
-          <input className={cls} type="number" placeholder="Tax (GST)" onChange={(e) => set('tax_amount', e.target.value)} />
+          {/* HQ-UX-04: the bill's fields keep a visible name once filled, like the payment's. */}
+          <label className="text-xs text-gray-600">Bill / invoice no
+            <input className={cls} placeholder="Bill / invoice no" onChange={(e) => set('bill_number', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Bill date
+            <input className={cls} type="date" defaultValue={today} onChange={(e) => set('bill_date', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Taxable amount
+            <input className={cls} type="number" placeholder="Taxable amount" onChange={(e) => set('taxable_amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Tax (GST)
+            <input className={cls} type="number" placeholder="Tax (GST)" onChange={(e) => set('tax_amount', e.target.value)} />
+          </label>
           {canTick175 && (
             <select
               className={`${cls} col-span-2`}
@@ -728,16 +738,30 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
             className={cls} shopName={shopName} canPick={canPick}
             label="Apply this payment to" placeholder="Apply this payment to…" withAdvance
           />
-          <input className={cls} type="number" placeholder="Amount paid" onChange={(e) => set('amount', e.target.value)} />
-          <input className={cls} type="date" defaultValue={today} onChange={(e) => set('payment_date', e.target.value)} />
-          <select className={cls} defaultValue="BANK" onChange={(e) => set('mode', e.target.value)}>
-            {['BANK', 'CASH', 'UPI', 'CHEQUE', 'NEFT'].map((m) => <option key={m}>{m}</option>)}
-          </select>
-          <select className={cls} defaultValue="NONE" onChange={(e) => set('tds_section', e.target.value)}>
-            {['NONE', '194C_IND', '194C_OTHER', '194J', '194Q', '194H'].map((m) => <option key={m}>{m}</option>)}
-          </select>
-          <input className={cls} type="number" placeholder="TDS amount (optional)" onChange={(e) => set('tds_amount', e.target.value)} />
-          <input className={cls} placeholder="Reference / UTR" onChange={(e) => set('reference', e.target.value)} />
+          {/* HQ-UX-04: each control keeps a visible, associated name once
+              filled (a placeholder vanishes; the selects had none). */}
+          <label className="text-xs text-gray-600">Amount paid
+            <input className={cls} type="number" placeholder="Amount paid" onChange={(e) => set('amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Payment date
+            <input className={cls} type="date" defaultValue={today} onChange={(e) => set('payment_date', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Payment mode
+            <select className={cls} defaultValue="BANK" onChange={(e) => set('mode', e.target.value)}>
+              {['BANK', 'CASH', 'UPI', 'CHEQUE', 'NEFT'].map((m) => <option key={m}>{m}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-gray-600">TDS section
+            <select className={cls} defaultValue="NONE" onChange={(e) => set('tds_section', e.target.value)}>
+              {['NONE', '194C_IND', '194C_OTHER', '194J', '194Q', '194H'].map((m) => <option key={m}>{m}</option>)}
+            </select>
+          </label>
+          <label className="text-xs text-gray-600">TDS amount (optional)
+            <input className={cls} type="number" placeholder="TDS amount (optional)" onChange={(e) => set('tds_amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Reference / UTR
+            <input className={cls} placeholder="Reference / UTR" onChange={(e) => set('reference', e.target.value)} />
+          </label>
           {pickedBill ? (
             <p className="col-span-2 text-xs text-gray-500">The money goes to this bill&rsquo;s shop.</p>
           ) : (
@@ -787,9 +811,15 @@ function RecordForm({ kind, vendorId, onClose, onSaved }: { kind: RecordKind; ve
           {creditType === 'RETURN_CN' ? <p className="col-span-2 text-sm text-gray-600">
             Use the matching vendor return to record the supplier’s actual credit note and original bill details.
           </p> : <>
-          <input className={cls} type="number" placeholder="Amount" onChange={(e) => set('amount', e.target.value)} />
-          <input className={cls} type="date" defaultValue={today} onChange={(e) => set('date', e.target.value)} />
-          <input className={`${cls} col-span-2`} placeholder="Reason for adjustment" onChange={(e) => set('reason', e.target.value)} />
+          <label className="text-xs text-gray-600">Amount
+            <input className={cls} type="number" placeholder="Amount" onChange={(e) => set('amount', e.target.value)} />
+          </label>
+          <label className="text-xs text-gray-600">Note date
+            <input className={cls} type="date" defaultValue={today} onChange={(e) => set('date', e.target.value)} />
+          </label>
+          <label className="col-span-2 text-xs text-gray-600">Reason for adjustment
+            <input className={cls} placeholder="Reason for adjustment" onChange={(e) => set('reason', e.target.value)} />
+          </label>
           <PurchaseShopField
             value={moneyShop}
             onChange={setMoneyShop}
