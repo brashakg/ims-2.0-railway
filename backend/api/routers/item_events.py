@@ -341,11 +341,11 @@ def _book_damage_loss(db, stock_id, current_user) -> None:
     press again adds nothing). Taken back by writeoff_itc.undo_writeoff when
     the piece comes back. A row an earlier damage left open (a door moved
     the piece out of DAMAGED but its undo did not save) is taken back first,
-    so one piece is never two losses. A customer-returned piece whose sale
-    cost was never given back (finance sale_cost_still_held) books none:
-    that cost already IS its loss. Raises when a row cannot be written."""
+    so one piece is never two losses. A customer-returned piece set aside
+    books its row too: finance customer_return_adjustments gives its sale
+    cost back on this row's day, so it is one cost in either order. Raises
+    when a row cannot be written."""
     from ..services.product_cost import book_stock_loss, reverse_stock_loss, written_off_cost
-    from .finance._shared import sale_cost_still_held
     from ..utils.event_time import parse_event_utc, utc_event_iso, utc_now_iso
 
     unit = db.get_collection("stock_units").find_one({"stock_id": stock_id}) or {}
@@ -356,8 +356,6 @@ def _book_damage_loss(db, stock_id, current_user) -> None:
         return  # damaged before the ledger: no dated damage to book against
     key = f"damage:{ev.get('event_id')}"
     reverse_stock_loss(db, stock_id, keep=key)
-    if sale_cost_still_held(db, stock_id):
-        return
     pid = str(unit.get("product_id") or "")
     cost = written_off_cost(db, [unit]).get(pid, 0.0)
     at = parse_event_utc(ev.get("at"))
