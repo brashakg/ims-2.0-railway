@@ -35,7 +35,7 @@ class _Repo:
         # list_products now also reports total_count (additive) via count().
         return len(self.docs)
 
-    def find_by_id(self, pid):
+    def find_by_id(self, pid, *, strict=False):
         for d in self.docs:
             if d.get("product_id") == pid:
                 return dict(d)

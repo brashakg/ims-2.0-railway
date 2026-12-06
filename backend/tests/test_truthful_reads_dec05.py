@@ -121,3 +121,89 @@ def test_store_credit_ledger_foreign_store_is_404_before_any_ledger_read(monkeyp
     with pytest.raises(HTTPException) as e:
         asyncio.run(m.get_store_credit_ledger(customer_id="C1", current_user=other))
     assert e.value.status_code == 404
+
+
+# --- residual pass: a read error AFTER startup (repo present, query fails) ----
+# db.is_connected is only a startup flag, so a real outage/timeout lands on the
+# "repo is not None" path. The fail-soft repo helpers turned it into "not found"
+# / [] / 0; these doors must answer 503 instead.
+
+class _BrokenCollection:
+    """Every read raises, like a Mongo timeout after startup."""
+
+    def __getattr__(self, name):
+        def _boom(*a, **k):
+            raise RuntimeError("mongo timeout")
+        return _boom
+
+
+def test_get_product_read_error_is_503_not_404(monkeypatch):
+    from api.routers import products as m
+    from database.repositories.product_repository import ProductRepository
+
+    monkeypatch.setattr(m, "get_product_repository", lambda: ProductRepository(_BrokenCollection()))
+    _is_503(m.get_product(product_id="P-A", current_user=ADMIN))
+
+
+def test_get_product_genuine_missing_stays_404(monkeypatch):
+    from api.routers import products as m
+    from database.repositories.product_repository import ProductRepository
+    from tests.strict_fakes import StrictCollection
+
+    repo = ProductRepository(StrictCollection("products", []))
+    monkeypatch.setattr(m, "get_product_repository", lambda: repo)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(m.get_product(product_id="P-NOPE", current_user=ADMIN))
+    assert e.value.status_code == 404
+
+
+def test_list_leaves_read_error_is_503_not_empty(monkeypatch):
+    from api.routers import hr as m
+    from database.repositories.hr_repository import LeaveRepository
+
+    monkeypatch.setattr(m, "get_leave_repository", lambda: LeaveRepository(_BrokenCollection()))
+    _is_503(m.list_leaves(employee_id=None, status=None, store_id=None, current_user=ADMIN))
+
+
+def test_list_leaves_genuine_empty_stays_200(monkeypatch):
+    from api.routers import hr as m
+    from database.repositories.hr_repository import LeaveRepository
+    from tests.strict_fakes import StrictCollection
+
+    repo = LeaveRepository(StrictCollection("leaves", []))
+    monkeypatch.setattr(m, "get_leave_repository", lambda: repo)
+    out = asyncio.run(m.list_leaves(employee_id=None, status=None, store_id=None, current_user=ADMIN))
+    assert out == {"leaves": [], "total": 0}
+
+
+def _walkouts_list(m):
+    return m.list_walkouts(
+        current_user=ADMIN, date_from=None, date_to=None, sales_person_id=None,
+        primary_walkout_reason=None, result=None, store_id=None, skip=0, limit=50,
+    )
+
+
+def test_list_walkouts_read_error_is_503_not_zero(monkeypatch):
+    from api.routers import walkouts as m
+
+    monkeypatch.setattr(m, "_walkout_collection", lambda: _BrokenCollection())
+    _is_503(_walkouts_list(m))
+
+
+def test_list_walkouts_genuine_empty_stays_zero(monkeypatch):
+    from api.routers import walkouts as m
+    from tests.strict_fakes import StrictCollection
+
+    monkeypatch.setattr(m, "_walkout_collection", lambda: StrictCollection("walkouts", []))
+    out = asyncio.run(_walkouts_list(m))
+    assert out["items"] == [] and out["total"] == 0
+
+
+def test_walkout_repo_default_stays_fail_soft_for_dashboards():
+    # Dashboards/scorecard keep the historical fail-soft read; only the list
+    # screen opts into strict.
+    from database.repositories.walkout_repository import WalkoutRepository
+
+    repo = WalkoutRepository(_BrokenCollection())
+    assert repo.list_walkouts() == []
+    assert repo.count_walkouts() == 0

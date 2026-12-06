@@ -3816,7 +3816,12 @@ async def get_product(product_id: str, current_user: dict = Depends(get_current_
     repo = get_product_repository()
 
     if repo is not None:
-        product = repo.find_by_id(product_id)
+        try:
+            # strict: a read error after startup is a 503, never "not found"
+            # (the ?edit loader drops a 404'd product as gone, STORE-B9-01).
+            product = repo.find_by_id(product_id, strict=True)
+        except Exception as e:
+            raise HTTPException(status_code=503, detail="Product could not be loaded. Please try again.") from e
         if product is not None:
             # Same image_url alias as list_products (owner bug 2026-07-05):
             # consumers read the singular field; it is photo 1.

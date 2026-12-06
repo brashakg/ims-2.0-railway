@@ -173,8 +173,10 @@ class WalkoutRepository(BaseRepository):
         result: Optional[str] = None,
         skip: int = 0,
         limit: int = 50,
+        strict: bool = False,
     ) -> List[Dict]:
-        """List walkouts ordered newest-first by date_str, then created_at."""
+        """List walkouts ordered newest-first by date_str, then created_at.
+        ``strict``: a read error RAISES instead of reading as an empty list."""
         f = self._build_list_filter(
             store_id=store_id,
             date_from=date_from,
@@ -199,6 +201,8 @@ class WalkoutRepository(BaseRepository):
                 pass
             return list(cursor)
         except Exception as e:
+            if strict:
+                raise
             print(f"[WALKOUT] list failed: {e}")
             return []
 
@@ -211,6 +215,7 @@ class WalkoutRepository(BaseRepository):
         sales_person_id: Optional[str] = None,
         primary_walkout_reason: Optional[str] = None,
         result: Optional[str] = None,
+        strict: bool = False,
     ) -> int:
         f = self._build_list_filter(
             store_id=store_id,
@@ -227,6 +232,8 @@ class WalkoutRepository(BaseRepository):
             try:
                 return sum(1 for _ in self.collection.find(f))
             except Exception:
+                if strict:
+                    raise
                 return 0
 
     def update_walkout(

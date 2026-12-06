@@ -1077,7 +1077,7 @@ class _FakeLeaveRepo:
     def __init__(self, leaves):
         self._leaves = [dict(x) for x in leaves]
 
-    def find_many(self, filter=None, sort=None, skip=0, limit=100):
+    def find_many(self, filter=None, sort=None, skip=0, limit=100, strict=False):
         return [dict(x) for x in self._leaves if _matches(x, filter or {})][:limit]
 
 

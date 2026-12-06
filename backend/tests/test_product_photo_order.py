@@ -648,7 +648,7 @@ class _Repo:
     def count(self, flt=None, strict=False):
         return len(self.docs)
 
-    def find_by_id(self, pid):
+    def find_by_id(self, pid, *, strict=False):
         return next((dict(d) for d in self.docs if d["product_id"] == pid), None)
 
 
