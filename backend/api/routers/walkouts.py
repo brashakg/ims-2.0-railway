@@ -611,8 +611,12 @@ def _audit_walkout_action(
 _VOUCHER_REASONS = {"BUDGET/PRICE"}
 # ----------------------------------------------------------------------------
 # D161 / STORE-F01 -- ONE follow-up destination rule.
-# A walkout keeps only a phone as contact data (no email field), so every
-# remote mode needs that phone. With no phone the only usable follow-up is
+# A walkout keeps only a phone as contact data (no email field), so CALL /
+# WhatsApp / SMS need that phone and EMAIL is never reachable: the outbound
+# (_maybe_queue_followup_outbound) passes no email address, so an EMAIL round
+# would be an obligation nobody can deliver. EMAIL is therefore never offered
+# or accepted for a new / re-opened round; a legacy EMAIL round can still be
+# closed or have its notes edited. With no phone the only usable follow-up is
 # In person, if the visitor comes back (or none at all). The same rule drives
 # the policy suggestion, the serialized `allowed_followup_modes` the frontend
 # picker reads, and the create / update / clear-phone guards below. Nothing
@@ -626,18 +630,26 @@ NO_PHONE_FU_DETAIL = (
     "walkout first to schedule a call or WhatsApp follow-up. No message is "
     "sent by scheduling."
 )
+NO_EMAIL_FU_DETAIL = (
+    "A walkout has no email address, so an Email follow-up cannot reach this "
+    "visitor. Choose Call, WhatsApp, SMS (needs their phone) or In person."
+)
 
 
 def allowed_followup_modes(walkout: Dict) -> List[str]:
     """Follow-up modes this walkout can actually reach."""
+    # ponytail: EMAIL off for every walkout until a walkout (or its linked
+    # customer) carries an email the outbound actually sends to.
     if (walkout or {}).get("mobile"):
-        return [m.value for m in FollowUpMode]
+        return [m.value for m in FollowUpMode if m is not FollowUpMode.EMAIL]
     return [FollowUpMode.IN_PERSON.value]
 
 
 def _check_followup_destination(walkout: Dict, mode: Optional[str]) -> None:
     """422 when `mode` needs contact data the walkout does not have."""
     if mode and mode not in allowed_followup_modes(walkout):
+        if mode == FollowUpMode.EMAIL.value:
+            raise HTTPException(status_code=422, detail=NO_EMAIL_FU_DETAIL)
         raise HTTPException(status_code=422, detail=NO_PHONE_FU_DETAIL)
 
 

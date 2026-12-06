@@ -93,12 +93,12 @@ describe('STORE-F01 follow-up picker uses the server destination rule', () => {
     expect(appendFollowUp.mock.calls[0][1].mode).toBe('IN-PERSON');
   });
 
-  it('phone walkout (control): every mode offered, WhatsApp default, no warning', () => {
+  it('phone walkout (control): server modes offered (no Email), WhatsApp default, no warning', () => {
     const { select, options } = openRound1(walkout({
       mobile: '9876501234',
-      allowed_followup_modes: ['CALL', 'WHATSAPP', 'SMS', 'EMAIL', 'IN-PERSON'],
+      allowed_followup_modes: ['CALL', 'WHATSAPP', 'SMS', 'IN-PERSON'],
     }));
-    expect(options).toEqual(['CALL', 'WHATSAPP', 'SMS', 'EMAIL', 'IN-PERSON']);
+    expect(options).toEqual(['CALL', 'WHATSAPP', 'SMS', 'IN-PERSON']);
     expect(select.value).toBe('WHATSAPP');
     expect(screen.queryByText(/only follow-up you can schedule is In person/)).toBeNull();
   });

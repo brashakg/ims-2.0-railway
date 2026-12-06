@@ -3,7 +3,8 @@ STORE-F01 / D161 / UXP-26 -- walkout follow-up destination + Not known details.
 
 One rule (routers/walkouts.allowed_followup_modes): a walkout with no phone can
 only get an In person follow-up; call / WhatsApp / SMS / email are refused by
-create AND update until a phone is added; adding the phone later allows the
+create AND update until a phone is added (email is refused for every walkout:
+there is no email address to send to); adding the phone later allows the
 schedule once; clearing the phone while such a round is open is refused.
 Details the visitor did not give may be recorded as NOT KNOWN; a missing field
 or an invented value is still refused. No message is sent by any of this.
@@ -117,9 +118,36 @@ def test_clearing_phone_refused_while_phone_round_open(client, auth_headers, pat
 def test_phone_walkout_keeps_every_mode(client, auth_headers, patched_walkouts):
     r = client.post("/api/v1/walkouts", json=_full_payload(), headers=auth_headers)
     wid = r.json()["walkout_id"]
-    assert r.json()["allowed_followup_modes"] == ["CALL", "WHATSAPP", "SMS", "EMAIL", "IN-PERSON"]
+    assert r.json()["allowed_followup_modes"] == ["CALL", "WHATSAPP", "SMS", "IN-PERSON"]
     assert client.post(f"/api/v1/walkouts/{wid}/followups", json=_fu(1, "WHATSAPP"), headers=auth_headers).status_code == 201
     assert client.post(f"/api/v1/walkouts/{wid}/followups", json=_fu(2, "CALL"), headers=auth_headers).status_code == 201
+
+
+def test_email_never_offered_or_accepted_even_with_phone(client, auth_headers, patched_walkouts):
+    """A walkout has no email address and the outbound passes none, so an
+    EMAIL round could never be delivered. Refused on create and on update."""
+    r = client.post("/api/v1/walkouts", json=_full_payload(), headers=auth_headers)
+    wid = r.json()["walkout_id"]
+    assert "EMAIL" not in r.json()["allowed_followup_modes"]
+    r = client.post(f"/api/v1/walkouts/{wid}/followups", json=_fu(1, "EMAIL"), headers=auth_headers)
+    assert r.status_code == 422, r.text
+    assert "no email address" in r.json()["detail"]
+    assert not _repo().find_by_walkout_id(wid).get("followups")
+    assert client.post(f"/api/v1/walkouts/{wid}/followups", json=_fu(1, "CALL"), headers=auth_headers).status_code == 201
+    r = client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"mode": "EMAIL"}, headers=auth_headers)
+    assert r.status_code == 422, r.text
+    assert _repo().find_by_walkout_id(wid)["followups"][0]["mode"] == "CALL"
+
+
+def test_legacy_email_round_can_be_closed_not_rescheduled(client, auth_headers, patched_walkouts):
+    r = client.post("/api/v1/walkouts", json=_full_payload(), headers=auth_headers)
+    wid = r.json()["walkout_id"]
+    _repo().append_followup(wid, {"round": 1, "mode": "EMAIL", "status": "PENDING", "scheduled_date": None})
+    r = client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"scheduled_date": "2026-12-09"}, headers=auth_headers)
+    assert r.status_code == 422, r.text
+    assert client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"notes": "no email on file"}, headers=auth_headers).status_code == 200
+    r = client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"status": "NOT REQUIRED"}, headers=auth_headers)
+    assert r.status_code == 200, r.text
 
 
 NOT_KNOWN_FIELDS = [
