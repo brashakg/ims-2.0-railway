@@ -330,7 +330,11 @@ export function BillingSurface() {
                 height showed as an empty band under the power table. The
                 product results below take the free space instead, where more
                 rows are actually useful. */}
-            <div className="rounded-xl border border-gray-200 bg-white p-3 shrink-0 lg:max-h-[45%] lg:overflow-y-auto">
+            {/* STORE-UX-04: the cap + scroll are for the picked customer's card.
+                With no customer the card holds only the search, and a scroller
+                here clipped its results dropdown to a sliver (no-match, error
+                and existing-customer rows had to be scrolled to inside it). */}
+            <div className={'rounded-xl border border-gray-200 bg-white p-3 shrink-0' + (store.customer ? ' lg:max-h-[45%] lg:overflow-y-auto' : '')}>
               {store.customer ? (
                 /* Change = clear the pick (customer, member AND Rx go together:
                    setCustomer(null) drops all three). Without it a wrong pick
