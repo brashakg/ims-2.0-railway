@@ -289,7 +289,7 @@ export function hydrateEyeTest(test: StoredEyeTest | null | undefined): Hydrated
 /**
  * Does a stored test carry ANY exam data? A test the queue has only just
  * started is a bare header (patient, store, optometrist, IN_PROGRESS) and must
- * seed the page with the BLANK defaults (slit lamp "Normal"/"Clear"), exactly
+ * seed the page with the BLANK defaults (slit lamp "Not assessed", D159), exactly
  * as a fresh exam always did -- hydrating an empty document would seed every
  * slit-lamp box with '' instead.
  */

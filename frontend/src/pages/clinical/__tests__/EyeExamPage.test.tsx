@@ -289,10 +289,44 @@ describe('Save & pause', () => {
     expect((screen.getByLabelText('Right SPH') as HTMLInputElement).value).toBe('-2.25');
   }, SLOW);
 
-  it('a fresh test seeds the slit lamp with its "Normal" defaults, not blanks', async () => {
+  // D159 (owner 2026-12-05): an untouched finding is "Not assessed", never
+  // Normal/Clear; Normal is recorded only via the explicit "All normal".
+  it('a fresh test seeds every slit-lamp finding "Not assessed" -- never Normal/Clear', async () => {
     await openExam();
     goTo('Slit lamp');
-    expect(screen.getAllByDisplayValue('Normal').length).toBeGreaterThan(0);
+    expect(screen.getAllByDisplayValue('Not assessed')).toHaveLength(16);
+    expect(screen.queryAllByDisplayValue('Normal')).toHaveLength(0);
+    expect(screen.queryAllByDisplayValue('Clear')).toHaveLength(0);
+  }, SLOW);
+
+  it('saving an untouched slit lamp records "Not assessed", not Normal', async () => {
+    await openExam();
+    fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
+    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
+    const body = H.amendTest.mock.calls[0][1];
+    for (const eye of ['rightEye', 'leftEye'] as const) {
+      for (const k of ['lids', 'conjunctiva', 'cornea', 'ac', 'iris', 'pupil', 'lens', 'fundus']) {
+        expect(body.slitLamp[eye][k]).toBe('Not assessed');
+      }
+      expect(body.slitLamp[eye].iop).toBeUndefined();
+    }
+  }, SLOW);
+
+  it('"All normal" records Normal/Clear for findings still Not assessed and keeps typed ones', async () => {
+    await openExam();
+    goTo('Slit lamp');
+    typeInto('Right Eye conjunctiva', 'Mild injection');
+    fireEvent.click(screen.getByRole('button', { name: /^All normal$/ }));
+    expect(screen.queryAllByDisplayValue('Not assessed')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
+    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
+    const sl = H.amendTest.mock.calls[0][1].slitLamp;
+    expect(sl.rightEye.conjunctiva).toBe('Mild injection');
+    expect(sl.leftEye.conjunctiva).toBe('Normal');
+    expect(sl.rightEye.cornea).toBe('Clear');
+    expect(sl.leftEye.lens).toBe('Clear');
+    expect(sl.rightEye.fundus).toBe('Normal');
+    expect(sl.rightEye.iop).toBeUndefined();
   }, SLOW);
 
   it('refuses an impossible power on pause too -- in a banner, and nothing is sent', async () => {
@@ -444,6 +478,9 @@ describe('amending a completed exam (/clinical/test/amend/:testId)', () => {
     expect(body.lensometer?.remarks).toBe('Previous pair, 2 years old');
     expect(body.slitLamp?.rightEye?.lens).toBe('Early NS');
     expect(body.slitLamp?.rightEye?.iop).toBe(16);
+    // D159: a stored exam's recorded Normal/Clear is history -- read back unchanged, never 'Not assessed'.
+    expect(body.slitLamp?.rightEye?.lids).toBe('Normal');
+    expect(body.slitLamp?.leftEye?.lens).toBe('Clear');
     expect(body.autoRef?.rightEye?.k1).toBe('43.25');
     expect(body.autoRef?.rightEye?.k2Axis).toBe('180');
     expect(body.subjectiveRx?.rightEye?.sphere).toBe('+4.00');

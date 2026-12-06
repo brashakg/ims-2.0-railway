@@ -261,7 +261,12 @@ export const createEmptyPowerReading = (): PowerReading => ({
   va: '',
 });
 
-export const createEmptySlitLampEye = (): SlitLampEye => ({
+// D159 (owner 2026-12-05): a finding nobody looked at is "Not assessed", never
+// "Normal". Normal/Clear is recorded only when the optometrist types it or
+// presses "All normal" (SLIT_LAMP_ALL_NORMAL). Stored exams are never rewritten.
+export const NOT_ASSESSED = 'Not assessed';
+
+export const SLIT_LAMP_ALL_NORMAL = {
   lids: 'Normal',
   conjunctiva: 'Normal',
   cornea: 'Clear',
@@ -270,6 +275,17 @@ export const createEmptySlitLampEye = (): SlitLampEye => ({
   pupil: 'Normal',
   lens: 'Clear',
   fundus: 'Normal',
+} as const;
+
+export const createEmptySlitLampEye = (): SlitLampEye => ({
+  lids: NOT_ASSESSED,
+  conjunctiva: NOT_ASSESSED,
+  cornea: NOT_ASSESSED,
+  ac: NOT_ASSESSED,
+  iris: NOT_ASSESSED,
+  pupil: NOT_ASSESSED,
+  lens: NOT_ASSESSED,
+  fundus: NOT_ASSESSED,
   iop: '',
 });
 

@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { Eye } from 'lucide-react';
+import { NOT_ASSESSED, SLIT_LAMP_ALL_NORMAL } from './eyeTestTypes';
 import type { SlitLampData, SlitLampEye } from './eyeTestTypes';
 
 interface SlitLampTabProps {
@@ -24,6 +25,21 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
     });
   };
 
+  // D159: the optometrist's explicit "All normal" confirmation. It fills only the
+  // findings still Not assessed (or blank) in BOTH eyes; anything already typed
+  // (e.g. "Mild injection") is kept, and IOP is a measurement, never defaulted.
+  const markAllNormal = () => {
+    const fill = (e: SlitLampEye): SlitLampEye => {
+      const next = { ...e };
+      for (const [k, v] of Object.entries(SLIT_LAMP_ALL_NORMAL)) {
+        const cur = (next[k as keyof typeof SLIT_LAMP_ALL_NORMAL] ?? '').trim();
+        if (cur === '' || cur === NOT_ASSESSED) next[k as keyof typeof SLIT_LAMP_ALL_NORMAL] = v;
+      }
+      return next;
+    };
+    onChange({ ...data, rightEye: fill(data.rightEye), leftEye: fill(data.leftEye) });
+  };
+
   const renderEyeFields = (eye: 'rightEye' | 'leftEye', label: string, badge: 'R' | 'L') => {
     const badgeColor = badge === 'R' ? 'bg-blue-100 text-blue-600' : 'bg-green-100 text-green-600';
     return (
@@ -39,6 +55,8 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
               <input
                 type="text"
                 value={value as string}
+                aria-label={`${label} ${formatSlitLampLabel(key)}`}
+                onFocus={(e) => { if (e.target.value === NOT_ASSESSED) e.target.select(); }}
                 onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, e.target.value)}
                 className="input-field flex-1 text-sm"
               />
@@ -53,7 +71,15 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
     <div className="space-y-4">
       <div className="bg-purple-50 border border-purple-200 rounded-lg p-3 flex items-center gap-2">
         <Eye className="w-5 h-5 text-purple-600" />
-        <span className="text-sm text-purple-700">Anterior segment examination findings</span>
+        <span className="text-sm text-purple-700 flex-1">Anterior segment examination findings</span>
+        <button
+          type="button"
+          onClick={markAllNormal}
+          title="Record every finding still Not assessed as Normal / Clear. Findings you typed are kept."
+          className="btn-secondary text-sm"
+        >
+          All normal
+        </button>
       </div>
 
       <div className="grid grid-cols-2 gap-4">
