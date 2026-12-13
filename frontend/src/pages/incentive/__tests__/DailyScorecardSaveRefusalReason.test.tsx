@@ -27,15 +27,16 @@ vi.mock('../../../services/api', () => ({
   },
   walkoutsApi: { walkinsStatus: vi.fn().mockResolvedValue(null) },
 }));
+const getUsers = vi.fn().mockResolvedValue([{ user_id: 'u-a', name: 'Rekha Colleague' }]);
 vi.mock('../../../services/api/stores', () => ({
-  adminUserApi: { getUsers: vi.fn().mockResolvedValue([{ user_id: 'u-a', name: 'Rekha Colleague' }]) },
+  adminUserApi: { getUsers: (...args: unknown[]) => getUsers(...args) },
 }));
-vi.mock('../../../context/AuthContext', () => {
-  // one object, like the real context: a fresh user per render would re-run
-  // the page's load effects on every render and never let it settle
-  const auth = { user: { user_id: 'mgr-1', roles: ['STORE_MANAGER'], activeStoreId: 'BV-TEST-01' } };
-  return { useAuth: () => auth };
-});
+// one object, like the real context: a fresh user per render would re-run
+// the page's load effects on every render and never let it settle. A store
+// switch replaces `user` (as the real SET_ACTIVE_STORE does).
+const MANAGER = { user_id: 'mgr-1', roles: ['STORE_MANAGER'], activeStoreId: 'BV-TEST-01' };
+const auth = vi.hoisted(() => ({ user: {} as Record<string, unknown> }));
+vi.mock('../../../context/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('../../../context/ToastContext', () => ({ useToast: () => toast }));
 
 import { DailyScorecardPage } from '../DailyScorecardPage';
@@ -57,7 +58,7 @@ async function saveAll(failures: Array<{ status_code: number; detail: string }>)
 }
 
 describe('DailyScorecardPage -- a refused save says why (STORE-F03-SIB1)', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); auth.user = { ...MANAGER }; });
 
   it('shows the walkouts-could-not-be-read reason, not "likely duplicates"', async () => {
     const msg = await saveAll([{ status_code: 503, detail: UNREADABLE }]);
@@ -98,5 +99,28 @@ describe('DailyScorecardPage -- a refused save says why (STORE-F03-SIB1)', () =>
       expect(scores.attendance).toBe(9);
       expect(scores.task).toBe(8);
     }
+  });
+
+  // Residual review p3ef3: a store switch updates the user without remounting
+  // the page. Scores typed for a floating staff member under store A must not
+  // ride into store B's Save all (the server files the row under the token's
+  // store, B).
+  it('a store switch does not carry scores typed under the first store', async () => {
+    createBulk.mockResolvedValue({ saved: [], saved_count: 1, failed_count: 0, failures: [] });
+    const { container, rerender } = render(<MemoryRouter><DailyScorecardPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByText('Rekha Colleague')).toBeInTheDocument());
+    const cells = container.querySelectorAll('tbody input[type="number"]');
+    fireEvent.change(cells[0], { target: { value: '9' } }); // attendance, typed under BV-TEST-01
+    fireEvent.change(cells[1], { target: { value: '8' } }); // task
+    auth.user = { ...MANAGER, activeStoreId: 'BV-TEST-02' };
+    rerender(<MemoryRouter><DailyScorecardPage /></MemoryRouter>);
+    await waitFor(() => expect(getUsers).toHaveBeenLastCalledWith({ storeId: 'BV-TEST-02' }));
+    await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+    await waitFor(() => expect(screen.getByText('Rekha Colleague')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /save all/i }));
+    await waitFor(() => expect(createBulk).toHaveBeenCalledTimes(1));
+    const scores = createBulk.mock.calls[0][0].rows[0].scores;
+    expect(scores.attendance).toBe(0);
+    expect(scores.task).toBe(0);
   });
 });
