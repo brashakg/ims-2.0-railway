@@ -1,5 +1,6 @@
 """Defective quarantine (F21 -- the E3-shim)."""
 
+import asyncio
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -118,9 +119,10 @@ def tail_claim(db, stock_id: str):
     409 that writes nothing -- never a second record of the move or an undo
     run alongside. The releases out of quarantine on these doors (DAMAGE /
     RESTOCK / RTV, lift) take it too, so none lands inside a press's tail.
-    A press that died holding it frees it after 2 minutes."""
+    A press that died holding it frees it after 2 minutes. Yields the
+    claim's token (None without a database) for still_held."""
     if db is None:
-        yield
+        yield None
         return
     units, token, now = db.get_collection("stock_units"), uuid4().hex, datetime.utcnow()
     if not units.find_one_and_update(
@@ -130,13 +132,39 @@ def tail_claim(db, stock_id: str):
             "code": "in_progress",
             "message": "Another Quarantine press on this unit is still finishing. Wait a moment, then refresh."})
     try:
-        yield
+        yield token
     finally:
-        units.update_one({"stock_id": stock_id, "quarantine_press.by": token}, {"$unset": {"quarantine_press": ""}})
+        # A failed release never replaces the press's own answer: the claim
+        # lapses by itself (as a stock count's run claim, _release).
+        try:
+            units.update_one({"stock_id": stock_id, "quarantine_press.by": token}, {"$unset": {"quarantine_press": ""}})
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[INVENTORY] quarantine claim on %s not released (lapses in 2 minutes): %s", stock_id, e)
+
+
+def still_held(db, stock_id: str, token: Optional[str]) -> None:
+    """Asked just before a Quarantine press takes a damage write-off back
+    (and before a re-press records the move): the piece is still
+    QUARANTINED under THIS press's claim. A press that outlived its claim
+    (another press or a release took it over), or whose piece a door that
+    takes no claim moved meanwhile, stops with a 409 and writes nothing
+    more -- the write-off it would take back may be a newer one.
+
+    ponytail: a check, then the undo's several writes, not one atomic
+    write: a claim that lapses during the undo's own run is not caught."""
+    if db is None or token is None:
+        return
+    from ...services import item_events as ie
+
+    row = db.get_collection("stock_units").find_one(
+        {"stock_id": stock_id, "quarantine_press.by": token}, {"status": 1})
+    if not row or ie.canonical_state(row.get("status")) != ie.StockState.QUARANTINED:
+        raise _stock_changed()
 
 
 async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, notes: Optional[str] = "",
-                            rtv_vendor_id: Optional[str] = None, left: Optional[str] = None) -> None:
+                            rtv_vendor_id: Optional[str] = None, left: Optional[str] = None,
+                            held: Optional[str] = None) -> None:
     """THE tail of a move into QUARANTINED whose status write has saved: the
     PATCH door's every press, and both doors' re-press of a damaged piece
     whose tail did not finish (writeoff_itc.undo_unfinished). Run under the
@@ -152,6 +180,10 @@ async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, 
        finish_undo, each step idempotent): a failure there is a 503 that
        names the re-press only when the re-press will finish it, with the
        move already on record.
+
+    `held`: the press's tail_claim token. still_held is asked before a
+    re-press records anything and, on every press, before the undo -- the
+    dispatch between them is awaited and may outlast the claim.
     """
     from ...services import item_events as ie
     from ...services.writeoff_itc import finish_undo
@@ -161,6 +193,7 @@ async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, 
     if left is None:
         last = ie.unit_history(db, stock_id)[-1:]
         left = last[0].get("to_state") if last and last[0].get("to_state") != ie.StockState.QUARANTINED.value else None
+        still_held(db, stock_id, held)  # after the ledger read: the move it names is this piece's
     if left is not None:
         actor = current_user.get("user_id")
         notes = (notes or "")[:200]
@@ -192,14 +225,16 @@ async def finish_quarantine(db, unit: Dict, current_user: dict, *, reason: str, 
         try:
             from agents.registry import dispatch_event
 
-            await dispatch_event(
+            # Bounded: the one await in the tail must not outlive the claim.
+            await asyncio.wait_for(dispatch_event(
                 "stock.quarantined",
                 {"stock_id": stock_id, "store_id": store_id, "reason": reason, "actor_id": actor},
                 source="inventory_router",
-            )
+            ), timeout=10)
         except Exception as e:  # noqa: BLE001
             logger.warning("[INVENTORY] stock.quarantined dispatch failed: %s", e)
     if undo:
+        still_held(db, stock_id, held)
         finish_undo(db, unit)
 
 
@@ -228,13 +263,19 @@ async def quarantine_stock_unit(
     # Existence-hide a cross-store unit (same 404 contract as other IDOR guards).
     if not can_access_store_scoped(unit.get("store_id"), current_user):
         raise HTTPException(status_code=404, detail="Stock unit not found")
-    with tail_claim(_get_db(), stock_id):
-        # Read again under the claim: what a press before it left is what counts.
-        return await _quarantine_press(stock_repo, stock_repo.find_by_id(stock_id) or unit, req, current_user)
+    with tail_claim(_get_db(), stock_id) as held:
+        # Read again under the claim: what a press before it left is what
+        # counts. A failed read raises (read_unit) -- never the unit read
+        # before the claim.
+        unit = stock_repo.read_unit(stock_id)
+        if unit is None:
+            raise HTTPException(status_code=404, detail="Stock unit not found")
+        return await _quarantine_press(stock_repo, unit, req, current_user, held)
 
 
-async def _quarantine_press(stock_repo, unit: Dict, req: QuarantineRequest, current_user: dict):
-    """quarantine_stock_unit's press, under its tail_claim."""
+async def _quarantine_press(stock_repo, unit: Dict, req: QuarantineRequest, current_user: dict,
+                            held: Optional[str] = None):
+    """quarantine_stock_unit's press, under its tail_claim (`held`: its token)."""
     stock_id, store_id = unit.get("stock_id"), unit.get("store_id")
     reason = (req.reason or "").strip().upper()
     if reason not in _QUARANTINE_REASONS:
@@ -250,7 +291,7 @@ async def _quarantine_press(stock_repo, unit: Dict, req: QuarantineRequest, curr
         # Pressed again after a damaged piece's move saved but its tail did
         # not: finish it (every step idempotent).
         await finish_quarantine(_get_db(), unit, current_user, reason=reason, notes=req.notes,
-                                rtv_vendor_id=req.rtv_vendor_id)
+                                rtv_vendor_id=req.rtv_vendor_id, held=held)
         updated = stock_repo.find_by_id(stock_id) or unit
         return mask_cost({"stock_unit": updated, "message": "Damage write-off taken back"}, current_user, "product")
     if current_status == STOCK_STATUS_QUARANTINED:
@@ -327,7 +368,7 @@ async def _quarantine_press(stock_repo, unit: Dict, req: QuarantineRequest, curr
     # On record (audit row, ledger row, RTV chase), THEN a damaged piece's
     # write-off taken back: a failed undo leaves the move recorded.
     await finish_quarantine(_get_db(), unit, current_user, reason=reason, notes=req.notes,
-                            rtv_vendor_id=req.rtv_vendor_id, left=current_status)
+                            rtv_vendor_id=req.rtv_vendor_id, left=current_status, held=held)
 
     updated = stock_repo.find_by_id(stock_id) or {**unit, **update}
     return mask_cost({"stock_unit": updated, "message": "Stock unit quarantined"}, current_user, "product")
@@ -357,7 +398,10 @@ async def lift_quarantine_stock_unit(
         raise HTTPException(status_code=404, detail="Stock unit not found")
     # Never inside a Quarantine press's tail: the same claim, unit re-read under it.
     with tail_claim(_get_db(), stock_id):
-        return _lift_press(stock_repo, stock_repo.find_by_id(stock_id) or unit, req, current_user)
+        unit = stock_repo.read_unit(stock_id)  # a failed read raises: never the unit read before the claim
+        if unit is None:
+            raise HTTPException(status_code=404, detail="Stock unit not found")
+        return _lift_press(stock_repo, unit, req, current_user)
 
 
 def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user: dict):

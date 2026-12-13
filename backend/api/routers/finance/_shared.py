@@ -1088,23 +1088,32 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
             cost comes back, -1 it is charged back. The cost is given back
             while the piece has been released to sale (for good) or any of
             its damage loss rows is open, so the moves follow that state, not
-            which row happened to be dated first. Each a (when, sign)."""
-            out_moves, released, open_rows, given = [], False, set(), False
+            which row happened to be dated first. Each a (when, sign,
+            loss_sign): loss_sign is the part of the give-back a D162 loss
+            row answers -- on while a loss row booked before the piece went
+            back on sale is open, never for a row booked after (its release
+            gave the cost back; that later loss is a loss of stock, not of
+            this sale)."""
+            out_moves, released, open_rows, sale_rows, given, by_loss = [], False, set(), set(), False, False
             for at, _rank, kind, key in sorted((m for m in moves.get(sid, []) if m[0] >= since),
                                                key=lambda m: (m[0], m[1])):
                 if kind == "release":
                     released = True
                 elif kind == "loss":
                     open_rows.add(key)
+                    if not released:
+                        sale_rows.add(key)
                 else:
                     open_rows.discard(key)
-                now_given = released or bool(open_rows)
-                if now_given != given:
-                    out_moves.append((at, 1.0 if now_given else -1.0))
-                    given = now_given
+                    sale_rows.discard(key)
+                now_given, now_by_loss = released or bool(open_rows), bool(sale_rows)
+                if (now_given, now_by_loss) != (given, by_loss):
+                    out_moves.append((at, float(now_given) - float(given), float(now_by_loss) - float(by_loss)))
+                    given, by_loss = now_given, now_by_loss
             return out_moves
         units = db.get_collection("stock_units")
-        empty = {"gross": 0.0, "taxable": 0.0, "tax": 0.0, "cogs_reversal": 0.0, "count": 0}
+        empty = {"gross": 0.0, "taxable": 0.0, "tax": 0.0, "cogs_reversal": 0.0,
+                 "loss_cogs_reversal": 0.0, "count": 0}
         for ret, when, taxable, tax, gross, noted in picked:
             lines = orders[ret["order_id"]].get("items") or []
             by_item = {str(i.get("item_id")): i for i in lines if i.get("item_id")}
@@ -1165,6 +1174,7 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                 return None  # no line left for it: no cost given back (never twice)
 
             reversal: Dict[str, float] = {}
+            loss_reversal: Dict[str, float] = {}  # the part a D162 loss row answers
 
             def _give_back(it, qty=1.0, reversal=reversal, _key=_key, _piece_cost=_piece_cost):
                 reversal[_key(it)] = reversal.get(_key(it), 0.0) + _piece_cost(it) * qty
@@ -1305,10 +1315,11 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                     # A set-aside piece whose first move won: every later
                     # charge-back / give-back of it too, each on its own day.
                     hm = held_moves.get(sid) or []
-                    for m_at, sign in (hm if hm and hm[0][0] == at else [(at, 1.0)]):
+                    for m_at, sign, loss_sign in (hm if hm and hm[0][0] == at else [(at, 1.0, 0.0)]):
                         if _in_range(m_at):
                             _give_back(it, sign)
-            if not noted and not reversal:
+                            _give_back(it, loss_sign, loss_reversal)
+            if not noted and not reversal and not loss_reversal:
                 continue
             shares = [(ret.get("store_id"), 1.0)]
             if noted and by == "category":
@@ -1326,11 +1337,29 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                     row["count"] += 1
             for key, amount in reversal.items():
                 out.setdefault(key, dict(empty))["cogs_reversal"] += amount
+            for key, amount in loss_reversal.items():
+                out.setdefault(key, dict(empty))["loss_cogs_reversal"] += amount
     except Exception as exc:  # noqa: BLE001
         # As the supplier bills: never a P&L with its returns read as none.
         logger.warning("[PNL] customer returns could not be read", exc_info=True)
         raise HTTPException(status_code=503, detail=PNL_UNAVAILABLE) from exc
     for row in out.values():
-        for k in ("gross", "taxable", "tax", "cogs_reversal"):
+        for k in ("gross", "taxable", "tax", "cogs_reversal", "loss_cogs_reversal"):
             row[k] = round(row[k], 2)
     return out
+
+
+def returned_loss_cost(db, cost_by_product: dict, store_ids=None, from_date=None, to_date=None) -> Dict[str, float]:
+    """Per shop, the sale cost of customer-returned pieces that a D162 loss
+    row already carries in the range (customer_return_adjustments'
+    loss_cogs_reversal -- the ONE rule, read here, never restated). For the
+    cost-of-goods doors that do not net customer returns
+    (/reports/finance/expense-vs-revenue, /reports/profit/by-category and
+    /by-store, /analytics/enterprise-kpis): they keep the sale line's cost
+    AND add the Stock loss line, so a returned piece written off as damaged
+    would be costed twice; they take this off beside the stock loss they
+    add. {} without a database."""
+    if db is None:
+        return {}
+    rows = customer_return_adjustments(db, cost_by_product, store_ids, from_date, to_date)
+    return {k: r["loss_cogs_reversal"] for k, r in rows.items() if r["loss_cogs_reversal"]}

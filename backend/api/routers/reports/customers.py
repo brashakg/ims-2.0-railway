@@ -87,10 +87,16 @@ async def expense_vs_revenue(
             cost += (line_unit_cost(item, cost_map) or 0.0) * qty
     # Pieces sold before their supplier bill (owner 2026-11-01 (a)), and
     # written-off stock at cost on its shop and day (D162) -- as on /pnl.
+    # This door does not net customer returns, so a returned piece written
+    # off as damaged keeps its sale cost above: the part its loss row
+    # repeats comes off (finance returned_loss_cost), one cost per piece.
+    from ..finance._shared import returned_loss_cost
+
     scope = dict(store_ids=[active_store] if active_store else None,
                  from_day=from_date, to_day=to_date)
     for reader in (product_cost.variance_by, product_cost.stock_loss_by):
         cost += reader(get_db(), **scope).get(None, 0.0)
+    cost -= sum(returned_loss_cost(get_db(), cost_map, scope["store_ids"], from_date, to_date).values())
 
     profit = revenue - cost
     margin_percent = (profit / revenue * 100) if revenue > 0 else 0

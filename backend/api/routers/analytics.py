@@ -1291,11 +1291,18 @@ async def get_enterprise_kpis(
         # Pieces sold before their supplier bill (owner 2026-11-01 (a)): the
         # bill's true-up of their cost, dated by the bill (product_cost).
         # Written-off stock at cost (D162) is inside COGS too, as on /pnl.
+        # This door does not net customer returns, so a returned piece
+        # written off as damaged keeps its sale cost above: the part its
+        # loss row repeats comes off (finance returned_loss_cost).
+        from .finance._shared import returned_loss_cost
+
         span = dict(store_ids=[store_id], from_day=ist_date_str_from_stored(start_date),
                     to_day=ist_date_str_from_stored(end_date))
         total_cogs = (total_cost
                       + product_cost.variance_by(get_db(), **span).get(None, 0.0)
-                      + product_cost.stock_loss_by(get_db(), **span).get(None, 0.0))
+                      + product_cost.stock_loss_by(get_db(), **span).get(None, 0.0)
+                      - sum(returned_loss_cost(get_db(), cost_map, span["store_ids"],
+                                               span["from_day"], span["to_day"]).values()))
         # Ex-GST cost against ex-GST revenue: the GST inside total_revenue is
         # owed to the government, not margin.
         net_revenue = sum(_safe_float(o.get("revenue_ex_gst")) for o in current_orders)

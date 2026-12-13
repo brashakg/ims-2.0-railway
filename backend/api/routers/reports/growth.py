@@ -257,10 +257,16 @@ async def profit_by_category(
 
     # Pieces sold before their supplier bill (owner 2026-11-01 (a)), and
     # written-off stock at cost as its own row (D162) -- as /pnl/by-category.
+    # This door does not net customer returns, so a returned piece written
+    # off as damaged stays on its sale category: the part its loss row
+    # repeats comes off the loss row (finance returned_loss_cost).
+    from ..finance._shared import returned_loss_cost
+
     scope = dict(store_ids=[active_store] if active_store else None,
                  from_day=from_date, to_day=to_date)
     extra = product_cost.variance_by(get_db(), "category", **scope)
-    loss = product_cost.stock_loss_by(get_db(), **scope).get(None, 0.0)
+    loss = round(product_cost.stock_loss_by(get_db(), **scope).get(None, 0.0) - sum(
+        returned_loss_cost(get_db(), cost_map, scope["store_ids"], from_date, to_date).values()), 2)
     if loss:
         extra[product_cost.STOCK_LOSS_CATEGORY] = extra.get(product_cost.STOCK_LOSS_CATEGORY, 0.0) + loss
     for category, v in extra.items():
@@ -351,10 +357,18 @@ async def profit_by_store(
 
     # Pieces sold before their supplier bill (owner 2026-11-01 (a)), and
     # written-off stock at cost on its shop and day (D162) -- as on /pnl.
+    # This door does not net customer returns, so a returned piece written
+    # off as damaged keeps its sale cost above: the part its loss row
+    # repeats comes off its shop (finance returned_loss_cost).
+    from ..finance._shared import returned_loss_cost
+
     scope = dict(store_ids=None if is_cross else list(allowed_stores),
                  from_day=from_date, to_day=to_date)
-    for reader in (product_cost.variance_by, product_cost.stock_loss_by):
-        for store, v in reader(get_db(), "store_id", **scope).items():
+    twice = returned_loss_cost(get_db(), cost_map, scope["store_ids"], from_date, to_date)
+    for by_store in (product_cost.variance_by(get_db(), "store_id", **scope),
+                     product_cost.stock_loss_by(get_db(), "store_id", **scope),
+                     {store: -v for store, v in twice.items()}):
+        for store, v in by_store.items():
             row = profit_by_st.setdefault(store, {"store_id": store, "revenue": 0, "cost": 0, "profit": 0, "orders": 0})
             row["cost"] += v
             row["profit"] -= v

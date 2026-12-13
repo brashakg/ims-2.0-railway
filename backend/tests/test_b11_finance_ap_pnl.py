@@ -448,6 +448,47 @@ def test_run_04_a_damaged_piece_put_back_on_sale_gives_its_cost_back_when_releas
     assert _by_store()["S1"]["cogs"] == -500.0
 
 
+def _cost_doors(db, monkeypatch, frm="2026-11-01", to="2099-12-31"):
+    """Cost of goods for shop S1 on every door that reports it (residual
+    p3f2). The statement and its two breakdowns net customer returns; the
+    four report doors do not (the sale line keeps its cost), so a returned
+    piece written off as damaged must not ALSO carry its loss row there.
+    Returns (pnl, by-store, by-category) and (expense-vs-revenue,
+    profit-by-store, profit-by-category rows, enterprise-kpis gross profit
+    on no sales = minus this month's net stock loss)."""
+    from datetime import date
+
+    from api.routers import analytics as an
+    from api.routers.reports import customers as rc, growth
+    from database.repositories.order_repository import OrderRepository
+    from tests.test_cogs_variance_s4 import _Repo
+
+    orepo = OrderRepository(db.orders)
+    for mod in (rc, growth):
+        monkeypatch.setattr(mod, "get_order_repository", lambda: orepo)
+        monkeypatch.setattr(mod, "get_db", lambda: db)
+    for name in ("get_order_repository", "get_stock_repository", "get_customer_repository"):
+        monkeypatch.setattr(an, name, lambda: _Repo([]))
+    monkeypatch.setattr(an, "get_db", lambda: db)
+    f, t = date.fromisoformat(frm), date.fromisoformat(to)
+    books = (
+        _pnl_range(frm, to)["cogs"],
+        sum(r["cogs"] for r in asyncio.run(pb.get_pnl_by_store(
+            entity_id=None, current_user=SU, from_date=frm, to_date=to))["stores"]),
+        sum(c["cogs"] for c in asyncio.run(pb.get_pnl_by_category(
+            store_id=None, entity_id=None, current_user=SU, from_date=frm, to_date=to))["categories"]),
+    )
+    reports = (
+        asyncio.run(rc.expense_vs_revenue(store_id="S1", from_date=f, to_date=t, current_user=SU))["cost"],
+        {r["store_id"]: r["cost"] for r in asyncio.run(
+            growth.profit_by_store(from_date=f, to_date=t, current_user=SU))["data"]},
+        {r["category"]: r["cost"] for r in asyncio.run(
+            growth.profit_by_category(store_id="S1", from_date=f, to_date=t, current_user=SU))["data"]},
+        asyncio.run(an.get_enterprise_kpis(current_user=SU, period="month", store_id="S1"))["margins"]["gross_profit"],
+    )
+    return books, reports
+
+
 def test_d162_a_returned_piece_set_aside_then_written_off_is_one_cost_in_cogs(db, monkeypatch):
     """D162 residual (r3:2, rr1-2). A piece the customer returned and the
     return set aside, written off as DAMAGE: its loss row is on the Stock
@@ -488,6 +529,16 @@ def test_d162_a_returned_piece_set_aside_then_written_off_is_one_cost_in_cogs(db
     assert pnl["stock_loss"] == 1000.0
     assert pnl["cogs"] == 1000.0
     assert sorted(r["stock_id"] for r in db.stock_shrinkage.find({})) == ["U-BACK", "U-KEPT"]
+    # Residual p3f2, the report doors (they do not net customer returns):
+    # two sale lines at 500, U-KEPT's loss row answered by its own sale line
+    # (not costed again), U-BACK's loss a real loss of a piece that had gone
+    # back on sale: 1500 -- the statement's 1000 plus U-BACK's un-netted
+    # return, exactly. Never 2000.
+    books, (evr, by_store, by_cat, kpi) = _cost_doors(db, monkeypatch)
+    assert books == (1000.0, 1000.0, 1000.0)
+    assert (evr, by_store) == (1500.0, {"S1": 1500.0})
+    assert by_cat == {"Other": 1000.0, "Stock loss / shrinkage": 500.0}
+    assert kpi == -500.0  # this month, no sales: U-BACK's loss alone
 
 
 def test_d162_a_returned_piece_damaged_before_the_return_notes_it_is_still_one_cost(db, monkeypatch):
@@ -638,6 +689,13 @@ def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkey
                                                      adm))
     pnl = _pnl_range("2026-11-01", "2099-12-31")
     assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == want
+    # Residual p3f2: every cost-of-goods door carries the piece ONCE. The
+    # statement and its breakdowns agree; the four report doors, which do
+    # not net customer returns, keep the sale line's 500 whatever the path
+    # -- a damage never adds a second 500 on top of it.
+    books, reports = _cost_doors(db, monkeypatch)
+    assert books == (want[0],) * 3
+    assert reports == (500.0, {"S1": 500.0}, {"Other": 500.0}, 0.0)
     for step in path:  # an undo pressed again, or a retry, adds nothing
         if step == "UNDO":
             writeoff_itc.undo_writeoff(db, db.stock_units.find_one({"stock_id": "U-X"}))
@@ -676,6 +734,10 @@ def test_d162_rr2_a_damage_undone_next_month_leaves_the_damage_month_closed(db, 
     jan = _pnl_range("2027-01-01", "2027-01-31")
     assert (nov["cogs"], nov["stock_loss"], nov["returns_cogs_reversal"]) == (500.0, 500.0, 500.0)
     assert (jan["cogs"], jan["stock_loss"], jan["returns_cogs_reversal"]) == (0.0, -500.0, -500.0)
+    # The report doors month by month (p3f2): the sale's 500 in November,
+    # nothing in January -- the loss and its undo each answered on its day.
+    assert _cost_doors(db, monkeypatch, "2026-11-01", "2026-11-30")[1][:3] == (500.0, {"S1": 500.0}, {"Other": 500.0})
+    assert _cost_doors(db, monkeypatch, "2027-01-01", "2027-01-31")[1][:3] == (0.0, {"S1": 0.0}, {})
 
 def test_l3_04_a_supplier_credit_on_a_services_bill_lowers_its_cost(db):
     db.vendor_bills.insert_many([

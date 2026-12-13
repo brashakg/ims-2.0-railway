@@ -128,9 +128,13 @@ def _cas_matches(doc, filter):
             if any(_cas_matches(doc, sub) for sub in expected):
                 return False
             continue
-        actual = doc.get(k)
+        actual = doc
+        for part in k.split("."):  # a dotted path (quarantine_press.by)
+            actual = actual.get(part) if isinstance(actual, dict) else None
         if isinstance(expected, dict):
             for op, op_val in expected.items():
+                if op == "$lt" and not (actual is not None and actual < op_val):
+                    return False
                 if op == "$regex":
                     # The CAS guard matches from_state with the SAME
                     # case-insensitive anchored regex every reader uses
@@ -542,6 +546,169 @@ def test_a_damaged_piece_whose_loss_undo_failed_elsewhere_is_one_loss_when_damag
     _run(quarantine_release("U-ORPH", damage, _ADMIN))
     assert len(list(db.get_collection("stock_shrinkage").find({}))) == 3
     assert product_cost.stock_loss_by(db, "store_id") == {"S-A": 1500.0}
+
+
+# ---------------------------------------------------------------------------
+# D162 residual p3f2: the DAMAGE write-off is finished from stored state. The
+# ledger door stamps the unit (status + last_event_seq) and inserts its row
+# after, fail-soft -- so the move can save without its row, or without its
+# acknowledgement. Either way the piece is ONE loss, with its row on record.
+# ---------------------------------------------------------------------------
+
+
+def _quarantined(env, sid):
+    """A 1500-cost piece set aside in quarantine through the ledger door."""
+    from api.routers.item_events import quarantine_in, QuarantineInRequest
+
+    products = env["db"].get_collection("products")
+    if not products.find_one({"product_id": "P-FRAME"}):
+        products.insert_one({"product_id": "P-FRAME", "cost_price": 1500.0})
+    env["add_unit"](sid)
+    _run(quarantine_in(sid, QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+
+
+def _damage_books(env, sid):
+    """As stored: (status, '-> DAMAGED' ledger rows, loss rows, stock loss)."""
+    from api.services import product_cost
+
+    db = env["db"]
+    return (env["stock_repo"].find_by_id(sid)["status"],
+            len([e for e in _events(env, sid) if e.get("to_state") == "DAMAGED"]),
+            sorted((r["source"], r["shrinkage_value"])
+                   for r in db.get_collection("stock_shrinkage").find({"stock_id": sid})),
+            product_cost.stock_loss_by(db, "store_id"))
+
+
+def _fail_damage_rows(env, monkeypatch, times):
+    """The ledger insert of a '-> DAMAGED' row fails `times` times."""
+    events = env["db"].get_collection("item_events")
+    real, fired = events.insert_one, []
+
+    def insert_one(doc, *a, **k):
+        if doc.get("to_state") == "DAMAGED" and len(fired) < times:
+            fired.append(1)
+            raise RuntimeError("ledger insert failed")
+        return real(doc, *a, **k)
+
+    monkeypatch.setattr(events, "insert_one", insert_one)
+    return fired
+
+
+_ONE_LOSS = ("DAMAGED", 1, [("QUARANTINE_DAMAGE", 1500.0)], {"S-A": 1500.0})
+
+
+def test_a_damage_whose_move_saved_without_its_acknowledgement_is_one_loss(env, monkeypatch):
+    """Codex's DEC05-TALLY-01 schedule on the damage door: the status write
+    lands, its acknowledgement is lost (record_event answers None). The
+    press does NOT answer 'not quarantined' over a DAMAGED piece: it
+    restores the move's ledger row once and books the loss once. Pressing
+    Damage again adds nothing."""
+    from api.routers.item_events import quarantine_release, QuarantineReleaseRequest
+
+    _quarantined(env, "U-ACK")
+    units = env["db"].get_collection("stock_units")
+    real, fired = units.find_one_and_update, []
+
+    def lost_ack(filter, update, **kw):
+        out = real(filter, update, **kw)
+        if (update.get("$set") or {}).get("status") == "DAMAGED" and not fired:
+            fired.append(1)
+            raise RuntimeError("AutoReconnect: acknowledgement lost")
+        return out
+
+    monkeypatch.setattr(units, "find_one_and_update", lost_ack)
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    out = _run(quarantine_release("U-ACK", damage, _ADMIN))
+    assert fired and out["message"] == "Quarantine released (DAMAGE)"
+    assert _damage_books(env, "U-ACK") == _ONE_LOSS
+    unit = units.find_one({"stock_id": "U-ACK"})
+    (row,) = [e for e in _events(env, "U-ACK") if e.get("to_state") == "DAMAGED"]
+    assert out["event"]["event_id"] == row["event_id"]
+    assert (row["event_type"], row["from_state"], row["source_id"], row["payload"]) == (
+        "quarantine.out", "QUARANTINED", f"damage-seq:{unit['last_event_seq']}",
+        {"disposition": "DAMAGE", "recovered": True, "recovered_by": "adm-1"})
+    (loss,) = env["db"].get_collection("stock_shrinkage").find({})
+    assert loss["line_key"] == f"damage:{row['event_id']}"
+    assert unit.get("quarantine_press") is None  # the claim is released
+    audits = len(_audit(env))
+    for _ in range(2):  # pressed again, twice
+        assert _run(quarantine_release("U-ACK", damage, _ADMIN))["message"] == "Already written off as damaged"
+    assert _damage_books(env, "U-ACK") == _ONE_LOSS and len(_audit(env)) == audits
+
+
+@pytest.mark.parametrize("damaged_before", [False, True])
+def test_a_damage_whose_ledger_row_did_not_save_is_restored_and_booked_once(env, monkeypatch, damaged_before):
+    """The ledger insert of the DAMAGE move fails (record_event only logs
+    it): the press restores the row and books the loss against it -- never a
+    200 with an event that was never stored and no loss. damaged_before: the
+    piece was damaged and set aside again once, so an OLDER damage row is on
+    record; the loss is booked against the NEW damage, not netted to nothing
+    against the old one."""
+    from api.routers.item_events import (
+        quarantine_in, quarantine_release, QuarantineInRequest, QuarantineReleaseRequest,
+    )
+
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    _quarantined(env, "U-ROW")
+    old = []
+    if damaged_before:
+        _run(quarantine_release("U-ROW", damage, _ADMIN))
+        _run(quarantine_in("U-ROW", QuarantineInRequest(reason="DEFECTIVE"), _MANAGER))
+        old = [("QUARANTINE_DAMAGE", 1500.0), ("QUARANTINE_DAMAGE_UNDONE", -1500.0)]
+    fired = _fail_damage_rows(env, monkeypatch, 1)
+    out = _run(quarantine_release("U-ROW", damage, _ADMIN))
+    want = ("DAMAGED", len(old) // 2 + 1, sorted(old + [("QUARANTINE_DAMAGE", 1500.0)]), {"S-A": 1500.0})
+    assert fired and _damage_books(env, "U-ROW") == want
+    stored = max((e for e in _events(env, "U-ROW") if e.get("to_state") == "DAMAGED"),
+                 key=lambda e: e["event_seq"])
+    # The answer carries the row that is stored, and the open loss row is its.
+    assert out["event"]["event_id"] == stored["event_id"] and stored["payload"]["recovered"] is True
+    shrink = env["db"].get_collection("stock_shrinkage")
+    open_rows = [r["line_key"] for r in shrink.find({"source": "QUARANTINE_DAMAGE"})
+                 if not shrink.find_one({"line_key": f"undo:{r['line_key']}"})]
+    assert open_rows == [f"damage:{stored['event_id']}"]
+    _run(quarantine_release("U-ROW", damage, _ADMIN))  # pressed again
+    assert _damage_books(env, "U-ROW") == want
+
+
+def test_a_damage_whose_ledger_row_cannot_be_restored_is_a_500_the_press_again_finishes(env, monkeypatch):
+    """The row fails to save AND to be restored: a 500 that names the press
+    that finishes it (never a silent 200). That press -- the 'Already written
+    off' branch, working from the DAMAGED unit alone -- restores the row and
+    books the loss once; a third press adds nothing."""
+    from fastapi import HTTPException
+    from api.routers.item_events import quarantine_release, QuarantineReleaseRequest
+
+    _quarantined(env, "U-TWICE")
+    _fail_damage_rows(env, monkeypatch, 2)
+    damage = QuarantineReleaseRequest(disposition="DAMAGE")
+    with pytest.raises(HTTPException) as exc:
+        _run(quarantine_release("U-TWICE", damage, _ADMIN))
+    assert exc.value.status_code == 500 and "Press Damage again" in exc.value.detail
+    assert _damage_books(env, "U-TWICE") == ("DAMAGED", 0, [], {})
+    assert _run(quarantine_release("U-TWICE", damage, _ADMIN))["message"] == "Already written off as damaged"
+    assert _damage_books(env, "U-TWICE") == _ONE_LOSS
+    _run(quarantine_release("U-TWICE", damage, _ADMIN))
+    assert _damage_books(env, "U-TWICE") == _ONE_LOSS
+
+
+@pytest.mark.parametrize("stamped", [False, True])
+def test_a_piece_damaged_outside_the_ledger_still_books_nothing(env, stamped):
+    """Control: a piece DAMAGED before / outside the ledger has no dated
+    damage to book against -- no stamp at all, or a stamp whose row exists
+    (its quarantine). Pressing Damage restores no row and books no loss."""
+    from api.routers.item_events import quarantine_release, QuarantineReleaseRequest
+
+    if stamped:
+        _quarantined(env, "U-OLD")
+        env["db"].get_collection("stock_units").update_one(
+            {"stock_id": "U-OLD"}, {"$set": {"status": "DAMAGED"}})
+    else:
+        env["add_unit"]("U-OLD", status="DAMAGED")
+    rows = len(_events(env, "U-OLD"))
+    out = _run(quarantine_release("U-OLD", QuarantineReleaseRequest(disposition="DAMAGE"), _ADMIN))
+    assert out["message"] == "Already written off as damaged"
+    assert _damage_books(env, "U-OLD") == ("DAMAGED", 0, [], {}) and len(_events(env, "U-OLD")) == rows
 
 
 def test_a_store_manager_cannot_write_off_a_quarantined_piece_as_damaged(env):

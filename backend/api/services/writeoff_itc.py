@@ -715,15 +715,24 @@ def finish_undo(db, unit: dict) -> None:
     failure is a 503 -- a deliberate stop, so the screen shows its sentence
     -- naming the Quarantine re-press only when that press will finish the
     job: undo_unfinished reads it off what is stored, and the re-press
-    re-runs every step, each idempotent, so nothing is taken back twice."""
-    try:
-        undo_writeoff(db, unit)
-    except Exception:  # noqa: BLE001
-        logger.error("[WRITEOFF_ITC] %s quarantined, its write-off NOT taken back", _sid(unit), exc_info=True)
-        from fastapi import HTTPException
+    re-runs every step, each idempotent, so nothing is taken back twice.
+    For the same reason a failed run is run once more here first: a write
+    that landed with its acknowledgement lost is then simply done, never an
+    alarm. A state that cannot be read names the re-press too (always safe:
+    it finishes the job or answers "already quarantined")."""
+    for attempt in (1, 2):
+        try:
+            return undo_writeoff(db, unit)
+        except Exception:  # noqa: BLE001
+            logger.error("[WRITEOFF_ITC] %s quarantined, its write-off NOT taken back (run %s of 2)",
+                         _sid(unit), attempt, exc_info=True)
+    from fastapi import HTTPException
 
+    try:
         again = undo_unfinished(db, {**unit, "status": "QUARANTINED"})
-        raise HTTPException(status_code=503, detail=UNDO_UNFINISHED if again else UNDO_STUCK)
+    except Exception:  # noqa: BLE001
+        again = True
+    raise HTTPException(status_code=503, detail=UNDO_UNFINISHED if again else UNDO_STUCK)
 
 
 def undo_unfinished(db, unit: dict) -> bool:
