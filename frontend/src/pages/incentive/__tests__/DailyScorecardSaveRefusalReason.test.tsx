@@ -7,7 +7,7 @@
 // A plain duplicate (409) keeps the old wording.
 // ============================================================================
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const createBulk = vi.fn();
@@ -30,9 +30,12 @@ vi.mock('../../../services/api', () => ({
 vi.mock('../../../services/api/stores', () => ({
   adminUserApi: { getUsers: vi.fn().mockResolvedValue([{ user_id: 'u-a', name: 'Rekha Colleague' }]) },
 }));
-vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => ({ user: { user_id: 'mgr-1', roles: ['STORE_MANAGER'], activeStoreId: 'BV-TEST-01' } }),
-}));
+vi.mock('../../../context/AuthContext', () => {
+  // one object, like the real context: a fresh user per render would re-run
+  // the page's load effects on every render and never let it settle
+  const auth = { user: { user_id: 'mgr-1', roles: ['STORE_MANAGER'], activeStoreId: 'BV-TEST-01' } };
+  return { useAuth: () => auth };
+});
 vi.mock('../../../context/ToastContext', () => ({ useToast: () => toast }));
 
 import { DailyScorecardPage } from '../DailyScorecardPage';
@@ -67,5 +70,33 @@ describe('DailyScorecardPage -- a refused save says why (STORE-F03-SIB1)', () =>
   it('keeps the duplicate wording when every failure is a 409', async () => {
     const msg = await saveAll([{ status_code: 409, detail: 'Already logged. Delete first to re-save.' }]);
     expect(msg).toBe('0 saved, 1 failed (likely duplicates).');
+  });
+
+  // Residual review: the refusal says "Try again", so the reload after it must
+  // not reset the refused row to zeros -- the second press has to send what
+  // the manager typed, or a zero-score money row gets saved.
+  it('a second Save all after a 503 refusal still sends the typed scores', async () => {
+    createBulk.mockResolvedValue({
+      saved: [], saved_count: 0, failed_count: 1,
+      failures: [{ staff_id: 'u-a', date: '2026-12-13', status_code: 503, detail: UNREADABLE }],
+    });
+    const { container } = render(<MemoryRouter><DailyScorecardPage /></MemoryRouter>);
+    await waitFor(() => expect(screen.getByText('Rekha Colleague')).toBeInTheDocument());
+    const cells = container.querySelectorAll('tbody input[type="number"]');
+    fireEvent.change(cells[0], { target: { value: '9' } }); // attendance
+    fireEvent.change(cells[1], { target: { value: '8' } }); // task
+    const save = screen.getByRole('button', { name: /save all/i });
+    fireEvent.click(save);
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(save).not.toBeDisabled());
+    // let the reload's re-hydrate effect run before the second press
+    await act(async () => { await new Promise(r => setTimeout(r, 50)); });
+    fireEvent.click(save);
+    await waitFor(() => expect(createBulk).toHaveBeenCalledTimes(2));
+    for (const call of createBulk.mock.calls) {
+      const scores = call[0].rows[0].scores;
+      expect(scores.attendance).toBe(9);
+      expect(scores.task).toBe(8);
+    }
   });
 });

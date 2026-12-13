@@ -70,6 +70,7 @@ interface StaffRow {
   visufitUsage?: number;
   saved?: PointsLog;
   log_id?: string;
+  date: string;                   // the day this row was built for
 }
 
 export function DailyScorecardPage() {
@@ -166,10 +167,15 @@ export function DailyScorecardPage() {
   useEffect(() => { loadStaff(); }, [loadStaff]);
   useEffect(() => { loadDay(); }, [loadDay]);
 
-  // Hydrate `rows` from staffList + savedByStaff every change
+  // Hydrate `rows` from staffList + savedByStaff every change. A row that is
+  // still unsaved for the same day keeps what the manager typed: after a
+  // refused save (walkouts unreadable, footfall missing) the reload must not
+  // reset it to zeros, or the "Try again" press would save a zero row.
   useEffect(() => {
-    setRows(staffList.map(s => {
+    setRows(prev => staffList.map(s => {
       const saved = savedByStaff[s.user_id];
+      const typed = saved ? undefined : prev.find(r => r.staff_id === s.user_id && r.date === date && !r.saved);
+      if (typed) return { ...typed, staff_name: s.name };
       const scores: DailyScores = saved
         ? { ...emptyScores(), ...saved, conversion: saved.conversion }
         : emptyScores();
@@ -177,10 +183,10 @@ export function DailyScorecardPage() {
         staff_id: s.user_id, staff_name: s.name, scores,
         conversionAuto: !saved && isToday,
         visufitUsage: saved?.visufit_usage_pct_mtd ?? undefined,
-        saved, log_id: saved?.log_id,
+        saved, log_id: saved?.log_id, date,
       };
     }));
-  }, [staffList, savedByStaff, isToday]);
+  }, [staffList, savedByStaff, isToday, date]);
 
   const updateRow = (idx: number, patch: Partial<StaffRow>) => {
     setRows(prev => prev.map((r, i) => i === idx ? { ...r, ...patch } : r));
