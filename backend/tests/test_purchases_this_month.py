@@ -1177,6 +1177,8 @@ def test_r4_the_shops_add_up_in_the_base_world_with_nothing_unplaced(world):
 
 from datetime import datetime, timezone  # noqa: E402
 
+from tests.ist_business_day import business_day  # noqa: E402
+
 V_HOLD = "V-HOLD"  # PO-H: 1 x P-CAT (catalogued) + 2 x P-NEW (not yet), 1000 + 12%
 
 
@@ -1716,7 +1718,7 @@ def test_sib1_rejected_pieces_of_a_held_line_are_not_received(rejects):
     assert [(h["product_id"], h["reason"]) for h in first["unresolved_lines"]] == [("P-REJ", "not_catalogued")]
     assert _rej_pieces(db) == (0, 2)
     # Both rejected pieces went into custody on 25 Sep (the month under test).
-    assert {str(u["created_at"])[:10] for u in db["stock_units"].find({"grn_id": "GRN-J"})} == {"2026-09-25"}
+    assert {business_day(u["created_at"]) for u in db["stock_units"].find({"grn_id": "GRN-J"})} == {"2026-09-25"}
     _open(
         _rej_received(world) == (0.0, 0.0),
         f"DEC05-MONEY-01-SIB1: Received Sep/Oct {_rej_received(world)} with 8 frames held and 2 rejected "
