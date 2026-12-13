@@ -83,6 +83,11 @@ SCAN_GATE_MESSAGES = {
         "check), so it cannot be handed over yet - clear the hold on the order "
         "first."
     ),
+    "ORDER_NOT_CONFIRMED": (
+        "This job's order has not been confirmed yet, so it cannot be handed "
+        "over - a paid order is confirmed automatically within the hour; one "
+        "with no payment needs its advance taken on Orders first."
+    ),
 }
 
 # Set on the job dict (request-local, never persisted) by gate_job_handover_payment
@@ -538,6 +543,25 @@ def undo_handover_if_order_refunded(repo, job: dict, previous_status: str) -> bo
     return True
 
 
+def draft_order_remedy(order: dict) -> str:
+    """What finishes a DRAFT order, by whether it already holds a tender."""
+    if (order or {}).get("payments"):
+        return "its payment is on record, so it is confirmed automatically within the hour"
+    return "take the advance on Orders to confirm it"
+
+
+class OrderNotConfirmed(HTTPException):
+    def __init__(self, order: dict):
+        number = order.get("order_number") or order.get("order_id")
+        super().__init__(
+            status_code=400,
+            detail=(
+                f"Order {number} has not been confirmed yet, so this job cannot be "
+                f"handed over: {draft_order_remedy(order)}. Hand it over after that."
+            ),
+        )
+
+
 def assert_job_order_not_held(job: dict) -> None:
     """400 when the job's ORDER still carries an active hold (Rx / stock /
     online seller check). The order's own handover (orders.delivery._deliver)
@@ -546,8 +570,14 @@ def assert_job_order_not_held(job: dict) -> None:
     (DEC05-WORKSHOP-02 split brain). Unresolvable order or one already
     DELIVERED -> pass (the same skips as gate_job_handover_payment)."""
     order = _resolve_job_order(job)
-    if order is None or (order.get("status") or "").strip().upper() == "DELIVERED":
+    status = (order or {}).get("status") or ""
+    if order is None or status.strip().upper() == "DELIVERED":
         return
+    if status.strip().upper() == "DRAFT":
+        # The order's handover refuses a DRAFT, and a DRAFT can hold a tender
+        # (its door's confirm failed; the hourly repair confirms it), so the
+        # money gate alone does not stop this split.
+        raise OrderNotConfirmed(order)
     from ..orders._shared import assert_no_active_rx_hold
 
     assert_no_active_rx_hold(order)
@@ -673,6 +703,8 @@ def evaluate_scan_transition_gate(
     if target == "DELIVERED":
         try:
             assert_job_order_not_held(job)
+        except OrderNotConfirmed:
+            return "ORDER_NOT_CONFIRMED"
         except HTTPException:
             return "ORDER_ON_HOLD"
         try:

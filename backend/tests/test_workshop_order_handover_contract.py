@@ -1079,10 +1079,43 @@ def test_qc_pass_on_a_zero_advance_draft_order_says_take_the_payment_then_mark_r
     r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=true", headers=_bench())
     assert r.status_code == 200, r.text
     assert r.json()["order_status"] == "DRAFT"
-    assert "take the payment on Orders, then press Mark ready" in r.json()["order_warning"]
+    assert "not been confirmed yet" in r.json()["order_warning"]
+    assert "take the advance on Orders to confirm it, then press Mark ready" in r.json()["order_warning"]
     assert _job(env)["status"] == "READY"
     order = _order(env)
     assert order["status"] == "DRAFT" and order["amount_paid"] == 0.0 and order["payments"] == []
+
+
+def test_qc_pass_on_a_paid_draft_never_says_there_was_no_payment(client, env):
+    """A DRAFT can hold a tender (its door's confirm failed; the hourly repair
+    confirms it). The warning must not send staff to collect again."""
+    _seed(env, paid=1500.0, order_status="DRAFT")
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=true", headers=_bench())
+    assert r.status_code == 200, r.text
+    warning = r.json()["order_warning"]
+    assert "no payment" not in warning and "take the" not in warning, warning
+    assert "payment is on record" in warning and "confirmed automatically" in warning, warning
+    assert len(_order(env)["payments"]) == 1
+
+
+def test_a_paid_draft_refuses_every_job_delivered_door_before_the_write(client, env):
+    """DRAFT + 1500 tender + job READY: the money gate passes (PARTIAL), so the
+    DRAFT itself must refuse - or the job reads DELIVERED while the order stays
+    DRAFT with no handover (the DEC05-WORKSHOP-02 split)."""
+    _seed(env, paid=1500.0, order_status="DRAFT", jobs=(("J-1", "READY"),))
+    r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(), json={"status": "DELIVERED"})
+    assert r.status_code == 400, r.text
+    detail = r.json().get("detail") or r.json().get("message") or r.text
+    assert "not been confirmed yet" in str(detail) and "no payment" not in str(detail), r.text
+    r = client.post("/api/v1/workshop/jobs/J-1/scan-advance", headers=_mgr(), json={"scanned_code": "WS-J-1", "station": "PICKUP"})
+    assert r.json()["ok"] is False and r.json()["reason"] == "ORDER_NOT_CONFIRMED", r.text
+    env["jobs"].update("J-1", {"current_station": "DISPATCH"})
+    r = client.post("/api/v1/workshop/scan", headers=_mgr(), json={"scanned_code": "WS-J-1", "station_code": "PICKUP"})
+    assert r.json()["status_gate_blocked"] == "ORDER_NOT_CONFIRMED", r.text
+    job, order = _job(env), _order(env)
+    assert job["status"] == "READY" and not job.get("delivered_at")
+    assert order["status"] == "DRAFT" and not order.get("delivered_at")
+    assert len(order["payments"]) == 1 and env["spent"]["credit"] == []
 
 
 def test_qc_pass_whose_order_cannot_be_read_says_so(client, env, monkeypatch):

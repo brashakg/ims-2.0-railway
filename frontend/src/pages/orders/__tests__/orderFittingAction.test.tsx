@@ -71,6 +71,16 @@ describe('Confirm fitting details on Orders', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('a 404 (job gone or not this shop) shows nothing: no action, no dead retry', async () => {
+    currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'] };
+    getJob.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));
+    render(<OrderFittingAction jobId="job-1" />);
+    await waitFor(() => expect(getJob).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: /confirm fitting details/i })).toBeNull();
+  });
+
   it('a failed read shows Workshop staff nothing (they never read the job here)', async () => {
     currentUser = { id: 'u-w', activeRole: 'WORKSHOP_STAFF', roles: ['WORKSHOP_STAFF'] };
     getJob.mockRejectedValue(new Error('offline'));

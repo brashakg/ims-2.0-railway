@@ -9,7 +9,7 @@ import { workshopApi } from '../../services/api/sales';
 import { LensFittingFormModal, type LensFittingFormValue } from '../../components/pos/LensFittingFormModal';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { getErrorMessage } from '../../utils/errorHandler';
+import { getErrorMessage, getErrorStatus } from '../../utils/errorHandler';
 import { canConfirmFitting } from './handoverRoles';
 
 export function OrderFittingAction({ jobId }: { jobId?: string | null }) {
@@ -35,8 +35,10 @@ export function OrderFittingAction({ jobId }: { jobId?: string | null }) {
       .then((job: { status?: string; fitting_details?: { confirmed_by_sales?: boolean } | null }) => {
         if (live) setNeeded(job?.status === 'PENDING' && !job?.fitting_details?.confirmed_by_sales);
       })
-      .catch(() => {
-        if (live) setReadFailed(true);
+      .catch((err: unknown) => {
+        // 404: the job is gone or not this shop's - nothing to confirm here,
+        // and a retry could never succeed.
+        if (live && getErrorStatus(err) !== 404) setReadFailed(true);
       });
     return () => {
       live = false;

@@ -418,7 +418,7 @@ async def sync_order_with_job(
         request's door ran the money rule on this very order
         (gates.MONEY_CLEARED_KEY) - its single-use token is spent; otherwise
         _deliver runs it.
-    The DELIVERED doors refuse a held order BEFORE their job write
+    The DELIVERED doors refuse a held or DRAFT order BEFORE their job write
     (gates.assert_job_order_not_held), so a refusal here is the rare kind
     (a sibling job not yet QC'd, a lost race, an unreadable order at the
     gate): logged at WARNING and returned as order_warning - the order stays
@@ -468,14 +468,18 @@ async def sync_order_with_job(
             "order_warning": f"The job failed QC but its order {number} is {now} - check it on Orders.",
         }
     if status == "DRAFT":
-        # A zero-advance bill stays DRAFT yet has its job; nothing here may
-        # confirm it (that is a payment's job), so say where to finish it.
+        # A DRAFT has its job (zero advance, or a tender whose confirm failed);
+        # nothing here may confirm it, so say what finishes it. A DELIVERED
+        # door never gets here: gates.assert_job_order_not_held refuses first.
+        from ..workshop.gates import draft_order_remedy
+
         logger.warning("[ORDERS] job %s -> %s but order %s is still DRAFT", job.get("job_id"), new_status, order_id)
         return {
             "order_status": "DRAFT",
             "order_warning": (
-                f"The job is {new_status} but order {number} is still a draft with no payment: "
-                "take the payment on Orders, then press Mark ready."
+                f"The job is {new_status} but order {number} has not been confirmed yet, "
+                f"so it is not on the counter queue: {draft_order_remedy(order)}, "
+                "then press Mark ready."
             ),
         }
     try:
