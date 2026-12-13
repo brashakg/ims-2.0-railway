@@ -3,6 +3,7 @@
 from ._shared import HTTPException, Optional, datetime, logger, timedelta, uuid
 from api.services.receipt_origin import (
     GRN_TERMINAL_ACCEPT_STATUSES as _GRN_TERMINAL_ACCEPT_STATUSES,
+    NOT_REJECTED,
     number_is_unique,
     origin_filters,
 )
@@ -550,7 +551,7 @@ def _receipt_unit_filters(grn, *, include_rejected=False, **match):
     # Receipt rejection is custody, never an accepted purchase. An accepted
     # unit quarantined LATER still counts, so status is deliberately irrelevant.
     if not include_rejected:
-        match["receipt_disposition"] = {"$ne": "REJECTED"}
+        match.update(NOT_REJECTED)
     number = grn.get("grn_number")
     return origin_filters(
         grn, bool(number and _number_is_this_receipts_alone(number)), **match

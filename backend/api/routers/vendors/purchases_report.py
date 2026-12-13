@@ -63,7 +63,7 @@ from ._shared import (
 )
 from ...services import purchase_invoice_engine as pinv
 from ...utils.ist import ist_date_str_from_stored, now_ist_naive
-from api.services.receipt_origin import origin_filters
+from api.services.receipt_origin import NOT_REJECTED, origin_filters
 
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 _FIGURES = ("ordered", "received", "billed", "paid", "owed")
@@ -126,7 +126,9 @@ def _put_in_stock(grn: dict, units: list, month: str, *, allow_legacy_fallback: 
     grn_number, grn_line_index = its line), created_at = the moment it went
     in; `units` are those rows, found by what no later move rewrites
     (_minted_units), so a unit since moved to another shop still counts in
-    the month it went into this one's stock. A line
+    the month it went into this one's stock. A piece REJECTED at receiving
+    is custody, not stock: _minted_units never hands it here, so it takes
+    none of its line's accepted quantity (DEC05-MONEY-01-SIB1). A line
     HELD at receiving (product not yet catalogued: unresolved_lines) mints
     nothing, so it counts nothing until a re-accept adds it -- in the month
     of that re-accept. The receipt's own accepted_at cannot say this: the
@@ -169,7 +171,9 @@ def _put_in_stock(grn: dict, units: list, month: str, *, allow_legacy_fallback: 
 
 
 def _minted_units(db, grns: list, uncertain: Optional[set] = None, month: str = "") -> dict:
-    """Units by proven receipt origin, using the receiving engine's rule.
+    """Units by proven receipt origin, using the receiving engine's rule:
+    the pieces a receipt put into stock, never one REJECTED at receiving
+    (receipt_origin.NOT_REJECTED, the filter grn_accept_lock counts by).
 
     Numbers must be unique across ALL shops/months, not merely the current
     report. An ambiguous legacy number never assigns a moved unit or enables
@@ -190,7 +194,7 @@ def _minted_units(db, grns: list, uncertain: Optional[set] = None, month: str = 
     if not ids or not products:
         return {}
     named = [flt for g in grns if g.get("grn_id") for flt in origin_filters(
-        g, counts[g.get("grn_number")] == 1,
+        g, counts[g.get("grn_number")] == 1, **NOT_REJECTED,
     )]
     units: dict = {}
     for u in _find(

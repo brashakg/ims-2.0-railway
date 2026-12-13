@@ -17,6 +17,16 @@ from typing import Optional
 # so a one-off data script can read it without the app's login secret.
 GRN_TERMINAL_ACCEPT_STATUSES = ("ACCEPTED", "PARTIALLY_ACCEPTED")
 
+# THE one rule for "a piece this receipt put INTO STOCK": not one REJECTED at
+# receiving. A rejected piece is the supplier's, held in quarantine custody
+# under the same grn_id and grn_line_index as the accepted ones
+# (vendors/grn_rejections) -- never an accepted purchase. By its disposition,
+# not its status: an accepted piece quarantined LATER still counts. $ne also
+# matches a piece minted before the field existed (it has none). Passed as
+# origin_filters' `match` by the receiving engine (grn_accept_lock.
+# _receipt_unit_filters) and the purchases report (_minted_units).
+NOT_REJECTED = {"receipt_disposition": {"$ne": "REJECTED"}}
+
 
 def number_is_unique(grns, number) -> bool:
     """Exactly one receipt in `grns` (the collection) carries `number`. Raises
