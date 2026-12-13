@@ -193,11 +193,21 @@ describe('HQ-UX10 campaign list', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toMatch(/could not be loaded/i);
     expect(screen.queryByText(/No campaigns yet/)).toBeNull();
-    expect(screen.getByText('Active').parentElement!.textContent).toContain('—');
-    campaignList.mockResolvedValue({ campaigns: [DRAFT], summary: { active: 0, total_sent: 0, open_rate: 0, conversion: 0 } });
+    // ALL four figures are unknown -- none may read as a zero count / 0%.
+    // [0] = the summary card (a loaded campaign row repeats some labels below it).
+    const card = (label: string) => screen.getAllByText(label)[0].parentElement!.textContent;
+    for (const label of ['Active', 'Total Sent', 'Open Rate', 'Conversion']) {
+      expect(card(label)).toBe(`${label}—`);
+    }
+    campaignList.mockResolvedValue({ campaigns: [DRAFT], summary: { active: 1, total_sent: 240, open_rate: 35, conversion: 12 } });
     fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
     await screen.findByText('Stored draft');
     expect(screen.queryByRole('alert')).toBeNull();
+    // After Retry the cards carry the server's real figures again.
+    expect(card('Active')).toBe('Active1');
+    expect(card('Total Sent')).toBe('Total Sent240');
+    expect(card('Open Rate')).toBe('Open Rate35%');
+    expect(card('Conversion')).toBe('Conversion12%');
     // Recovery is a READ only: nothing sent, scheduled or resumed.
     const api = (await import('../services/api/marketing')).campaignsApi;
     expect(api.send).not.toHaveBeenCalled();

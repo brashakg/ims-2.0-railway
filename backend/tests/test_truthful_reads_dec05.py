@@ -34,6 +34,44 @@ def test_my_leaves_query_error_is_503(monkeypatch):
     _is_503(m.my_leaves(year=None, current_user=ADMIN))
 
 
+def test_my_leaves_healthy_returns_own_history_only(monkeypatch):
+    # STORE-B4-01 control: the healthy door still answers the SAME stored
+    # history and day counts, and only the caller's rows (self scope).
+    from api.routers import hr_self_service as m
+    from tests.strict_fakes import StrictCollection
+
+    leaves = StrictCollection("leaves", [
+        {"leave_id": "L-A", "employee_id": "u-admin", "leave_type": "casual", "status": "APPROVED",
+         "from_date": "2026-03-10", "to_date": "2026-03-11", "reason": "family"},
+        {"leave_id": "L-P", "employee_id": "u-admin", "leave_type": "SICK", "status": "PENDING",
+         "from_date": "2026-06-01", "to_date": "2026-06-03", "reason": "fever"},
+        {"leave_id": "L-OLD", "employee_id": "u-admin", "leave_type": "CASUAL", "status": "APPROVED",
+         "from_date": "2025-03-10", "to_date": "2025-03-10", "reason": "last year"},
+        {"leave_id": "L-X", "employee_id": "u-other", "leave_type": "CASUAL", "status": "APPROVED",
+         "from_date": "2026-03-10", "to_date": "2026-03-20", "reason": "colleague"},
+    ])
+
+    class _DB:
+        def get_collection(self, name):
+            assert name == "leaves"
+            return leaves
+
+    monkeypatch.setattr(m, "_get_db", lambda: _DB())
+    before = [dict(d) for d in leaves.docs]
+    out = asyncio.run(m.my_leaves(year=2026, current_user=ADMIN))
+    assert out["year"] == 2026
+    assert [(x["leave_id"], x["status"], x["days"]) for x in out["leaves"]] == [
+        ("L-P", "PENDING", 3), ("L-A", "APPROVED", 2)]  # newest first; colleague + 2025 absent
+    assert out["summary"] == {"approved_days": 2, "pending_days": 3, "by_type": {"CASUAL": 2}}
+    assert "colleague" not in str(out)
+    assert leaves.docs == before  # a read never mutates
+
+    other = {"user_id": "u-other", "roles": ["SALES_STAFF"], "store_ids": ["S1"], "active_store_id": "S1"}
+    out2 = asyncio.run(m.my_leaves(year=2026, current_user=other))
+    assert [x["leave_id"] for x in out2["leaves"]] == ["L-X"]
+    assert out2["summary"]["approved_days"] == 11 and out2["summary"]["pending_days"] == 0
+
+
 def test_list_leaves_repo_missing_is_503(monkeypatch):
     from api.routers import hr as m
 
