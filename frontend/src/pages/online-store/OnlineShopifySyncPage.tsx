@@ -430,6 +430,9 @@ export default function OnlineShopifySyncPage() {
   };
 
   const isLive = !!status?.mode?.is_live;
+  // HQ-UX-08: a refused/failed status read (status_reason set) is UNKNOWN, not
+  // an authoritative OFF -- the shared banner explains it; no gate values here.
+  const postureKnown = !!status && !status.status_reason;
   const rawCounts = Object.entries(parity?.parity?.entities ?? {}).filter(([name]) => name !== 'catalog_products');
 
   // Run a DRY-RUN (or, if the gates are armed, the real) push for one entity via
@@ -734,6 +737,7 @@ export default function OnlineShopifySyncPage() {
       <OnlineStoreSyncBanner ref={bannerRef} className="mb-4" />
 
       {/* ---- Gate posture panel — the three gates + effective mode ---------- */}
+      {(loading || postureKnown) && (
       <section className="mb-6 rounded-xl border border-gray-200 bg-white p-4">
         <div className="flex items-center justify-between gap-2 mb-3">
           <h2 className="text-sm font-semibold text-gray-900 flex items-center gap-2">
@@ -999,6 +1003,7 @@ export default function OnlineShopifySyncPage() {
           </p>
         )}
       </section>
+      )}
 
       {/* ---- Live sync: the scheduled re-push of already-live products ------ */}
       <section className="mb-6 rounded-xl border border-gray-200 bg-white p-4" data-testid="live-sync-card">
@@ -1150,7 +1155,7 @@ export default function OnlineShopifySyncPage() {
         <h2 className="text-sm font-semibold text-gray-900 mb-3 flex items-center gap-2">
           <Play className="w-4 h-4" /> Send each part
           <span className="text-[11px] font-normal text-gray-400">
-            {isLive ? '(sends to bettervision.in now)' : '(preview only — website writes are switched off on the server)'}
+            {isLive ? '(sends to bettervision.in now)' : postureKnown ? '(preview only — website writes are switched off on the server)' : ''}
           </span>
         </h2>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -1777,13 +1782,15 @@ export default function OnlineShopifySyncPage() {
           title={
             !canGoLive
               ? 'Requires ADMIN or SUPERADMIN'
-              : !isLive
+              : !postureKnown
+                ? 'Push status could not be read'
+                : !isLive
                 ? 'Disabled — website writes are switched off on the server'
                 : 'Push all pending objects to the live storefront'
           }
         >
           {goingLive ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
-          {isLive ? 'Push all pending to live storefront' : 'Push all pending (website writes are off)'}
+          {isLive ? 'Push all pending to live storefront' : postureKnown ? 'Push all pending (website writes are off)' : 'Push all pending'}
         </button>
         {!canGoLive && (
           <p className="mt-2 text-[11px] text-gray-500">

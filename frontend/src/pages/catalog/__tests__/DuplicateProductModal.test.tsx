@@ -47,16 +47,29 @@ afterEach(() => {
 });
 
 describe('DuplicateProductModal', () => {
-  it('HQ-UX-05: an active DRAFT reads as POS-ready with the catalogue left to finish, never "not sellable"', () => {
-    // Codex 2026-12-05: the catalogue chip said POS-ready while this popup said
-    // "not sellable yet" for the same SKU. catalog_status DRAFT blocks supplier
-    // orders and the website (product_master.compute_catalog_status), not the
-    // counter.
-    renderModal({ info: { ...INFO, catalog_status: 'DRAFT' } });
+  it('HQ-UX-05: a cost-only DRAFT reads POS-ready with only the cost pending, no supplier-order instruction', () => {
+    // Codex 2026-12-05 + residual p3f1: a Catalogue Manager's save (no cost box)
+    // is DRAFT only for the cost. gaps_before_cost is [] so neither a PO nor
+    // the website is held -- the popup must not tell them to finish it first.
+    renderModal({ info: { ...INFO, catalog_status: 'DRAFT', catalog_gaps: [] } });
+    expect(
+      screen.getByText('POS-ready. Only the cost price is pending — the first purchase brings it.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/before a supplier order/i)).toBeNull();
+    expect(screen.queryByText(/not sellable/i)).toBeNull();
+  });
+
+  it('HQ-UX-05: a DRAFT with a real catalogue gap says finish it before a supplier order or the website', () => {
+    renderModal({ info: { ...INFO, catalog_status: 'DRAFT', catalog_gaps: ['size'] } });
     expect(
       screen.getByText('POS-ready, catalogue not finished — finish it before a supplier order or the website'),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/not sellable/i)).toBeNull();
+  });
+
+  it('HQ-UX-05: an older server without catalog_gaps gets a neutral note with no instruction', () => {
+    renderModal({ info: { ...INFO, catalog_status: 'DRAFT' } });
+    expect(screen.getByText('POS-ready, catalogue not finished')).toBeInTheDocument();
+    expect(screen.queryByText(/before a supplier order/i)).toBeNull();
   });
 
   it('shows the existing product name, SKU, colour, size, price and status', () => {

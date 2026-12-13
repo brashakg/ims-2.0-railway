@@ -1623,6 +1623,10 @@ def existing_product_summary(existing: Dict[str, Any]) -> Dict[str, Any]:
         "offer_price": existing.get("offer_price"),
         "is_active": existing.get("is_active"),
         "catalog_status": existing.get("catalog_status"),
+        # HQ-UX-05: what still holds a supplier order / the first website
+        # publish (gaps_before_cost -- the one rule send_po and the bill gate
+        # ask). [] = only the cost is missing, which the purchase brings.
+        "catalog_gaps": gaps_before_cost(existing),
         # Ordered before it was catalogued and not finished (is_ordered_draft):
         # the popup leads the cataloguer to FINISH this draft (its held stock
         # goes on the shelf when he does), not to add a second product or

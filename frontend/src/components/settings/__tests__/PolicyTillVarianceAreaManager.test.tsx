@@ -1,9 +1,10 @@
-// D160 (owner 2026-12-05): Area Manager VIEWS the till variance band, never
-// sets it. The Settings policy form decides edit vs read-only from the
-// registry's write_roles, so this test feeds it the REAL registry entry (read
-// from backend/api/services/policy_registry.py) and checks each role's
-// affordance: Area Manager read-only at every scope; Store Manager edits its
-// own store; Admin edits global.
+// D160 (owner 2026-12-05): Area Manager never sets the till variance band.
+// COMPONENT-LEVEL: these cases check that PolicySchemaForm honours the
+// registry's write_roles (fed the REAL entry from policy_registry.py). Area
+// Manager has NO Policy Matrix screen in the app (rail hides it, the direct
+// URL goes to Unauthorized -- routes/__tests__/settingsPolicyMatrixAreaManager);
+// it reads the band through the API (GET) only. The reachable read-only
+// persona is ACCOUNTANT (in the section's roles, not a writer of the key).
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import fs from 'node:fs';
@@ -63,7 +64,11 @@ describe('D160 till variance tolerance in the Settings policy form', () => {
     expect(writeRoles).not.toContain('AREA_MANAGER');
   });
 
-  it.each(['global', 'store'] as const)('AREA_MANAGER at %s scope: read-only, no Save', async (scope) => {
+  it.each(['global', 'store'] as const)('ACCOUNTANT (reachable read-only persona) at %s scope: read-only, no Save', async (scope) => {
+    expect(await affordance(['ACCOUNTANT'], scope)).toEqual({ editable: false, savable: false });
+  });
+
+  it.each(['global', 'store'] as const)('component-level: the form gives AREA_MANAGER no edit at %s scope (no screen in the app)', async (scope) => {
     expect(await affordance(['AREA_MANAGER'], scope)).toEqual({ editable: false, savable: false });
   });
 

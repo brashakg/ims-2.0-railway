@@ -123,18 +123,21 @@ export const onlineStoreApi = {
     try {
       const res = await api.get('/online-store/summary');
       const data = (res?.data ?? {}) as Partial<OnlineStoreSummary>;
+      const pushKnown = typeof (res?.data as { push_mode?: unknown } | undefined)?.push_mode === 'object'
+        && (res?.data as { push_mode?: unknown }).push_mode !== null;
       return {
         available: true,
         reason: null,
         status: data.status ?? 'FOUNDATION',
         shopify_writes_enabled: data.shopify_writes_enabled ?? false,
-        push_known: typeof (res?.data as { push_mode?: unknown } | undefined)?.push_mode === 'object'
-          && (res?.data as { push_mode?: unknown }).push_mode !== null,
+        push_known: pushKnown,
         // A stale backend that omits the flag answered 200 -> assume connected;
         // an explicit false means every count below is a fail-soft zero.
         db_connected: data.db_connected ?? true,
         degraded: data.degraded ?? false,
-        storefronts: Array.isArray(data.storefronts)
+        // HQ-UX-08: without push_mode every row's is_live is a guess (false);
+        // null = "not readable", so no reader (store picker, home) says Dark.
+        storefronts: pushKnown && Array.isArray(data.storefronts)
           ? data.storefronts.map((r) => ({
               storefront_id: String(r?.storefront_id ?? ''),
               name: String(r?.name ?? r?.storefront_id ?? ''),

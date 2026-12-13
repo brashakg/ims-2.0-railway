@@ -14,6 +14,8 @@ import type { QuickAddForm } from './useQuickAddForm';
 // An empty field the validator asks for ("X is required", "Pick an HSN code",
 // "Please select a category", "A Pre-order needs ...") vs a value that is
 // there but wrong (off-list, a clip on a clip-ready frame, offer above MRP).
+// Contract: word a blank-field message with required / needs / Pick / select a,
+// and a wrong-value message without them (formModel.validateProductForm).
 const isGap = (msg: string) => /required|needs|^Pick |select a/i.test(msg);
 
 export function SaveBar({ form }: { form: QuickAddForm }) {

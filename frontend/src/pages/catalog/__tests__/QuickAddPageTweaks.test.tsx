@@ -403,4 +403,34 @@ describe('HQ-UX-03 (Codex 2026-12-05) - a filled-but-incompatible value is not "
     // An empty required field keeps its plain label (no reason appended).
     expect(stillMissing()).toContain('MRP');
   });
+
+  it('residual p3f1: an MRP typed as 0 reads "Fix before saving" with the reason, not a bare "Still missing"', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByText('Frame'));
+    const bar = () => screen.getByTestId('qa-still-missing');
+    fill(screen.getByLabelText(/^MRP/), '0');
+    expect(bar().textContent).toMatch(/^Fix before saving:/);
+    expect(stillMissing().find((t) => t?.startsWith('MRP'))).toMatch(/MRP must be greater than 0/);
+    fill(screen.getByLabelText(/^MRP/), '');
+    expect(stillMissing()).toContain('MRP');
+  });
+
+  it('residual p3f1: a Pre-order ship time of 400 says the 1-365 rule; a blank one stays a bare gap', async () => {
+    vi.mocked(productApi.getWebsiteVerdict).mockImplementation(async (brand: string) => ({
+      brand, online: true, reason: null, web_page_types_enabled: true,
+    }));
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByText('Sunglasses'));
+    fill(screen.getByLabelText(/^Brand Name/), 'Ray-Ban');
+    fill(screen.getByLabelText(/^Model No/), 'RB4165');
+    fill(screen.getByLabelText(/^Colour Code/), '601');
+    fill(screen.getByLabelText(/^MRP/), '7890');
+    fill(await screen.findByLabelText(/^Website page/), 'PRE_ORDER');
+    expect(stillMissing()).toEqual(['Ships in (days)']);
+    fill(screen.getByLabelText(/^Ships in about/), '400');
+    expect(screen.getByTestId('qa-still-missing').textContent).toMatch(/^Fix before saving:/);
+    expect(stillMissing()[0]).toMatch(/whole number from 1 to 365/);
+  });
 });

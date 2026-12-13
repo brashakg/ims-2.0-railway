@@ -28,7 +28,7 @@
 // On submit: POST /users (adminUserApi.createUser) then assign each store via
 // POST /users/{id}/assign-store. A role-above-actor attempt surfaces the backend
 // 403 reason cleanly.
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useId } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -297,6 +297,7 @@ function OnboardingWizard({
   onCreated: (name: string) => void;
   onError: (msg: string) => void;
 }) {
+  const fid = useId(); // UXP-28: ties each visible label to its box
   const [step, setStep] = useState(1);
   const [advancedRoles, setAdvancedRoles] = useState(false);
   // Step-4: opt-in to editing per-user overrides (default off = standard role).
@@ -642,14 +643,14 @@ function OnboardingWizard({
                 </label>
                 <div className="flex-1 space-y-3">
                   <div>
-                    <label className="text-xs text-gray-500 block mb-1">Full Name *</label>
-                    <input value={form.name} onChange={(e) => set({ name: e.target.value })}
+                    <label htmlFor={`${fid}-name`} className="text-xs text-gray-500 block mb-1">Full Name *</label>
+                    <input id={`${fid}-name`} value={form.name} onChange={(e) => set({ name: e.target.value })}
                       placeholder="e.g. Priya Sharma"
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400 outline-none" />
                   </div>
                   <div>
-                    <label className="text-xs text-gray-500 block mb-1">Mobile Number *</label>
-                    <input value={form.phone}
+                    <label htmlFor={`${fid}-phone`} className="text-xs text-gray-500 block mb-1">Mobile Number *</label>
+                    <input id={`${fid}-phone`} value={form.phone}
                       onChange={(e) => set({ phone: e.target.value.replace(/[^\d]/g, '').slice(0, 10) })}
                       inputMode="numeric" placeholder="10-digit mobile (starts 6-9)"
                       className={clsx('w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2',
@@ -659,8 +660,8 @@ function OnboardingWizard({
                 </div>
               </div>
               <div>
-                <label className="text-xs text-gray-500 block mb-1">Email *</label>
-                <input type="email" value={form.email} onChange={(e) => set({ email: e.target.value })}
+                <label htmlFor={`${fid}-email`} className="text-xs text-gray-500 block mb-1">Email *</label>
+                <input id={`${fid}-email`} type="email" value={form.email} onChange={(e) => set({ email: e.target.value })}
                   placeholder="name@example.com"
                   className={clsx('w-full px-3 py-2 border rounded-lg text-sm outline-none focus:ring-2',
                     form.email && emailError ? 'border-red-400 focus:ring-red-200' : 'border-gray-300 focus:ring-bv-red-200 focus:border-bv-red-400')} />
@@ -843,15 +844,15 @@ function OnboardingWizard({
               <h4 className="font-medium text-gray-900">Create their login</h4>
               <div className="grid grid-cols-1 tablet:grid-cols-2 gap-4">
                 <div>
-                  <label className="text-xs text-gray-500 block mb-1">Username *</label>
-                  <input value={form.username || autoUsername}
+                  <label htmlFor={`${fid}-username`} className="text-xs text-gray-500 block mb-1">Username *</label>
+                  <input id={`${fid}-username`} value={form.username || autoUsername}
                     onChange={(e) => set({ username: e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, '') })}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400" />
                 </div>
                 <div>
-                  <label className="text-xs text-gray-500 block mb-1">Temporary Password *</label>
+                  <label htmlFor={`${fid}-temppw`} className="text-xs text-gray-500 block mb-1">Temporary Password *</label>
                   <div className="flex gap-2">
-                    <input value={form.tempPassword} onChange={(e) => set({ tempPassword: e.target.value })}
+                    <input id={`${fid}-temppw`} value={form.tempPassword} onChange={(e) => set({ tempPassword: e.target.value })}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono outline-none focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400" />
                     <button type="button" onClick={() => set({ tempPassword: randomTempPassword() })}
                       className="px-3 py-2 border border-gray-300 rounded-lg text-gray-600 hover:bg-gray-50" title="Generate a new password">
@@ -907,8 +908,8 @@ function OnboardingWizard({
                 </div>
                 <div className="grid grid-cols-1 tablet:grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs text-gray-500 block mb-1">Aadhaar No.</label>
-                    <input value={form.aadhaarNo}
+                    <label htmlFor={`${fid}-aadhaar`} className="text-xs text-gray-500 block mb-1">Aadhaar No.</label>
+                    <input id={`${fid}-aadhaar`} value={form.aadhaarNo}
                       onChange={(e) => set({ aadhaarNo: e.target.value.replace(/[^\d\s-]/g, '').slice(0, 14) })}
                       inputMode="numeric" placeholder="12-digit Aadhaar"
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400" />
@@ -920,8 +921,8 @@ function OnboardingWizard({
                     )}
                   </div>
                   <div>
-                    <label className="text-xs text-gray-500 block mb-1">PAN No.</label>
-                    <input value={form.panNo}
+                    <label htmlFor={`${fid}-pan`} className="text-xs text-gray-500 block mb-1">PAN No.</label>
+                    <input id={`${fid}-pan`} value={form.panNo}
                       onChange={(e) => set({ panNo: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) })}
                       placeholder="AAAAA9999A"
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm font-mono outline-none focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400" />
@@ -930,15 +931,15 @@ function OnboardingWizard({
                     )}
                   </div>
                   <div>
-                    <label className="text-xs text-gray-500 block mb-1">PF / UAN No.</label>
-                    <input value={form.uanNo}
+                    <label htmlFor={`${fid}-uan`} className="text-xs text-gray-500 block mb-1">PF / UAN No.</label>
+                    <input id={`${fid}-uan`} value={form.uanNo}
                       onChange={(e) => set({ uanNo: e.target.value.replace(/[^\d]/g, '').slice(0, 12) })}
                       inputMode="numeric" placeholder="12-digit UAN"
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400" />
                   </div>
                   <div>
-                    <label className="text-xs text-gray-500 block mb-1">ESIC No.</label>
-                    <input value={form.esicNo}
+                    <label htmlFor={`${fid}-esic`} className="text-xs text-gray-500 block mb-1">ESIC No.</label>
+                    <input id={`${fid}-esic`} value={form.esicNo}
                       onChange={(e) => set({ esicNo: e.target.value.replace(/[^\d]/g, '').slice(0, 17) })}
                       inputMode="numeric" placeholder="ESIC insurance number"
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm outline-none focus:ring-2 focus:ring-bv-red-200 focus:border-bv-red-400" />

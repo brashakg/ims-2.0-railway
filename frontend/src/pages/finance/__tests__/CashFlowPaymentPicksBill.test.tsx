@@ -9,6 +9,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 
 const toastMock = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }));
 const apis = vi.hoisted(() => ({
@@ -198,5 +199,39 @@ describe('HQ-UX-04 (Codex 2026-12-05): payment controls keep their names once fi
       amount: 600, bill_id: 'B1', payment_date: '2026-10-10', mode: 'UPI',
       tds_section: '194C_IND', tds_amount: 6, reference: 'UTR-1',
     });
+  });
+});
+
+describe('UXP-28 / HQ-UX-04 (residual p3f1): keyboard reaches the supplier Payment form', () => {
+  // Tab until `el` has focus (bounded), proving it is in the tab order.
+  async function tabTo(user: ReturnType<typeof userEvent.setup>, el: HTMLElement) {
+    for (let i = 0; i < 80 && document.activeElement !== el; i += 1) await user.tab();
+    expect(document.activeElement).toBe(el);
+  }
+
+  it.each([['{Enter}'], [' ']])('AP Aging -> supplier (%s) -> Payment -> every named field, keyboard only', async (key) => {
+    const user = userEvent.setup();
+    render(<MemoryRouter><CashFlowPage /></MemoryRouter>);
+    await tabTo(user, await screen.findByRole('button', { name: 'AP Aging' }));
+    await user.keyboard('{Enter}');
+    await tabTo(user, await screen.findByRole('button', { name: 'Pune Lens Co' }));
+    await user.keyboard(key);
+    expect(apis.vendorApApi.ledger).toHaveBeenCalledTimes(1);
+    await tabTo(user, await screen.findByRole('button', { name: 'Payment' }));
+    await user.keyboard('{Enter}');
+    for (const el of [
+      await screen.findByRole('spinbutton', { name: 'Amount paid' }),
+      screen.getByLabelText('Payment date'),
+      screen.getByRole('combobox', { name: 'Payment mode' }),
+      screen.getByRole('combobox', { name: 'TDS section' }),
+      screen.getByRole('spinbutton', { name: 'TDS amount (optional)' }),
+      screen.getByRole('textbox', { name: 'Reference / UTR' }),
+    ]) await tabTo(user, el);
+  });
+
+  it('the Forecast tab names its opening-cash box', async () => {
+    render(<MemoryRouter><CashFlowPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /Forecast/ }));
+    expect(await screen.findByRole('spinbutton', { name: /Opening cash/ })).toBeInTheDocument();
   });
 });

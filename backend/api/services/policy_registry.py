@@ -860,8 +860,9 @@ _REGISTRY_LIST: List[PolicySpec] = [
         type="money_paisa",
         default=10000,
         scopes=("global", "entity", "store"),
-        # D160 (owner 2026-12-05): Area Manager VIEWS this band, never sets
-        # it -- the settings PUT row (rbac_policy) refuses that role, so the
+        # D160 (owner 2026-12-05): Area Manager may read this band through
+        # the API (GET) and has no Policy Matrix screen; it never sets it --
+        # the settings PUT row (rbac_policy) refuses that role, so the
         # registry must not advertise it as a writer.
         write_roles=("SUPERADMIN", "ADMIN", "STORE_MANAGER"),
         group="Cash Register",

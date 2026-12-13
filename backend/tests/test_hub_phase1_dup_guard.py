@@ -503,3 +503,39 @@ def test_dedupe_dry_run_leaves_mirrors_untouched():
     assert stats["resku"] == 1  # counted
     assert catalog.docs[0]["parent_sku"] == "FR-DUP"  # but not written
     assert variants.docs[0]["sku"] == "FR-DUP"
+
+
+def _create_no_cost(repo, *, sku, attrs):
+    return pm.create_product(
+        category="FRAME",
+        attributes=attrs,
+        mrp=5000.0,
+        offer_price=4500.0,
+        actor="u1",
+        sku=sku,
+        cost_price=None,
+        product_repo=repo,
+        extra_fields=None,
+    )
+
+
+def test_dup_conflict_payload_says_cost_only_draft_has_no_catalog_gaps():
+    # HQ-UX-05 (residual p3f1): a Catalogue Manager's save (no cost box) is
+    # DRAFT only for the cost; the popup must not tell them to "finish it
+    # before a supplier order or the website" -- gaps_before_cost is empty.
+    repo = _FakeRepo()
+    first = _create_no_cost(repo, sku="FR-NOCOST", attrs=_frame_attrs())
+    assert first["catalog_status"] == "DRAFT"
+    with pytest.raises(pm.ProductMasterError) as ei:
+        _create_no_cost(repo, sku="FR-NOCOST-2", attrs=_frame_attrs())
+    assert ei.value.code == "DUPLICATE_PRODUCT"
+    assert ei.value.conflict["catalog_gaps"] == []
+
+
+def test_dup_conflict_payload_names_a_real_catalog_gap():
+    # Control: a draft missing more than the cost carries that gap.
+    row = {"category": "FRAME", "attributes": {"brand_name": "Ray-Ban",
+           "model_no": "RB-2140"}, "mrp": 5000.0, "offer_price": 4500.0}
+    gaps = pm.existing_product_summary(row)["catalog_gaps"]
+    assert gaps and "cost_price" not in gaps
+    assert gaps == pm.gaps_before_cost(row)

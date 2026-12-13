@@ -88,10 +88,17 @@ function statusNote(info: DuplicateProductInfo): { text: string; tone: 'ok' | 'w
   }
   if (info.is_active === false) return { text: 'Inactive (archived)', tone: 'warn' };
   if (String(info.catalog_status || '').toUpperCase() === 'DRAFT') {
-    // HQ-UX-05: DRAFT (product_master.compute_catalog_status) blocks supplier
-    // orders and the website, not the counter -- the catalogue's POS-ready chip
-    // and this note must not contradict each other.
-    return { text: 'POS-ready, catalogue not finished — finish it before a supplier order or the website', tone: 'warn' };
+    // HQ-UX-05: DRAFT never blocks the counter (POS-ready). A draft whose only
+    // gap is the cost price holds back neither a supplier order nor the
+    // website (product_master.gaps_before_cost) -- the purchase brings the cost.
+    const gaps = info.catalog_gaps;
+    if (Array.isArray(gaps) && gaps.length === 0) {
+      return { text: 'POS-ready. Only the cost price is pending — the first purchase brings it.', tone: 'warn' };
+    }
+    if (Array.isArray(gaps)) {
+      return { text: 'POS-ready, catalogue not finished — finish it before a supplier order or the website', tone: 'warn' };
+    }
+    return { text: 'POS-ready, catalogue not finished', tone: 'warn' };
   }
   return { text: 'Active in your catalog', tone: 'ok' };
 }

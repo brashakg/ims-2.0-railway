@@ -17,4 +17,12 @@ describe('getSummary push_known', () => {
     get.mockResolvedValue({ data: { shopify_writes_enabled: false, push_mode: pm } });
     expect((await onlineStoreApi.getSummary()).push_known).toBe(false);
   });
+  it('storefronts are null (not readable) when push_mode is null, so no reader says Dark', async () => {
+    get.mockResolvedValue({ data: { push_mode: null, storefronts: [{ storefront_id: 'BV', brand: 'BV', is_live: false }] } });
+    expect((await onlineStoreApi.getSummary()).storefronts).toBeNull();
+  });
+  it('storefronts are kept when push_mode is readable', async () => {
+    get.mockResolvedValue({ data: { push_mode: { is_live: false }, storefronts: [{ storefront_id: 'BV', brand: 'BV', is_live: false }] } });
+    expect((await onlineStoreApi.getSummary()).storefronts).toHaveLength(1);
+  });
 });

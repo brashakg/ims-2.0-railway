@@ -74,9 +74,9 @@ async function wizardRoleLabels(role: string): Promise<string[]> {
   currentRoles = [role];
   const { unmount } = render(<MemoryRouter><ToastProvider><SetupPage /></ToastProvider></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: /Onboard Employee/ }));
-  fireEvent.change(screen.getByPlaceholderText('e.g. Priya Sharma'), { target: { value: 'Priya Sharma' } });
-  fireEvent.change(screen.getByPlaceholderText(/10-digit mobile/), { target: { value: '9876543210' } });
-  fireEvent.change(screen.getByPlaceholderText('name@example.com'), { target: { value: 'priya@example.com' } });
+  fireEvent.change(screen.getByLabelText('Full Name *'), { target: { value: 'Priya Sharma' } });
+  fireEvent.change(screen.getByLabelText('Mobile Number *'), { target: { value: '9876543210' } });
+  fireEvent.change(screen.getByLabelText('Email *'), { target: { value: 'priya@example.com' } });
   fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
   await screen.findByText('What will they do?');
   const labels = [...document.querySelectorAll('button span.text-sm.font-semibold')].map((s) => norm(s.textContent || ''));
@@ -193,5 +193,34 @@ describe('Codex 2026-12-05 naming residuals on these two doors', () => {
     cancel.focus();
     await user.keyboard('{Enter}');
     await expectClosedAndClean(user);
+  });
+});
+
+describe('UXP-28 (residual p3f1): every Staff Onboarding field is named by its visible label', () => {
+  it('login and statutory steps: Username, Temporary Password, Aadhaar, PAN, UAN, ESIC', async () => {
+    currentRoles = ['SUPERADMIN'];
+    render(<MemoryRouter><ToastProvider><SetupPage /></ToastProvider></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /Onboard Employee/ }));
+    const name = screen.getByLabelText('Full Name *');
+    fireEvent.change(name, { target: { value: 'Priya Sharma' } });
+    // The placeholder is gone once typed; the label still names the box.
+    expect(screen.getByLabelText('Full Name *')).toBe(name);
+    fireEvent.change(screen.getByLabelText('Mobile Number *'), { target: { value: '9876543210' } });
+    fireEvent.change(screen.getByLabelText('Email *'), { target: { value: 'priya@example.com' } });
+    const next = () => fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
+    next();
+    await screen.findByText('What will they do?');
+    fireEvent.click(screen.getByText(/^Accountant$/).closest('button')!);
+    next(); next(); next(); // role -> store -> permissions -> login
+    const user = await screen.findByLabelText('Username *');
+    expect((user as HTMLInputElement).value).not.toBe('');
+    expect(screen.getByLabelText('Temporary Password *')).toBeInTheDocument();
+    next();
+    for (const lab of ['Aadhaar No.', 'PAN No.', 'PF / UAN No.', 'ESIC No.']) {
+      expect(await screen.findByLabelText(lab)).toBeInTheDocument();
+    }
+    const pan = screen.getByLabelText('PAN No.');
+    fireEvent.change(pan, { target: { value: 'ABCDE1234F' } });
+    expect(screen.getByLabelText('PAN No.')).toBe(pan);
   });
 });

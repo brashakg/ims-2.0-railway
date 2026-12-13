@@ -188,6 +188,10 @@ export interface DuplicateProductInfo {
   offer_price?: number | null;
   is_active?: boolean | null;
   catalog_status?: string | null;
+  /** Catalogue gaps that hold a supplier order / the website (every gap but
+   *  the cost price, which the purchase brings). [] = only cost pending;
+   *  absent = an older server that does not say. */
+  catalog_gaps?: string[] | null;
   /** Ordered on a PO before it was catalogued: finish THIS one (audit C3). */
   provisional?: boolean | null;
   /** A draft an admin discarded, ordered before as ANOTHER kind of product

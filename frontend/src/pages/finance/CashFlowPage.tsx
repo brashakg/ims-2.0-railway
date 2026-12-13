@@ -222,8 +222,8 @@ function Forecast({ forecast, openingCash, setOpeningCash, onApply }: { forecast
     <div className="space-y-4">
       <div className="flex items-end gap-3">
         <div>
-          <label className="block text-xs font-medium text-gray-600 mb-1">Opening cash (bank balance today)</label>
-          <input type="number" value={openingCash} onChange={(e) => setOpeningCash(parseFloat(e.target.value) || 0)}
+          <label htmlFor="cf-opening-cash" className="block text-xs font-medium text-gray-600 mb-1">Opening cash (bank balance today)</label>
+          <input id="cf-opening-cash" type="number" value={openingCash} onChange={(e) => setOpeningCash(parseFloat(e.target.value) || 0)}
             className="border border-gray-300 rounded-lg px-3 py-1.5 text-sm w-48" />
         </div>
         <button type="button" onClick={onApply} className="text-sm font-medium text-white bg-bv hover:bg-bv-600 rounded-lg px-4 py-1.5">Apply</button>
@@ -294,7 +294,13 @@ function Aging({ aging, onVendor }: { aging: ApAgingByVendor; onVendor: (id: str
             const advance = paidAhead(v);
             return (
               <tr key={v.vendor_id} className="hover:bg-gray-50 cursor-pointer" onClick={() => onVendor(v.vendor_id, v.vendor_name || v.vendor_id)}>
-                <td className="px-3 py-2 font-medium text-bv">{v.vendor_name || v.vendor_id}</td>
+                <td className="px-3 py-2">
+                  {/* UXP-28: a native button so the keyboard can open the ledger; the row click stays for the mouse. */}
+                  <button type="button" className="font-medium text-bv hover:underline text-left"
+                    onClick={(e) => { e.stopPropagation(); onVendor(v.vendor_id, v.vendor_name || v.vendor_id); }}>
+                    {v.vendor_name || v.vendor_id}
+                  </button>
+                </td>
                 {AP_BUCKETS.map((b) => <td key={b} className="px-3 py-2 text-right text-gray-600">{inr(v.buckets[b])}</td>)}
                 <td className="px-3 py-2 text-right font-semibold text-gray-900" data-testid="aging-vendor-owed">
                   {owed <= 0 && advance > 0 ? <span className="font-medium text-blue-700">{inr(advance)} advance</span> : inr(owed)}

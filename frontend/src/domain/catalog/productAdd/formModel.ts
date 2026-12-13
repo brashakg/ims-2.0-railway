@@ -133,8 +133,10 @@ export function validateProductForm(
   if (values.category === 'FR') Object.assign(errors, clipErrors(values.attributes, errors));
 
   const mrpNum = parseFloat(values.mrp);
-  if (!values.mrp || !Number.isFinite(mrpNum) || mrpNum <= 0) {
-    errors.mrp = 'MRP is required and must be greater than 0';
+  if (!values.mrp) {
+    errors.mrp = 'MRP is required';
+  } else if (!Number.isFinite(mrpNum) || mrpNum <= 0) {
+    errors.mrp = 'MRP must be greater than 0';
   }
 
   // MRP >= offer price (the backend blocks MRP < offer at the DB; mirror it
@@ -149,9 +151,12 @@ export function validateProductForm(
   // Website page (owner 2026-10-19): a Pre-order page promises a ship time.
   // Mirrors the server (services/web_page_type.clean_page_type).
   if (values.attributes.web_page_type === 'PRE_ORDER') {
-    const days = Number(values.attributes.preorder_ship_days);
-    if (!Number.isInteger(days) || days < 1 || days > 365) {
+    const raw = String(values.attributes.preorder_ship_days ?? '').trim();
+    const days = Number(raw);
+    if (!raw) {
       errors.preorder_ship_days = 'A Pre-order needs "Ships in about N days" (1 to 365)';
+    } else if (!Number.isInteger(days) || days < 1 || days > 365) {
+      errors.preorder_ship_days = 'Ships-in days must be a whole number from 1 to 365';
     }
   }
 
