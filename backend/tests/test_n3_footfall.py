@@ -474,7 +474,7 @@ def test_conversion_formula_is_correct():
         def __init__(self, n):
             self.n = n
 
-        def list_walkouts(self, store_id, date_from, date_to, limit):
+        def list_walkouts(self, store_id, date_from, date_to, limit, strict=False):
             if date_from == date_to:
                 return [{"sales_person_id": "S1", "result": "PENDING"}
                         for _ in range(self.n)]

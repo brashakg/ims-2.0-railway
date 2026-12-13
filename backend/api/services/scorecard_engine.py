@@ -79,6 +79,24 @@ class FootfallMissingError(Exception):
         )
 
 
+class WalkoutsUnreadableError(Exception):
+    """Raised by conversion_score when a walkout read FAILED. A failed read is
+    not "zero walkouts": scoring it as zero hands out the full 20 conversion
+    points (or drops the 90-day retro credit) and that row feeds eligibility
+    and payout rupees. Same refusal pattern as FootfallMissingError: the HTTP
+    layer turns it into a 503 "nothing was saved"; an explicit numeric
+    conversion value never reaches the read (manager override).
+    """
+
+    def __init__(self, date_str: str):
+        self.date_str = date_str
+        super().__init__(
+            f"Walkouts could not be read for {date_str}, so the conversion "
+            f"score was not filled in. Nothing was saved. Try again, or "
+            f"supply an explicit conversion score."
+        )
+
+
 def conversion_score(
     store_id: str,
     date_str: str,
@@ -97,6 +115,9 @@ def conversion_score(
     payout rupees; the caller must treat None as "unscored / blocked" rather
     than zero. Also returns None when the walkout repo is unavailable so the
     caller can likewise treat that as "no auto-fill".
+
+    Raises WalkoutsUnreadableError when either walkout read FAILS (strict
+    reads): a failed read is never scored as zero walkouts / zero retro.
     """
     if walkout_repo is None:
         return None
@@ -106,15 +127,9 @@ def conversion_score(
             date_from=date_str,
             date_to=date_str,
             limit=5000,
+            strict=True,
         )
-    except Exception:  # noqa: BLE001
-        walkouts_today = []
-    walkouts_count = sum(
-        1 for w in walkouts_today if w.get("sales_person_id") == staff_id
-    )
-
-    # Retro: prior 90 days where result_set_at falls on date_str.
-    try:
+        # Retro: prior 90 days where result_set_at falls on date_str.
         target_d = date_type.fromisoformat(date_str)
         window_from = (target_d - timedelta(days=90)).isoformat()
         window_to = (target_d - timedelta(days=1)).isoformat()
@@ -123,9 +138,13 @@ def conversion_score(
             date_from=window_from,
             date_to=window_to,
             limit=5000,
+            strict=True,
         )
-    except Exception:  # noqa: BLE001
-        prior = []
+    except Exception as exc:  # noqa: BLE001
+        raise WalkoutsUnreadableError(date_str) from exc
+    walkouts_count = sum(
+        1 for w in walkouts_today if w.get("sales_person_id") == staff_id
+    )
     retro = 0
     for w in prior:
         if w.get("result") != "CONVERTED":
