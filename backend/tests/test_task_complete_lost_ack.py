@@ -96,3 +96,52 @@ def test_re_press_by_a_non_fixer_on_a_closed_flag_task_is_refused_and_leaves_fla
     assert resp.status_code == 403, resp.text
     assert db.products.find_one({"product_id": "p1"})["flags"][0]["status"] == "open"
     assert db.tasks.find_one({"task_id": tid}) == task_before
+
+
+def test_lost_acknowledge_ack_says_check_the_task_and_re_press_reads_the_stored_state(world, monkeypatch):
+    """The sibling door: POST /tasks/{id}/acknowledge answered 500 "Failed to
+    acknowledge task" for a write that landed. Same _saved rule as every other
+    task write; the re-press reads the stored IN_PROGRESS and writes nothing."""
+    as_role, db = world
+    repo = tasks_mod.get_task_repository()
+    real = repo.update
+
+    def landed_but_unconfirmed(task_id, data, *args, **kwargs):
+        real(task_id, data, *args, **kwargs)
+        return False
+
+    monkeypatch.setattr(repo, "update", landed_but_unconfirmed)
+    path = "/api/v1/tasks/P-SALES_STAFF/acknowledge"
+    first = as_role("SALES_STAFF").post(path)
+    assert first.status_code == 503, first.text
+    assert first.json()["detail"] == tasks_mod._NOT_SAVED
+    saved = db.tasks.find_one({"task_id": "P-SALES_STAFF"})
+    assert saved["status"] == "IN_PROGRESS" and saved["acknowledged_by"] == uid("SALES_STAFF")
+
+    monkeypatch.setattr(repo, "update", real)
+    retry = as_role("SALES_STAFF").post(path)
+    assert retry.status_code == 200 and retry.json()["message"] == "Task already acknowledged", retry.text
+    assert db.tasks.find_one({"task_id": "P-SALES_STAFF"}) == saved
+
+
+def test_a_confirmed_acknowledge_still_answers_200(world):
+    as_role, db = world
+    resp = as_role("SALES_STAFF").post("/api/v1/tasks/P-SALES_STAFF/acknowledge")
+    assert resp.status_code == 200 and resp.json()["message"] == "Task acknowledged", resp.text
+    assert db.tasks.find_one({"task_id": "P-SALES_STAFF"})["status"] == "IN_PROGRESS"
+
+
+def test_one_task_read_carries_the_same_people_names_as_the_list(world, monkeypatch):
+    """UXP-22: the panel re-reads ONE task after a save. That read names the
+    people exactly as the list does, so the kept task never shows user ids."""
+    as_role, db = world
+    db.users.update_one({"user_id": uid("SALES_STAFF")}, {"$set": {"full_name": "Asha Sales"}})
+    db.users.update_one({"user_id": "u-mgr"}, {"$set": {"full_name": "Meera Manager"}})
+    db.tasks.update_one({"task_id": "P-SALES_STAFF"}, {"$set": {"assigned_by": "u-mgr"}})
+    monkeypatch.setattr(tasks_mod, "get_db", lambda: db)
+    c = as_role("SALES_STAFF")
+    one = c.get("/api/v1/tasks/P-SALES_STAFF").json()
+    assert (one["assigned_to_name"], one["assigned_by_name"]) == ("Asha Sales", "Meera Manager")
+    listed = next(t for t in c.get("/api/v1/tasks").json()["tasks"] if t["task_id"] == "P-SALES_STAFF")
+    assert (listed["assigned_to_name"], listed["assigned_by_name"]) == ("Asha Sales", "Meera Manager")
+    assert c.get("/api/v1/tasks/P-PEER").status_code == 404  # a colleague's task stays closed

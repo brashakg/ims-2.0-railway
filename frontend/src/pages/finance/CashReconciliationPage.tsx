@@ -41,7 +41,7 @@ import {
 } from '../../services/api/cashReconciliation';
 import { OFF_TILL_EXPENSE_NOTICE } from './offTillExpenseCopy';
 import { getErrorMessage } from '../../utils/errorHandler';
-import { formatDayTimeIST, istDayString } from '../../utils/datetime';
+import { formatDateTimeIST, formatDayTimeIST, istDayString } from '../../utils/datetime';
 
 const inr = (n?: number | null) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 
@@ -211,7 +211,7 @@ export default function CashReconciliationPage() {
       'Variance',
       'Status',
       'Closed By',
-      'Closed At',
+      'Closed At (IST)',
       'Z-Read',
       'Reviewed',
       // D88: a close also counted on the till is not in the totals; say so
@@ -238,7 +238,8 @@ export default function CashReconciliationPage() {
         r.variance,
         r.variance_status,
         r.closed_by_name || r.closed_by || '',
-        r.closed_at || '',
+        // Same instant rule as the screen: India time, whatever the spelling.
+        formatDateTimeIST(r.closed_at, ''),
         r.zread_number || '',
         r.signoff?.reviewed ? 'YES' : 'NO',
         r.also_counted_on_till ? 'NO - also counted on the till' : 'YES',

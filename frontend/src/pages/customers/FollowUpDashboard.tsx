@@ -205,8 +205,10 @@ export function FollowUpDashboard() {
     }
   };
 
-  // scheduled_date is an IST business DATE: count whole IST calendar days,
-  // the same rule as the server's Due Today / Overdue counts (HQ-UX09).
+  // scheduled_date is an IST business DATE: count whole IST calendar days
+  // (HQ-UX09). The server's Overdue count uses the same rule; its due_today
+  // is "today or earlier", so the Due Today card below takes the overdue ones
+  // out and each card equals its rows.
   const getDaysUntilDue = (scheduledDate: string): number => {
     const today = istDayString(new Date()) ?? '';
     return Math.round((Date.parse(scheduledDate.slice(0, 10)) - Date.parse(today)) / 86_400_000);
@@ -246,7 +248,7 @@ export function FollowUpDashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-red-700 text-sm font-medium">Due Today</p>
-              <p className="text-2xl font-bold text-gray-900 mt-1">{summaryError ? '—' : summary.due_today}</p>
+              <p className="text-2xl font-bold text-gray-900 mt-1">{summaryError ? '—' : Math.max(0, summary.due_today - summary.overdue)}</p>
             </div>
             <AlertCircle className="w-8 h-8 text-red-500" />
           </div>

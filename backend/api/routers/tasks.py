@@ -134,7 +134,7 @@ _NOT_SAVED = "The change could not be confirmed. Open the task to check it befor
 
 def _saved(ok) -> None:
     """A task write that was not confirmed is a 503, never a 200 the screen
-    reads as saved (a note, start, reassignment or escalation)."""
+    reads as saved (a note, start, acknowledge, reassignment or escalation)."""
     if not ok:
         raise HTTPException(status_code=503, detail=_NOT_SAVED)
 _SOPS_DOWN = "Checklists and SOPs could not be loaded right now. Try again."
@@ -969,7 +969,11 @@ async def get_task(
         # success, empty list or zero (R3-A): nothing was read or saved.
         raise HTTPException(status_code=503, detail=_TASKS_DOWN)
 
-    return _canon_task_out(_visible_task(repo, task_id, current_user))
+    task = _canon_task_out(_visible_task(repo, task_id, current_user))
+    # The same people names the list carries (one shape for one task): the
+    # panel re-reads a task after a save and must not fall back to user ids.
+    _enrich_assignee_names([task])
+    return task
 
 
 @router.patch("/{task_id}")
@@ -1496,22 +1500,22 @@ async def acknowledge_task(
         }
 
     now = utc_now_naive()
-    if repo.update(
-        task_id,
-        {
-            "status": "IN_PROGRESS",
-            "acknowledged_at": now,
-            "updated_at": now,
-            "acknowledged_by": current_user.get("user_id"),
-        },
-    ):
-        return {
-            "task_id": task_id,
-            "status": "IN_PROGRESS",
-            "message": "Task acknowledged",
-        }
-
-    raise HTTPException(status_code=500, detail="Failed to acknowledge task")
+    _saved(
+        repo.update(
+            task_id,
+            {
+                "status": "IN_PROGRESS",
+                "acknowledged_at": now,
+                "updated_at": now,
+                "acknowledged_by": current_user.get("user_id"),
+            },
+        )
+    )
+    return {
+        "task_id": task_id,
+        "status": "IN_PROGRESS",
+        "message": "Task acknowledged",
+    }
 
 
 @router.post("/{task_id}/escalate")

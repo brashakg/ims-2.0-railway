@@ -34,6 +34,7 @@ import { tasksApi } from '../../services/api';
 // Direct module import, not the barrel (TS2614 trap noted in project memory).
 import { adminStoreApi } from '../../services/api/stores';
 import type { SopChecklist } from '../../services/api/hr';
+import { toDate } from '../../utils/datetime';
 
 /** Backend canonical priority. The whole module speaks P0-P4 now; the legacy
  *  URGENT/HIGH/MEDIUM/LOW ladder that sat on top of it is deleted. */
@@ -130,8 +131,10 @@ function pCodeFor(raw: unknown): PCode {
 
 function minutesUntil(iso?: string): number {
   if (!iso) return Number.POSITIVE_INFINITY;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return Number.POSITIVE_INFINITY;
+  // due_at is saved as UTC with no zone mark: the ONE shared reader, never
+  // `new Date(iso)` (which reads it as local time, 5h30 early in India).
+  const d = toDate(iso);
+  if (!d) return Number.POSITIVE_INFINITY;
   return Math.round((d.getTime() - Date.now()) / 60000);
 }
 

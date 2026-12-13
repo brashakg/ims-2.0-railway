@@ -1,8 +1,9 @@
 // ============================================================================
 // DEC05 HQ-UX09: a follow-up due on today's IST date says "due today", never
 // "-1 days overdue"; yesterday is 1 day overdue; tomorrow carries no badge.
-// The row agrees with the summary (Due Today 1 / Overdue 0). Includes the
-// IST-midnight boundary (00:30 IST is still 19:00 UTC the previous day).
+// Row and card agree: the server sends due_today 2 (today OR earlier) and
+// overdue 1; the Due Today card shows 2 - 1 = 1, the Overdue card 1. Includes
+// the IST-midnight boundary (00:30 IST is still 19:00 UTC the previous day).
 // ============================================================================
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
@@ -35,7 +36,11 @@ async function badges(now: string) {
   const view = render(<FollowUpDashboard />);
   await screen.findByText('Today');
   const cell = (name: string) => screen.getByText(name).closest('tr')!.textContent || '';
-  const out = { y: cell('Yesterday'), t: cell('Today'), m: cell('Tomorrow') };
+  const card = (label: string) => screen.getByText(label).parentElement!.textContent || '';
+  const out = {
+    y: cell('Yesterday'), t: cell('Today'), m: cell('Tomorrow'),
+    dueCard: card('Due Today'), overdueCard: card('Overdue'),
+  };
   view.unmount();
   return out;
 }
@@ -48,7 +53,9 @@ describe('follow-up due wording is by IST calendar date', () => {
     ['00:30 IST (19:00 UTC the day before)', '2026-12-04T19:00:00Z'],
     ['23:50 IST', '2026-12-05T18:20:00Z'],
   ])('at %s', async (_label, now) => {
-    const { y, t, m } = await badges(now);
+    const { y, t, m, dueCard, overdueCard } = await badges(now);
+    expect(dueCard).toBe('Due Today1'); // one "(due today)" row
+    expect(overdueCard).toBe('Overdue1'); // one "(1 day overdue)" row
     expect(t).toContain('(due today)');
     expect(t).not.toMatch(/overdue/);
     expect(y).toContain('(1 day overdue)');
