@@ -10,7 +10,7 @@ import { MONTHS, usePayrollContext } from './payrollShared';
 export function SalarySheetSection() {
   const {
     currentYear, selectedMonth, setSelectedMonth, selectedYear, setSelectedYear,
-    salarySheet, isLoading, noAccess, exportSalarySheet,
+    salarySheet, isLoading, sheetError, noAccess, exportSalarySheet,
   } = usePayrollContext();
 
   return (
@@ -48,6 +48,8 @@ export function SalarySheetSection() {
         </div>
         <button
           onClick={exportSalarySheet}
+          // A failed read has no rows: the file would be a header-only "nobody was paid" sheet.
+          disabled={!!sheetError}
           className="btn-outline text-sm flex items-center gap-2"
         >
           <DownloadCloud className="w-4 h-4" />
@@ -62,6 +64,10 @@ export function SalarySheetSection() {
         </div>
       ) : noAccess ? (
         <PayrollAccessNotice message={noAccess} what="the salary sheet" />
+      ) : sheetError ? (
+        // The read failed: PayrollLayout shows the error with Retry above this
+        // section. Never "No payroll run is saved" for a month that may be paid.
+        null
       ) : salarySheet.length === 0 ? (
         // Owner ruling 2026-11-11 (audit L3-16): this sheet shows the payroll
         // run and nothing else, so an empty month says exactly that.

@@ -20,6 +20,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Outlet } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
+import { SettingsLoadError } from '../../../components/settings/SettingsLoadError';
 import { useAuth } from '../../../context/AuthContext';
 import { default as api } from '../../../services/api/client';
 import { neutralizeFormula } from '../../../utils/exportUtils';
@@ -84,6 +85,12 @@ export function PayrollLayout() {
   // A failed payslip read is shown in the Payslips section with Retry, never
   // as "No payslip found" (DEC05 HQ-UX11).
   const [payslipError, setPayslipError] = useState<string | null>(null);
+  // The same rule for the layout's two other reads (DEC05 HQ-UX11 siblings):
+  // each failure has its own state with Retry, so it is never shown as "No
+  // payroll run is saved" / "No advances recorded", and no other section's
+  // load can wipe it (the shared `error` banner below is cleared by every load).
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [advancesError, setAdvancesError] = useState<string | null>(null);
   const payslipRequest = useRef(0);
   const advancesRequest = useRef(0);
   const salarySheetRequest = useRef(0);
@@ -108,6 +115,7 @@ export function PayrollLayout() {
     setAdvances([]);
     setPayslip(null);
     setPayslipError(null);
+    setAdvancesError(null);
   };
 
   // The picked employee belongs to the shop they were picked in. The shop
@@ -126,6 +134,7 @@ export function PayrollLayout() {
     const request = ++salarySheetRequest.current;
     setSalarySheet([]);
     setIsLoading(true);
+    setSheetError(null);
     setError(null);
     setNoAccess(null);
     try {
@@ -141,7 +150,10 @@ export function PayrollLayout() {
       if (isForbiddenError(err)) {
         setNoAccess(forbiddenDetail(err, 'The salary sheet is restricted to administrators.'));
       } else {
-        setError('Failed to load salary sheet');
+        setSheetError(
+          'The salary sheet could not be loaded just now, so the employee lists are empty too. '
+          + 'A payroll run may be saved for this month - try again.'
+        );
       }
     } finally {
       if (request === salarySheetRequest.current) setIsLoading(false);
@@ -154,6 +166,7 @@ export function PayrollLayout() {
     const request = ++advancesRequest.current;
     setAdvances([]);
     setIsLoading(true);
+    setAdvancesError(null);
     setError(null);
     setNoAccess(null);
     try {
@@ -166,7 +179,7 @@ export function PayrollLayout() {
           forbiddenDetail(err, "Another employee's salary advances are restricted to administrators.")
         );
       } else {
-        setError('Failed to load advances');
+        setAdvancesError('The advances could not be loaded just now. There may be some - try again.');
       }
     } finally {
       if (request === advancesRequest.current) setIsLoading(false);
@@ -240,7 +253,7 @@ export function PayrollLayout() {
     selectedYear, setSelectedYear,
     selectedEmployee, setSelectedEmployee,
     salarySheet, advances, payslip,
-    isLoading, payslipLoading, payslipError, noAccess,
+    isLoading, payslipLoading, payslipError, sheetError, advancesError, noAccess,
     showAdvanceForm, setShowAdvanceForm,
     advanceForm, setAdvanceForm,
     loadAdvances, loadPayslip, handleRecordAdvance, exportSalarySheet,
@@ -264,6 +277,10 @@ export function PayrollLayout() {
           {error}
         </div>
       )}
+
+      {/* The salary sheet feeds all three sections (the Advances and Payslips
+          employee pickers read it), so its failed read is shown above them all. */}
+      <SettingsLoadError message={sheetError} onRetry={loadSalarySheet} />
 
       <Outlet context={sectionContext} />
     </>

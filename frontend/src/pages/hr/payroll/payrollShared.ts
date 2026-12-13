@@ -113,6 +113,12 @@ interface PayrollOutletContext {
   payslipLoading: boolean;
   /** The payslip read FAILED (not "no payslip"): the section offers Retry. */
   payslipError: string | null;
+  /** The salary-sheet read FAILED (not "no payroll run"). The layout shows it
+   *  with Retry above every section; the sheet then shows no "No payroll run"
+   *  text and switches Export off. */
+  sheetError: string | null;
+  /** The advances read FAILED (not "no advances"): the section offers Retry. */
+  advancesError: string | null;
   noAccess: string | null;
   showAdvanceForm: boolean;
   setShowAdvanceForm: (open: boolean) => void;
