@@ -18,9 +18,8 @@ vi.mock('../../../services/api', () => ({
     getTaskFile: vi.fn(),
   },
 }));
-vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'u-sm', activeStoreId: 'S1', roles: ['STORE_MANAGER'] } }),
-}));
+const auth = vi.hoisted(() => ({ user: { id: 'u-sm', activeStoreId: 'S1', roles: ['STORE_MANAGER'] } }));
+vi.mock('../../../context/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('../../../context/ToastContext', () => ({ useToast: () => toast }));
 
 import { tasksApi } from '../../../services/api';
@@ -42,8 +41,9 @@ beforeEach(() => {
   Object.values(api).forEach((f) => f.mockReset());
   Object.values(toast).forEach((f) => f.mockReset());
   store = [{ ...ONE }, { ...TWO }];
+  auth.user = { ...auth.user, activeStoreId: 'S1' };
   api.getTasks.mockImplementation(async (p: { status?: string; priority?: string }) => {
-    const tasks = store.filter(
+    const tasks = store.filter((t) => t.store_id === auth.user.activeStoreId).filter(
       (t) => (!p?.status || t.status === p.status) && (!p?.priority || t.priority === p.priority),
     );
     return { tasks, total: tasks.length };
@@ -53,17 +53,34 @@ beforeEach(() => {
 
 async function open(filter?: string) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  render(
-    <MemoryRouter><QueryClientProvider client={qc}><TasksSplitView scope="team" emptyLine="none" /></QueryClientProvider></MemoryRouter>,
+  const ui = () => (
+    <MemoryRouter><QueryClientProvider client={qc}><TasksSplitView scope="team" emptyLine="none" /></QueryClientProvider></MemoryRouter>
   );
+  const view = render(ui());
   if (filter) fireEvent.change(screen.getByTitle('Filter by status'), { target: { value: filter } });
   fireEvent.click(await screen.findByText('Check the window'));
   await screen.findByRole('heading', { name: 'Check the window' });
+  return () => view.rerender(ui());
 }
 const heading = () => screen.getByRole('heading', { level: 3 }).textContent;
 const set = (patch: Record<string, any>) => Object.assign(store[0], patch);
 
 describe('a save on the task panel keeps that task selected', () => {
+  it('switching the active store after a save drops the kept task: the new shop is shown', async () => {
+    store.push({ ...ONE, task_id: 'TASK-9', title: 'Shop two job', store_id: 'S2' });
+    api.updateTask.mockResolvedValue({});
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('a note');
+    const rerender = await open();
+    fireEvent.click(screen.getByRole('button', { name: /Add note/ }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Note added'));
+    await waitFor(() => expect(api.getTask).toHaveBeenCalled());
+    auth.user = { ...auth.user, activeStoreId: 'S2' };
+    rerender();
+    await screen.findByText('Shop two job');
+    await waitFor(() => expect(heading()).toBe('Shop two job'));
+    expect(screen.queryByText('Check the window')).toBeNull();
+  });
+
   it('two notes: brief and actor stay, both notes show, the task stays', async () => {
     api.updateTask.mockImplementation(async (_id: string, body: { notes: string }) => {
       set({ notes_log: [...(store[0].notes_log || []), note(body.notes)] });

@@ -119,9 +119,10 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
   const selected =
     visible.find((t) => t.id === selectedId) ??
     (pinned && pinned.id === selectedId ? pinned : null);
-  // A deliberate change of filter, search or tab is respected: the kept task
+  // A deliberate change of filter, search or tab - or of the viewer (user or
+  // active store, both in the list's query key) - is respected: the kept task
   // goes and the list decides again.
-  useEffect(() => setPinned(null), [status, priority, needle, scope]);
+  useEffect(() => setPinned(null), [status, priority, needle, scope, user?.id, user?.activeStoreId]);
   useEffect(() => {
     if (selected) return;
     // Land on the most urgent open row so the detail panel is never blank

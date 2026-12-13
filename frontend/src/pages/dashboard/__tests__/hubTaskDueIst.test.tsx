@@ -1,7 +1,7 @@
 // ============================================================================
 // DEC05 STORE-B4-03 sibling: the Hub's Priority tasks chip reads the saved due
-// time (UTC, no zone mark) with the shared reader - "24h left" for a task due
-// in 23 h 40 min, not "18h left" - and sorts by the same instants.
+// time (UTC, no zone mark) with the shared reader - "21h left" for a task due
+// in 21 h 10 min, not "16h left" - and sorts by the same instants.
 // ============================================================================
 import { render, screen } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -26,9 +26,11 @@ vi.mock('../../../services/api', () => ({
     getTasks: vi.fn(async () => ({
       total: 2,
       tasks: [
-        // Same priority; B is due first only when both are read as one clock.
-        { task_id: 'A', title: 'Due tomorrow ten', priority: 'P2', due_at: '2026-12-06T04:30:00' },
-        { task_id: 'B', title: 'Due tonight', priority: 'P2', due_at: '2026-12-06T00:00:00+05:30' },
+        // Same priority. A is zone-less UTC 02:00Z on 6 Dec (07:30 IST), after
+        // B (22:00Z on 5 Dec = 03:30 IST). Read as India local time A would be
+        // 20:30Z on 5 Dec - BEFORE B - so the order proves the sort's clock.
+        { task_id: 'A', title: 'Due tomorrow morning', priority: 'P2', due_at: '2026-12-06T02:00:00' },
+        { task_id: 'B', title: 'Due tonight', priority: 'P2', due_at: '2026-12-05T22:00:00Z' },
       ],
     })),
     getSopTemplates: vi.fn(async () => ({ templates: [] })),
@@ -55,10 +57,10 @@ describe('Hub Priority tasks time-left', () => {
     vi.setSystemTime(new Date('2026-12-05T04:49:52Z')); // 10:19:52 IST
     expect(new Date().getTimezoneOffset()).toBe(-330);
     render(<MemoryRouter><HubPage /></MemoryRouter>);
-    const a = (await screen.findByText('Due tomorrow ten')).closest('li')!;
+    const a = (await screen.findByText('Due tomorrow morning')).closest('li')!;
     const b = screen.getByText('Due tonight').closest('li')!;
-    expect(a.textContent).toContain('24h left');
-    expect(b.textContent).toContain('14h left'); // 13 h 40 min to IST midnight
+    expect(a.textContent).toContain('21h left'); // 21 h 10 min (local read: 16h)
+    expect(b.textContent).toContain('17h left'); // 17 h 10 min
     expect(b.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
