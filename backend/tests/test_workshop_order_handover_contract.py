@@ -961,3 +961,103 @@ def test_a_counter_sunglass_take_away_for_a_customer_with_an_rx_is_handed_over_w
     assert _order(env)["status"] == "DELIVERED" and _order(env).get("delivered_at")
     assert env["db"].get_collection("workshop_jobs").count_documents({}) == 0
     assert [p["amount"] for p in _order(env)["payments"]] == [1500.0, 1500.0]
+
+
+# ---------------------------------------------------------------------------
+# Residual rr2 (must_fix): the Delivery Counter finds the order by the JOB CARD
+# number. Codex's Cashier searched the job number, the order number and the
+# phone; the printed job card's barcode IS the job number and the counter says
+# "Scan a job card", but the queue search matched order fields only.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def counter_search(env, monkeypatch):
+    """The counter's ?q= search for a non-admin reads the customer book (the
+    named-customer rule); give it a real, strict, empty one."""
+    from api.routers import orders as om
+    from database.repositories.customer_repository import CustomerRepository
+
+    customers = CustomerRepository(env["db"].get_collection("customers"))
+    monkeypatch.setattr(om, "get_customer_repository", lambda: customers)
+    return env
+
+
+def _queue(client, q, headers=None):
+    r = client.get("/api/v1/orders/pending/delivery", params={"q": q}, headers=headers or _cashier())
+    assert r.status_code == 200, r.text
+    return [o["id"] for o in r.json()["orders"]]
+
+
+def _ready_order_with_phone(env, client):
+    _seed(env, customer_phone="9000000001")
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=true", headers=_headers(BENCH, ["WORKSHOP_STAFF"]))
+    assert r.status_code == 200, r.text
+    assert _order(env)["status"] == "READY" and _job(env)["job_number"] == "WS-J-1"
+
+
+def test_the_delivery_counter_finds_the_order_by_job_card_number_order_number_and_phone(client, counter_search):
+    """Codex's three probes, as the Cashier, after QC READY with 1500 due."""
+    env = counter_search
+    _ready_order_with_phone(env, client)
+    # The surface's first step (a direct read of the scanned text) is not an
+    # order id, so it falls to the queue search - which must find it.
+    assert client.get("/api/v1/orders/WS-J-1", headers=_cashier()).status_code == 404
+    assert _queue(client, "WS-J-1") == ["O-1"]
+    assert _queue(client, "ws-j-1") == ["O-1"]  # typed, not scanned
+    assert _queue(client, "ORD-T-1") == ["O-1"]
+    assert _queue(client, "9000000001") == ["O-1"]
+    # One row, never the same order twice, and nothing moved.
+    assert _order(env)["status"] == "READY" and _order(env)["amount_paid"] == 1500.0
+    # The Orders search shares the matcher.
+    s = client.get("/api/v1/orders/search", params={"q": "WS-J-1"}, headers=_cashier())
+    assert s.status_code == 200 and [o["id"] for o in s.json()["orders"]] == ["O-1"]
+
+
+def test_a_job_number_names_one_job_exactly_and_only_an_order_awaiting_collection(client, counter_search):
+    env = counter_search
+    _seed(env, jobs=(("J-1", "PENDING"),))
+    # Still in the lab: the order is not awaiting collection, so not on the queue.
+    assert _order(env)["status"] == "CONFIRMED"
+    assert _queue(client, "WS-J-1") == []
+    env["orders"].update("O-1", {"status": "READY"})
+    assert _queue(client, "WS-J-1") == ["O-1"]
+    # Exact only: a fragment of a job number is not a lookup (no browsing by it).
+    assert _queue(client, "WS-J") == []
+    assert _queue(client, "WS-J-1 extra") == []
+
+
+def test_a_job_number_never_shows_an_order_of_another_shop(client, counter_search):
+    """Same store rule as the search it joins: the ORDER's shop decides."""
+    env = counter_search
+    _seed(env, order_status="READY", jobs=(("J-1", "READY"),))
+    env["orders"].update("O-1", {"store_id": "BV-OTHER-99"})
+    assert _queue(client, "WS-J-1") == []
+    s = client.get("/api/v1/orders/search", params={"q": "WS-J-1"}, headers=_cashier())
+    assert s.status_code == 200 and s.json()["orders"] == []
+
+
+def test_a_job_card_older_than_the_browse_window_is_still_found_by_its_exact_number(client, counter_search):
+    """A pair uncollected for 40 days is the one the counter most needs; an
+    exact job number is a single-record lookup, never a browse."""
+    from datetime import datetime, timedelta
+
+    env = counter_search
+    _seed(env, order_status="READY", jobs=(("J-1", "READY"),))
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"}, {"$set": {"created_at": datetime.now() - timedelta(days=40)}}
+    )
+    assert _queue(client, "ORD-T-1") == []  # browsing by order number stays clamped
+    assert _queue(client, "WS-J-1") == ["O-1"]
+
+
+def test_an_unreadable_job_is_a_failed_search_never_nothing_awaiting_collection(client, counter_search, monkeypatch):
+    env = counter_search
+    _seed(env, order_status="READY", jobs=(("J-1", "READY"),))
+
+    def _down(*a, **k):
+        raise RuntimeError("workshop_jobs unreadable")
+
+    monkeypatch.setattr(env["jobs"].collection, "find_one", _down)
+    r = client.get("/api/v1/orders/pending/delivery", params={"q": "WS-J-1"}, headers=_cashier())
+    assert r.status_code == 503, r.text

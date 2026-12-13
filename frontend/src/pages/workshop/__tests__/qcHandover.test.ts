@@ -117,6 +117,8 @@ describe('handoverBlockerMessage', () => {
     const msg = handoverBlockerMessage({ status: 'PENDING' });
     expect(msg).toContain('fitting');
     expect(msg).not.toContain('QC');
+    // ...and names the door Sales can reach (they cannot open this screen).
+    expect(msg).toContain('Sales (or a manager) confirms them from Orders > View the order > Confirm fitting details.');
   });
 
   it('names START THE JOB for a confirmed PENDING job (the live prod shape)', () => {

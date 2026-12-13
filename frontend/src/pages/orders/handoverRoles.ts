@@ -102,6 +102,15 @@ export const canTakePayment = (user: {
 };
 
 /**
+ * WHERE the fitting is confirmed, in words. MUST mirror `FITTING_REMEDY` in
+ * backend/api/routers/workshop/gates.py: Sales cannot open the Workshop
+ * screen, so every text that tells someone to confirm a fitting names the
+ * door Sales can reach -- never "the Workshop job" / "the Workshop page".
+ */
+export const FITTING_DOOR = 'Orders > View the order > Confirm fitting details';
+export const FITTING_REMEDY = `Sales (or a manager) confirms them from ${FITTING_DOOR}.`;
+
+/**
  * Roles that may CONFIRM A WORKSHOP JOB'S FITTING. MUST mirror `_FITTING_ROLES`
  * in backend/api/routers/workshop/_shared.py: confirming the fitting is a SALES
  * act, so WORKSHOP_STAFF is deliberately absent (it must never self-confirm the

@@ -323,6 +323,15 @@ def test_3c_intake_blocked_without_sales_confirm(client, auth_headers, fake_env)
     body = _scan(client, auth_headers, "WS-j3c", "INTAKE")
     assert body["ok"] is True
     assert body.get("status_gate_blocked") == "SALES_CONFIRM_REQUIRED"
+    # The hold names the door Sales CAN reach (DEC05-WORKSHOP-01): the shared
+    # sentence, not a station-only copy that leaves the remedy out.
+    from api.routers.workshop.gates import FITTING_REMEDY, SCAN_GATE_MESSAGES
+
+    assert "Orders > View the order > Confirm fitting details" in FITTING_REMEDY
+    assert body["message"] == (
+        "Scanned in at Intake. Status held: " + SCAN_GATE_MESSAGES["SALES_CONFIRM_REQUIRED"]
+    )
+    assert body["message"].endswith(FITTING_REMEDY)
     job = repo.find_by_id("j3c")
     assert job["status"] != "IN_PROGRESS"  # held until sales confirm
 

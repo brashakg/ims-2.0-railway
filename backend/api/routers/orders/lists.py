@@ -314,10 +314,35 @@ def _search_orders_in_horizon(repo, q, store_id, current_user, statuses=None):
     rows = repo.search_orders(
         q, store_id, since=since, statuses=statuses, own_customer_id=own
     ) or []
-    return [
+    rows = [
         r for r in rows
         if (own and r.get("customer_id") == own) or drop_rows_before_horizon([r], current_user)
     ]
+    by_job = _order_of_job_number(repo, q, store_id, statuses)
+    if by_job is not None and not any(r.get("order_id") == by_job.get("order_id") for r in rows):
+        rows.insert(0, by_job)
+    return rows
+
+
+def _order_of_job_number(repo, q, store_id, statuses):
+    """The order whose workshop JOB NUMBER is exactly ``q``, else None
+    (DEC05-WORKSHOP-02). The printed job card's barcode is the job number, and
+    the counter is told to scan it, but an order stores no searchable job
+    number of every job it owns -- so the job names its order. Same store rule
+    and same ``statuses`` as the search it joins; no browse window, because an
+    exact job number is a single-record lookup (as GET /orders/{id} is).
+    Every read raises on failure."""
+    from ..workshop.gates import order_id_of_job_number
+
+    order_id = order_id_of_job_number(q)
+    order = repo.read_or_raise(order_id) if order_id else None
+    if (
+        order is None
+        or (store_id and order.get("store_id") != store_id)
+        or (statuses is not None and order.get("status") not in statuses)
+    ):
+        return None
+    return order
 
 
 @router.get("/search")

@@ -17,11 +17,17 @@ export function OrderFittingAction({ jobId }: { jobId?: string | null }) {
   const toast = useToast();
   const allowed = canConfirmFitting(user);
   const [needed, setNeeded] = useState(false);
+  // A failed job read is SHOWN, with a retry: for Sales this is the only door
+  // to the fitting (the Workshop screen is not theirs), so hiding the action
+  // on a failed read would leave the workshop blocked with nothing to press.
+  const [readFailed, setReadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setNeeded(false);
+    setReadFailed(false);
     if (!jobId || !allowed) return;
     let live = true;
     workshopApi
@@ -29,12 +35,31 @@ export function OrderFittingAction({ jobId }: { jobId?: string | null }) {
       .then((job: { status?: string; fitting_details?: { confirmed_by_sales?: boolean } | null }) => {
         if (live) setNeeded(job?.status === 'PENDING' && !job?.fitting_details?.confirmed_by_sales);
       })
-      .catch(() => undefined); // fail-soft: the Workshop screen's own action still exists
+      .catch(() => {
+        if (live) setReadFailed(true);
+      });
     return () => {
       live = false;
     };
-  }, [jobId, allowed]);
+  }, [jobId, allowed, attempt]);
 
+  if (jobId && readFailed) {
+    return (
+      <div
+        role="alert"
+        className="w-full flex flex-wrap items-center justify-between gap-2 text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2"
+      >
+        <span>Could not check whether the workshop is waiting for this order's fitting details.</span>
+        <button
+          type="button"
+          onClick={() => setAttempt((n) => n + 1)}
+          className="min-h-[44px] px-3 font-medium text-amber-900 bg-white border border-amber-300 rounded-lg hover:bg-amber-100"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (!jobId || !needed) return null;
   return (
     <>

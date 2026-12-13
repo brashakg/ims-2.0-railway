@@ -23,9 +23,17 @@ import type { DiscountApprovalNeed } from './DiscountApprovalPanel';
 import { getErrorDetail, getErrorMessage, getErrorStatus } from '../../utils/errorHandler';
 import { WRITE_UNCONFIRMED_MESSAGE } from '../../services/api/client';
 import { istDayString } from '../../utils/datetime';
+import { FITTING_DOOR } from '../../pages/orders/handoverRoles';
 
 // The order body, its lines and THE bill fingerprint live in orderPayload.
 export { mapCategory, orderPayloadOf, billFingerprint, workshopItemsOf } from './orderPayload';
+
+/** The till could not create the workshop job. Sales cannot open the Workshop
+ *  screen, so the text names who CAN add the job, and the door Sales has for
+ *  the fitting once it exists (DEC05-WORKSHOP-01). */
+export const WORKSHOP_JOB_NOT_CREATED_WARNING =
+  'Order saved, but the workshop job was not created. Ask the workshop or a manager to add it '
+  + `from the Workshop screen. The fitting details are then confirmed from ${FITTING_DOOR}.`;
 
 export interface SubmitPosOrderResult {
   ok: boolean;
@@ -448,7 +456,7 @@ async function pressOnce(
           orderNumber: result.order_number,
           warning: [
             paymentWarning,
-            'Order saved, but workshop job auto-create failed — please add it manually from the Workshop page.',
+            WORKSHOP_JOB_NOT_CREATED_WARNING,
           ]
             .filter(Boolean)
             .join(' '),

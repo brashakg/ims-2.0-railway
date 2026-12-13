@@ -5,6 +5,7 @@
  */
 
 import { getErrorDetail } from '../../utils/errorHandler';
+import { FITTING_REMEDY } from '../orders/handoverRoles';
 
 /** Minimal shape these helpers need. The real Job type is a superset. */
 export interface QcJobLike {
@@ -79,7 +80,7 @@ export const isAwaitingSalesConfirmation = (job: QcJobLike) =>
  */
 export const handoverBlockerMessage = (job: QcJobLike): string => {
   if (isAwaitingSalesConfirmation(job)) {
-    return 'Sales have not confirmed the fitting for this job yet — confirm the fitting details before it can go to the bench.';
+    return `Sales have not confirmed the fitting for this job yet — confirm the fitting details before it can go to the bench. ${FITTING_REMEDY}`;
   }
   if (job.status === 'PENDING') {
     return 'This job has not been started yet — start it, complete it and run QC before handing it over.';

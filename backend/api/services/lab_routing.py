@@ -569,7 +569,9 @@ def advance_lab_station(
             " Status held: record/waive lens QC before marking READY or handing"
             " the job to the customer."
         ),
-        "SALES_CONFIRM_REQUIRED": " Status held: sales must confirm the fitting before work starts.",
+        # SALES_CONFIRM_REQUIRED has NO station wording on purpose: the fallback
+        # below prints the shared sentence, which names the door Sales can
+        # reach (gates.FITTING_REMEDY). A second copy here drifted from it.
         "ORDER_ON_HOLD": " Status held: the order is on hold (prescription, stock or seller check) - clear it on the order first.",
         "DC_REQUIRED": (
             " Status held: no Delivery Challan logged for this lens. Ask the"

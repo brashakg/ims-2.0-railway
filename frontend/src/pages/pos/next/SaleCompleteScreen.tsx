@@ -64,6 +64,7 @@ import { istDayString } from '../../../utils/datetime';
 import { useAuth } from '../../../context/AuthContext';
 import type { MTDStaffEntry, PerStaffCard, PointsLog } from '../../../types';
 import { getErrorMessage } from '../../../utils/errorHandler';
+import { FITTING_DOOR } from '../../orders/handoverRoles';
 
 // ---------------------------------------------------------------------------
 // Server shapes (GET /orders/{id} is camelCase via order_to_frontend; the axios
@@ -670,7 +671,8 @@ export function CompletionScreen({
               ) : null}
             </div>
             {/* Fitting details for the workshop job. Until they are confirmed
-                (here, or from the Workshop job's "Confirm fitting details")
+                (here, or later from Orders > View the order > "Confirm fitting
+                details" - Sales cannot open the Workshop screen)
                 the lab cannot start, finish or QC the job and the handover
                 gate refuses the order. */}
             {stage !== 'DELIVERY' && jobId && (
@@ -764,7 +766,7 @@ export function CompletionScreen({
               // Keep the modal open so the dispenser can retry; the order and
               // the job already exist, so nothing is at risk but the details.
               setErrorMsg(
-                getErrorMessage(err, 'Could not save the fitting details. Try again, or confirm them from the Workshop job.'),
+                getErrorMessage(err, `Could not save the fitting details. Try again, or confirm them later from ${FITTING_DOOR}.`),
               );
             } finally {
               setFittingSaving(false);

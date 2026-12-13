@@ -123,6 +123,20 @@ describe('the fitting-details handoff', () => {
     expect(screen.getByText('fitting-modal:')).toBeTruthy();
   });
 
+  it('a save that fails with no reason names the door Sales can reach, never the Workshop job', async () => {
+    // DEC05-WORKSHOP-01: Sales cannot open the Workshop screen.
+    updateFittingDetails.mockRejectedValue({});
+    mount({ jobId: 'job-1' });
+    await screen.findByText(/Asha Verma/);
+
+    fireEvent.click(screen.getByRole('button', { name: /fitting details/i }));
+    fireEvent.click(screen.getByText('save-fitting'));
+    const msg = await screen.findByText(/Could not save the fitting details/);
+    expect(msg.textContent).toContain('Orders > View the order > Confirm fitting details');
+    expect(msg.textContent).not.toMatch(/workshop job|workshop page|workshop screen/i);
+    expect(screen.getByText('fitting-modal:')).toBeTruthy();
+  });
+
   it('offers no fitting form when the sale spawned no workshop job', async () => {
     mount({});
     await screen.findByText(/Asha Verma/);

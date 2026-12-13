@@ -56,6 +56,30 @@ describe('Confirm fitting details on Orders', () => {
     expect(screen.queryByRole('button', { name: /confirm fitting details/i })).toBeNull();
   });
 
+  it('a failed job read is shown with a retry, never a silently missing action', async () => {
+    // Sales cannot open the Workshop screen: this is their only fitting door.
+    currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'] };
+    getJob.mockRejectedValueOnce(new Error('offline'));
+    render(<OrderFittingAction jobId="job-1" />);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toMatch(/could not check whether the workshop is waiting/i);
+    expect(screen.queryByRole('button', { name: /confirm fitting details/i })).toBeNull();
+    // Retry reads the job again; the read works now and the action appears.
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    await screen.findByRole('button', { name: /confirm fitting details/i });
+    expect(getJob).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('a failed read shows Workshop staff nothing (they never read the job here)', async () => {
+    currentUser = { id: 'u-w', activeRole: 'WORKSHOP_STAFF', roles: ['WORKSHOP_STAFF'] };
+    getJob.mockRejectedValue(new Error('offline'));
+    render(<OrderFittingAction jobId="job-1" />);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getJob).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('nothing to confirm: already confirmed, started, or no workshop job', async () => {
     currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'] };
     getJob.mockResolvedValue({ status: 'PENDING', fitting_details: { confirmed_by_sales: true } });

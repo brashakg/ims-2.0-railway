@@ -385,6 +385,22 @@ def linked_jobs(order: dict) -> List[dict]:
     return [j for j in jobs if isinstance(j, dict)]
 
 
+def order_id_of_job_number(job_number: str) -> Optional[str]:
+    """The order a workshop JOB NUMBER names (the printed job card's barcode),
+    else None. EXACT match only (typed lower-case is accepted): a job number
+    names one job, so this is a single-record lookup like GET /orders/{id},
+    never a browse. A failed read RAISES -- an unreadable job is not "no such
+    job" -- and the caller applies its own store rule to the ORDER."""
+    needle = (job_number or "").strip()
+    if not needle:
+        return None
+    repo = get_workshop_repository()
+    if repo is None:
+        return None
+    job = repo.find_one({"job_number": {"$in": [needle, needle.upper()]}}, strict=True)
+    return (job or {}).get("order_id") or None
+
+
 def assert_linked_job_qc_cleared(order: dict) -> None:
     """PATIENT SAFETY: raise 400 when an order's linked workshop job has not
     passed (or been granted an audited waiver for) lens QC.
