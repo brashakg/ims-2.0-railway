@@ -25,7 +25,11 @@ vi.mock('../expenses/expenseShared', async (orig) => ({
   ...((await orig()) as object), useExpensesContext: () => ({ canManageFloat: true }),
 }));
 vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'u1', user_id: 'u1', roles: ['ADMIN'], activeRole: 'ADMIN', activeStoreId: 'BV-DHN-01' } }),
+  useAuth: () => ({
+    user: { id: 'u1', user_id: 'u1', roles: ['ADMIN'], activeRole: 'ADMIN', activeStoreId: 'BV-DHN-01' },
+    // Same semantics as AuthContext.hasRole: SUPERADMIN/ADMIN pass everything.
+    hasRole: () => true,
+  }),
 }));
 vi.mock('../../../context/ToastContext', () => ({
   useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }),

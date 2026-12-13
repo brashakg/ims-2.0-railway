@@ -717,6 +717,13 @@ _FU_TYPE_TO_MODE = {
 }
 
 
+# Walkout follow-up modes that may become an outbound message. Every other
+# mode (CALL / IN-PERSON / legacy EMAIL -- a walkout carries no email
+# address, D167) is a staff task only. Shared by this segment and the
+# walkouts overdue-escalation job so both doors decide EMAIL the same way.
+WALKOUT_MESSAGE_FU_MODES = frozenset({"WHATSAPP", "SMS"})
+
+
 def _resolve_walkout_fu_due_today(
     db,
     store_id: Optional[str],
@@ -730,8 +737,9 @@ def _resolve_walkout_fu_due_today(
     (CALL / WHATSAPP / SMS / EMAIL / IN-PERSON) -- distinct from the generic
     `follow_ups` collection (whose `type` is a PURPOSE enum, per CORRECTIONS
     P1). This resolver reads those walkout sub-docs so the reminder rail's
-    fu_due_today segment covers BOTH sources. CALL / IN-PERSON modes route to
-    a staff task in evaluate_rule; WHATSAPP / SMS / EMAIL ride the dark send.
+    fu_due_today segment covers BOTH sources. WHATSAPP / SMS ride the dark
+    send; every other mode (CALL / IN-PERSON / legacy EMAIL) is emitted as a
+    task mode so evaluate_rule creates a staff task and sends nothing.
     """
     rows: List[Dict[str, Any]] = []
     try:
@@ -765,6 +773,9 @@ def _resolve_walkout_fu_due_today(
                 continue
             # The walkout FU `mode` IS the channel (no purpose-enum mapping).
             mode = str(fu.get("mode") or "CALL").strip().upper()
+            requested_mode = mode
+            if mode not in WALKOUT_MESSAGE_FU_MODES and mode not in ("CALL", "IN-PERSON", "IN_PERSON"):
+                mode = "CALL"  # legacy EMAIL -> staff task (D167), never a message
             rows.append(
                 {
                     "customer_id": cid,
@@ -774,6 +785,7 @@ def _resolve_walkout_fu_due_today(
                         "name": name,
                         "customer_name": name,
                         "mode": mode,
+                        "requested_mode": requested_mode,
                         "walkout_id": w.get("walkout_id", ""),
                         "follow_up_round": fu.get("round"),
                         "source": "walkout",
@@ -799,7 +811,8 @@ def _resolve_fu_due_today(
         delivery channel.
     Each audience row carries a `mode` in variables so the rule evaluator
     routes CALL / IN-PERSON to a staff task and WHATSAPP / SMS / EMAIL to
-    send_notification (the dark, DISPATCH_MODE-gated path).
+    send_notification (the dark, DISPATCH_MODE-gated path); a walkout EMAIL
+    round is emitted as CALL (staff task only, D167).
     """
     now = now or now_ist_naive()
     today = now.date().isoformat()

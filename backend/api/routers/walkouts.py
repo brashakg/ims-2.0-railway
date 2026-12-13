@@ -897,8 +897,9 @@ def _write_sale_credits(
 
 
 # Follow-up modes that route to an outbound message (vs a staff task only).
-# EMAIL is task-only: a walkout carries no email address (D167).
-_MESSAGE_FU_MODES = {"WHATSAPP", "SMS"}
+# EMAIL is task-only: a walkout carries no email address (D167). One rule,
+# shared with the fu_due_today reminder segment.
+from ..services.campaign_segments import WALKOUT_MESSAGE_FU_MODES as _MESSAGE_FU_MODES  # noqa: E402
 
 
 async def _maybe_queue_followup_outbound(
@@ -909,7 +910,7 @@ async def _maybe_queue_followup_outbound(
     mode: str,
     current_user: dict,
 ) -> str:
-    """F45 D4 -- DARK outbound for a WHATSAPP/SMS/EMAIL overdue FU.
+    """F45 D4 -- DARK outbound for a WHATSAPP/SMS overdue FU.
 
     BUILD-DARK CONTRACT (COMMS CHANNEL DIRECTIVE 2026-06-07): this NEVER calls
     a provider directly. It rides the EXISTING E6 gate + send_notification
@@ -1354,7 +1355,7 @@ async def escalate_overdue_followups(
                 continue
         repo.stamp_followup_escalation(row.get("walkout_id"), round_num, task_id)
 
-        # F45 D4 -- for WHATSAPP/SMS/EMAIL mode FUs, ALSO ride the DARK E6
+        # F45 D4 -- for WHATSAPP/SMS mode FUs (EMAIL is task-only, D167), ALSO ride the DARK E6
         # outbound path (freq-capped, PENDING, DISPATCH_MODE-gated -- never a
         # live provider send). CALL / IN-PERSON modes stay TASK-ONLY. The Task
         # above is created unconditionally regardless of this outcome.

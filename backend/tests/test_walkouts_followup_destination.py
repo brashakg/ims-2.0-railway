@@ -276,6 +276,43 @@ def test_fu_due_segment_uses_only_the_walkouts_own_phone(monkeypatch):
 
 def test_overdue_email_round_is_task_only():
     from api.routers import walkouts as wm
+    from api.services import campaign_segments as seg
 
     assert "EMAIL" not in wm._MESSAGE_FU_MODES
     assert {"WHATSAPP", "SMS"} <= wm._MESSAGE_FU_MODES
+    # one rule for both doors (overdue job + fu_due_today segment)
+    assert wm._MESSAGE_FU_MODES is seg.WALKOUT_MESSAGE_FU_MODES
+
+
+def test_fu_due_segment_email_round_on_phone_walkout_is_task_only(monkeypatch):
+    """D167 on the reminder-rule door: a legacy PENDING EMAIL round on a walkout
+    that HAS a phone becomes a staff task, and nothing is sent to that phone
+    (generic follow_ups are untouched; this is walkout rows only)."""
+    import asyncio as _asyncio
+
+    from api.services import campaign_segments as seg
+    from api.services import reminder_rail as rail
+    from tests.ist_business_day import business_day
+    from tests.test_reminder_rail_e6 import _FakeColl, _FakeDB, _cust, _patch_send, _rule
+
+    today = business_day()
+    db = _FakeDB({
+        "customers": _FakeColl([_cust("C9", mobile="9000000009")]),
+        "walkouts": _FakeColl([{
+            "walkout_id": "WO-EM-1", "store_id": "BV-PUN-01", "deleted_at": None,
+            "customer_id": "C9", "customer_name": "Cust C9", "mobile": "9000000009",
+            "followups": [{"round": 1, "mode": "EMAIL", "status": "PENDING", "scheduled_date": today}],
+        }]),
+        "follow_ups": _FakeColl(), "comms_ledger": _FakeColl(),
+        "notification_logs": _FakeColl(), "tasks": _FakeColl(),
+    })
+    rows = [r for r in seg.resolve_segment(db, "fu_due_today", store_id="BV-PUN-01")
+            if (r.get("variables") or {}).get("source") == "walkout"]
+    assert len(rows) == 1 and rows[0]["phone"] == "9000000009"
+    assert rows[0]["variables"]["requested_mode"] == "EMAIL"
+
+    rec = _patch_send(monkeypatch, db)
+    rule = _rule(rule_type="fu_due_today", segment_key="fu_due_today", template_id="ANNUAL_CHECKUP_REMINDER")
+    res = _asyncio.run(rail.evaluate_rule(db, rule, dry_run=False))
+    assert rec.calls == [] and res["queued"] == 0
+    assert res["tasks_created"] == 1
