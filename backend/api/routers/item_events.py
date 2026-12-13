@@ -356,20 +356,50 @@ def _release_press(db, unit: dict, req: QuarantineReleaseRequest, current_user: 
         out["event"] = _finish_damage(db, stock_id, current_user) or ev
     else:
         if not writeoff_itc.undo_twice(db, unit):  # run twice, as every door that takes one back
-            raise HTTPException(
-                status_code=500,
-                detail=f"Released ({disp}), but part of its damage write-off was not taken back. "
-                       "Ask the Accountant to check its GST write-off.",
-            )
+            stop = _undo_stop(db, unit, disp)
+            if stop:
+                raise HTTPException(status_code=500, detail=stop)
         out["event"] = _finish_release(db, stock_id, target, disp, current_user) or ev
     return out
 
 
+def _undo_stop(db, unit: dict, disp: str) -> Optional[str]:
+    """The stop for a RESTOCK / RTV whose write-off undo failed both runs,
+    read off what is stored as the lift's is: None when no damage write-off
+    stands (undo_unfinished: nothing to take back, so the release finishes);
+    "Press <disp> again" when the move's row has not saved yet
+    (_left_unrecorded: the re-press re-runs the undo and restores the row);
+    else the Accountant check (the row saved: a re-press is a 409)."""
+    from ..services.writeoff_itc import undo_unfinished
+
+    sid = unit.get("stock_id")
+    try:
+        had = undo_unfinished(db, {**unit, "status": ie.StockState.QUARANTINED.value})
+    except Exception:  # noqa: BLE001
+        had = True  # unreadable: never a silent 200
+    if not had:
+        return None
+    try:
+        seq = (db.get_collection("stock_units").find_one({"stock_id": sid}, {"last_event_seq": 1})
+               or {}).get("last_event_seq")
+        again = seq is not None and _left_unrecorded(db, sid, seq)
+    except Exception:  # noqa: BLE001
+        again = False
+    if again:
+        return (f"Released ({disp}), but its damage write-off was not taken back and its "
+                f"stock-history row did not save. Press {disp.title()} again to finish it.")
+    return (f"Released ({disp}), but part of its damage write-off was not taken back. "
+            "Ask the Accountant to check its GST write-off.")
+
+
 def _left_unrecorded(db, stock_id, seq) -> bool:
     """The piece left quarantine without its ledger row: its stamp has no
-    row and the ledger still ends in QUARANTINED. Read off what is stored."""
+    row (neither its own nor one _restore_move_row restored for it, keyed
+    by the stamp) and the ledger still ends in QUARANTINED. Read off what
+    is stored."""
     rows = list(db.get_collection("item_events").find({"stock_id": stock_id}))
-    if any(r.get("event_seq") == seq for r in rows):
+    restored = {f"{d.lower()}-seq:{seq}" for d in _RELEASE_DISPOSITIONS}
+    if any(r.get("event_seq") == seq or r.get("source_id") in restored for r in rows):
         return False
     last = max(rows, key=lambda r: r.get("event_seq") or 0, default=None)
     return bool(last) and last.get("to_state") == ie.StockState.QUARANTINED.value

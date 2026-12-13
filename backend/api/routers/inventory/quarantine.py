@@ -557,9 +557,10 @@ def _lift_unrecorded(db, unit: Dict) -> bool:
     """A lift that saved without its ledger row: the ledger still ends in
     QUARANTINED and the piece was lifted this cycle -- at or after both the
     PATCH door's quarantine_at and that last row. The row counts because
-    the ledger doors (the item door, a customer return's set-aside) never
-    move quarantine_at: a lift from an older cycle is never this one's.
-    Read off what is stored."""
+    the item door's quarantine_in never moves quarantine_at (a customer
+    return's set-aside does, so quarantine_at alone rules its older lift
+    out): a lift from an older cycle is never this one's. Read off what is
+    stored."""
     l_at = unit.get("quarantine_lifted_at")
     if db is None or not l_at:
         return False
