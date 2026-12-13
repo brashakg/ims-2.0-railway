@@ -10,7 +10,7 @@ import { MONTHS, usePayrollContext } from './payrollShared';
 export function SalarySheetSection() {
   const {
     currentYear, selectedMonth, setSelectedMonth, selectedYear, setSelectedYear,
-    salarySheet, isLoading, sheetError, noAccess, exportSalarySheet,
+    salarySheet, sheetLoading, sheetError, noAccess, exportSalarySheet,
   } = usePayrollContext();
 
   return (
@@ -48,8 +48,9 @@ export function SalarySheetSection() {
         </div>
         <button
           onClick={exportSalarySheet}
-          // A failed read has no rows: the file would be a header-only "nobody was paid" sheet.
-          disabled={!!sheetError}
+          // A failed read, or one still out, has no rows: the file would be a
+          // header-only "nobody was paid" sheet.
+          disabled={sheetLoading || !!sheetError}
           className="btn-outline text-sm flex items-center gap-2"
         >
           <DownloadCloud className="w-4 h-4" />
@@ -58,8 +59,8 @@ export function SalarySheetSection() {
       </div>
 
       {/* Table */}
-      {isLoading ? (
-        <div className="flex justify-center items-center py-8">
+      {sheetLoading ? (
+        <div role="status" aria-label="Loading the salary sheet" className="flex justify-center items-center py-8">
           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
         </div>
       ) : noAccess ? (

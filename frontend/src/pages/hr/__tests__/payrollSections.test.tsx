@@ -438,7 +438,7 @@ describe('salary sheet: a failed read says so, with Retry, never "No payroll run
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('the error survives an advances load: sheet fails, open Advances with an employee picked, back on the sheet it still says failed', async () => {
+  it('the error survives an advances load and a payslip load: sheet fails, open Advances then Payslips with an employee picked, back on the sheet it still says failed', async () => {
     const thisMonth = new Date().getMonth() + 1;
     const failingMonth = thisMonth === 1 ? 2 : 1;
     let down = true;
@@ -473,11 +473,114 @@ describe('salary sheet: a failed read says so, with Retry, never "No payroll run
     expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
     expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
 
+    // Payslips loads the picked employee's payslip on opening - the other load that used to wipe it.
+    const payslipReads = () => get.mock.calls.filter(([url]) => String(url).startsWith('/payroll/payslip/')).length;
+    const payslipReadsBefore = payslipReads();
+    fireEvent.click(navButton('Payslips')!);
+    expect(await screen.findByText('EARNINGS', undefined, FIND)).toBeInTheDocument();
+    expect(payslipReads()).toBe(payslipReadsBefore + 1);
+    expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+
+    fireEvent.click(navButton('Salary Sheet')!);
+    expect(await screen.findByTitle('Select payroll month', undefined, FIND)).toHaveValue(String(failingMonth));
+    expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+
     down = false;
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('table')).toBeInTheDocument();
     expect(screen.getByText('ZZ Priya Sheet')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // The real client retries a failed GET for about 7 seconds before it gives
+  // up, so "still in flight" is a window a person can act in. The salary-sheet
+  // and advances reads used to share ONE loading flag: whichever answered
+  // first ended the other's spinner, and the read still in flight showed as
+  // "No payroll run is saved" / "No advances recorded".
+  it('a sheet read still in flight is a spinner, never "No payroll run is saved", after an advances load finishes', async () => {
+    const thisMonth = new Date().getMonth() + 1;
+    const slowMonth = thisMonth === 1 ? 2 : 1;
+    let failSlowMonth: () => void = () => {};
+    get.mockImplementation(async (url: string, config?: { params?: { month?: number } }) => {
+      if (url === '/payroll/salary-sheet') {
+        if (config?.params?.month === slowMonth) {
+          return new Promise((_resolve, reject) => { failSlowMonth = () => reject(serverDown()); });
+        }
+        return { data: SHEET };
+      }
+      if (url.startsWith('/payroll/advances/')) return { data: ADVANCES };
+      if (url.startsWith('/payroll/payslip/')) return { data: PAYSLIP };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('EARNINGS')).toBeInTheDocument();
+
+    // That month's sheet read starts and does not answer yet.
+    fireEvent.change(screen.getByTitle('Select payslip month'), { target: { value: String(slowMonth) } });
+    // The advances load starts and FINISHES while the sheet read is still out.
+    fireEvent.click(navButton('Advances')!);
+    await screen.findByTitle('Select employee for advances', undefined, FIND);
+    expect(await screen.findByText('Pending')).toBeInTheDocument();
+
+    fireEvent.click(navButton('Salary Sheet')!);
+    expect(await screen.findByTitle('Select payroll month', undefined, FIND)).toHaveValue(String(slowMonth));
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Payroll Run' })).not.toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Loading the salary sheet' })).toBeInTheDocument();
+    // An export now would be the same header-only "nobody was paid" file.
+    expect(screen.getByRole('button', { name: /Export/ })).toBeDisabled();
+
+    await act(async () => { failSlowMonth(); });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading the salary sheet' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export/ })).toBeDisabled();
+  });
+
+  it('an advances read still in flight is a spinner, never "No advances recorded", after a sheet load finishes', async () => {
+    const thisMonth = new Date().getMonth() + 1;
+    const slowMonth = thisMonth === 1 ? 2 : 1;
+    let releaseSheet: () => void = () => {};
+    let releaseAdvances: () => void = () => {};
+    get.mockImplementation(async (url: string, config?: { params?: { month?: number } }) => {
+      if (url === '/payroll/salary-sheet') {
+        if (config?.params?.month === slowMonth) {
+          return new Promise((resolve) => { releaseSheet = () => resolve({ data: SHEET }); });
+        }
+        return { data: SHEET };
+      }
+      if (url.startsWith('/payroll/advances/')) {
+        return new Promise((resolve) => { releaseAdvances = () => resolve({ data: ADVANCES }); });
+      }
+      if (url.startsWith('/payroll/payslip/')) return { data: PAYSLIP };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('EARNINGS')).toBeInTheDocument();
+
+    // The month changes (sheet read out), then Advances opens (advances read out).
+    fireEvent.change(screen.getByTitle('Select payslip month'), { target: { value: String(slowMonth) } });
+    fireEvent.click(navButton('Advances')!);
+    await screen.findByTitle('Select employee for advances', undefined, FIND);
+    expect(get).toHaveBeenCalledWith('/payroll/advances/EMP-1');
+
+    // The sheet answers first: the employee list is back, the advances read is still out.
+    await act(async () => { releaseSheet(); });
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    expect(screen.queryByText('No advances recorded')).not.toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Loading advances' })).toBeInTheDocument();
+
+    await act(async () => { releaseAdvances(); });
+    expect(await screen.findByText('Pending')).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading advances' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No advances recorded')).not.toBeInTheDocument();
   });
 
   it('changing the month after a failed read clears the error when the new month answers', async () => {

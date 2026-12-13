@@ -109,13 +109,16 @@ interface PayrollOutletContext {
   salarySheet: SalaryRecord[];
   advances: SalaryAdvance[];
   payslip: Payslip | null;
-  isLoading: boolean;
+  /** One flag per read, owned by that read alone: a read still in flight is
+   *  a spinner in its own section, never that section's "nothing here" text. */
+  sheetLoading: boolean;
+  advancesLoading: boolean;
   payslipLoading: boolean;
   /** The payslip read FAILED (not "no payslip"): the section offers Retry. */
   payslipError: string | null;
   /** The salary-sheet read FAILED (not "no payroll run"). The layout shows it
    *  with Retry above every section; the sheet then shows no "No payroll run"
-   *  text and switches Export off. */
+   *  text and switches Export off (Export is off while the read is out too). */
   sheetError: string | null;
   /** The advances read FAILED (not "no advances"): the section offers Retry. */
   advancesError: string | null;

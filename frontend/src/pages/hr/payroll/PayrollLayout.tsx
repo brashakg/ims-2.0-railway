@@ -77,10 +77,14 @@ export function PayrollLayout() {
   const [payslip, setPayslip] = useState<Payslip | null>(null);
   
   // UI
-  const [isLoading, setIsLoading] = useState(true);
-  // The payslip has its own flag and request counter: its load runs next to
-  // the salary-sheet reload on every month change, and whichever answered
-  // first used to decide what the Payslips section showed.
+  // Each of the three reads has its own loading flag, set and cleared only by
+  // that read under its request counter. The salary sheet and the advances
+  // used to share one: whichever answered first ended the other's spinner, so
+  // a read still in flight (a failing GET is retried for seconds) showed as
+  // "No payroll run is saved" / "No advances recorded". The payslip load runs
+  // next to the salary-sheet reload on every month change, for the same reason.
+  const [sheetLoading, setSheetLoading] = useState(true);
+  const [advancesLoading, setAdvancesLoading] = useState(false);
   const [payslipLoading, setPayslipLoading] = useState(false);
   // A failed payslip read is shown in the Payslips section with Retry, never
   // as "No payslip found" (DEC05 HQ-UX11).
@@ -133,7 +137,7 @@ export function PayrollLayout() {
     // for the latest ask, so an older month's late answer never replaces it.
     const request = ++salarySheetRequest.current;
     setSalarySheet([]);
-    setIsLoading(true);
+    setSheetLoading(true);
     setSheetError(null);
     setError(null);
     setNoAccess(null);
@@ -156,7 +160,7 @@ export function PayrollLayout() {
         );
       }
     } finally {
-      if (request === salarySheetRequest.current) setIsLoading(false);
+      if (request === salarySheetRequest.current) setSheetLoading(false);
     }
   };
 
@@ -165,8 +169,9 @@ export function PayrollLayout() {
     // asking, and ignore any answer that is not for the latest ask.
     const request = ++advancesRequest.current;
     setAdvances([]);
-    setIsLoading(true);
+    setAdvancesLoading(true);
     setAdvancesError(null);
+    setSheetError(null);
     setError(null);
     setNoAccess(null);
     try {
@@ -182,7 +187,7 @@ export function PayrollLayout() {
         setAdvancesError('The advances could not be loaded just now. There may be some - try again.');
       }
     } finally {
-      if (request === advancesRequest.current) setIsLoading(false);
+      if (request === advancesRequest.current) setAdvancesLoading(false);
     }
   };
 
@@ -253,7 +258,7 @@ export function PayrollLayout() {
     selectedYear, setSelectedYear,
     selectedEmployee, setSelectedEmployee,
     salarySheet, advances, payslip,
-    isLoading, payslipLoading, payslipError, sheetError, advancesError, noAccess,
+    sheetLoading, advancesLoading, payslipLoading, payslipError, sheetError, advancesError, noAccess,
     showAdvanceForm, setShowAdvanceForm,
     advanceForm, setAdvanceForm,
     loadAdvances, loadPayslip, handleRecordAdvance, exportSalarySheet,
