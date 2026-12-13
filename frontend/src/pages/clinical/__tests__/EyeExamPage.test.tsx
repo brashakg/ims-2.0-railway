@@ -294,7 +294,7 @@ describe('Save & pause', () => {
   it('a fresh test seeds every slit-lamp finding "Not assessed" -- never Normal/Clear', async () => {
     await openExam();
     goTo('Slit lamp');
-    expect(screen.getAllByDisplayValue('Not assessed')).toHaveLength(16);
+    expect(screen.getAllByPlaceholderText('Not assessed')).toHaveLength(16);
     expect(screen.queryAllByDisplayValue('Normal')).toHaveLength(0);
     expect(screen.queryAllByDisplayValue('Clear')).toHaveLength(0);
   }, SLOW);
@@ -317,7 +317,7 @@ describe('Save & pause', () => {
     goTo('Slit lamp');
     typeInto('Right Eye conjunctiva', 'Mild injection');
     fireEvent.click(screen.getByRole('button', { name: /^All normal$/ }));
-    expect(screen.queryAllByDisplayValue('Not assessed')).toHaveLength(0);
+    expect(screen.queryAllByPlaceholderText('Not assessed')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
     await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
     const sl = H.amendTest.mock.calls[0][1].slitLamp;
@@ -329,51 +329,38 @@ describe('Save & pause', () => {
     expect(sl.rightEye.iop).toBeUndefined();
   }, SLOW);
 
-  // D159: clicking into a "Not assessed" box selects the seed so typing
-  // replaces it; if a browser drops that selection (WebKit mouseup), a keystroke
-  // appended to the seed must still never store "Not assessedMild injection".
-  it('focusing a "Not assessed" box selects the whole seed', async () => {
+  // D159: an untouched box is EMPTY with "Not assessed" shown as its hint, so
+  // whatever is entered - a key, or a whole phrase in one change event (paste,
+  // voice typing) - is saved exactly, even when it starts with the seed's letters.
+  it('a phrase entered into an untouched "Not assessed" box is saved exactly as entered', async () => {
     await openExam();
     goTo('Slit lamp');
-    const el = screen.getByLabelText('Right Eye conjunctiva') as HTMLInputElement;
-    el.setSelectionRange(3, 3);
-    fireEvent.focus(el);
-    expect(el.selectionStart).toBe(0);
-    expect(el.selectionEnd).toBe('Not assessed'.length);
-  }, SLOW);
-
-  it('typing next to an unselected "Not assessed" seed stores only the typed finding', async () => {
-    await openExam();
-    goTo('Slit lamp');
-    typeInto('Right Eye conjunctiva', 'Not assessedMild injection');
-    typeInto('Left Eye lids', 'Ptosis' + 'Not assessed');
-    expect(screen.getByLabelText('Right Eye conjunctiva')).toHaveValue('Mild injection');
+    const entered: Record<string, string> = {
+      'Right Eye lids': 'Normal',
+      'Right Eye conjunctiva': 'NAD',
+      'Right Eye cornea': 'Not clear',
+      'Right Eye iris': 'Not able to be assessed',
+      'Left Eye lids': 'scar',
+      'Left Eye cornea': 'Not assessed - undilated',
+    };
+    for (const [label, text] of Object.entries(entered)) {
+      const el = screen.getByLabelText(label) as HTMLInputElement;
+      // What a browser sends when the text lands at the caret of the box's shown text.
+      fireEvent.change(el, { target: { value: text + el.value } });
+      fireEvent.blur(el);
+      expect(el).toHaveValue(text);
+    }
     fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
     await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
     const sl = H.amendTest.mock.calls[0][1].slitLamp;
-    expect(sl.rightEye.conjunctiva).toBe('Mild injection');
-    expect(sl.leftEye.lids).toBe('Ptosis');
+    expect(sl.rightEye.lids).toBe('Normal');
+    expect(sl.rightEye.conjunctiva).toBe('NAD');
+    expect(sl.rightEye.cornea).toBe('Not clear');
+    expect(sl.rightEye.iris).toBe('Not able to be assessed');
+    expect(sl.leftEye.lids).toBe('scar');
+    expect(sl.leftEye.cornea).toBe('Not assessed - undilated');
     expect(sl.leftEye.conjunctiva).toBe('Not assessed');
-  }, SLOW);
-
-  // The likely WebKit outcome when the click lands on the words: caret in the
-  // MIDDLE of the seed. Only the typed text is saved; a deliberate edit of the
-  // words ("Not clear") is the optometrist's own and is kept.
-  it('typing in the middle of an unselected "Not assessed" seed stores only the typed finding', async () => {
-    await openExam();
-    goTo('Slit lamp');
-    const el = typeInto('Right Eye conjunctiva', 'Not asMsessed');
-    expect(el).toHaveValue('M');
-    typeInto('Right Eye conjunctiva', 'Mild injection');
-    typeInto('Left Eye cornea', 'Not c');
-    expect(screen.getByLabelText('Left Eye cornea')).toHaveValue('Not c');
-    typeInto('Left Eye cornea', 'Not clear');
-    fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
-    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
-    const sl = H.amendTest.mock.calls[0][1].slitLamp;
-    expect(sl.rightEye.conjunctiva).toBe('Mild injection');
-    expect(sl.leftEye.cornea).toBe('Not clear');
-    expect(sl.rightEye.cornea).toBe('Not assessed');
+    expect(sl.rightEye.lens).toBe('Not assessed');
   }, SLOW);
 
   it('refuses an impossible power on pause too -- in a banner, and nothing is sent', async () => {

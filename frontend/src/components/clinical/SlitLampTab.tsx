@@ -2,8 +2,9 @@
 // IMS 2.0 - Slit Lamp Tab Component
 // ============================================================================
 
+import { useState } from 'react';
 import { Eye } from 'lucide-react';
-import { NOT_ASSESSED, markSlitLampAllNormal, typedOverSeed } from './eyeTestTypes';
+import { NOT_ASSESSED, markSlitLampAllNormal } from './eyeTestTypes';
 import type { SlitLampData, SlitLampEye } from './eyeTestTypes';
 
 interface SlitLampTabProps {
@@ -18,7 +19,15 @@ function formatSlitLampLabel(key: string): string {
 }
 
 export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
+  // D159: an untouched finding stays "Not assessed" in the draft (so it is saved
+  // and printed as that) but its box is EMPTY with those words as the hint. The
+  // box never holds seed text to type around, so whatever is entered - a key, a
+  // paste, voice typing - is recorded exactly. `typed` keeps a box the optometrist
+  // has typed in showing its real text, even while it spells "Not assessed".
+  const [typed, setTyped] = useState<ReadonlySet<string>>(new Set());
+
   const handleEyeChange = (eye: 'rightEye' | 'leftEye', key: string, value: string) => {
+    setTyped((t) => new Set(t).add(`${eye}.${key}`));
     onChange({
       ...data,
       [eye]: { ...data[eye], [key]: value },
@@ -37,19 +46,22 @@ export function SlitLampTab({ data, onChange }: SlitLampTabProps) {
           <h3 className="font-semibold text-gray-900">{label}</h3>
         </div>
         <div className="space-y-3">
-          {Object.entries(data[eye]).map(([key, value]) => (
+          {Object.entries(data[eye]).map(([key, value]) => {
+            const untouched = value === NOT_ASSESSED && !typed.has(`${eye}.${key}`);
+            return (
             <div key={key} className="flex items-center gap-2">
               <label className="text-sm text-gray-600 w-24 capitalize">{formatSlitLampLabel(key)}</label>
               <input
                 type="text"
-                value={value as string}
+                value={untouched ? '' : (value as string)}
+                placeholder={untouched ? NOT_ASSESSED : undefined}
                 aria-label={`${label} ${formatSlitLampLabel(key)}`}
-                onFocus={(e) => { if (e.target.value === NOT_ASSESSED) e.target.select(); }}
-                onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, typedOverSeed(value as string, e.target.value))}
+                onChange={(e) => handleEyeChange(eye, key as keyof SlitLampEye, e.target.value)}
                 className="input-field flex-1 text-sm"
               />
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     );
