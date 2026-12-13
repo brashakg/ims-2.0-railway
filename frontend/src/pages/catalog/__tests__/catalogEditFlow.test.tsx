@@ -70,9 +70,14 @@ vi.mock('../../../services/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../services/api/client')>()),
   default: http,
 }));
+const catalogSpies = vi.hoisted(() => ({
+  get: vi.fn(),
+  list: vi.fn(),
+  promoteDryRun: vi.fn(),
+}));
 vi.mock('../../../services/api/catalog', () => ({
   CatalogRequestError: class CatalogRequestError extends Error { status = 0; },
-  catalogProductsApi: {},
+  catalogProductsApi: catalogSpies,
   catalogBulkApi: { fixFlags: vi.fn() },
 }));
 vi.mock('../SimilarProductsHint', () => ({ SimilarProductsHint: () => null }));
@@ -84,6 +89,7 @@ vi.mock('../../../constants/gstRuntime', () => ({
 
 import { QuickAddPage } from '../QuickAddPage';
 import { EDIT_QUEUE_KEY, readReviewQueue, writeReviewQueue } from '../reviewQueue';
+import { CatalogRequestError } from '../../../services/api/catalog';
 
 function Where() {
   const l = useLocation();
@@ -122,6 +128,9 @@ beforeEach(() => {
   for (const k of Object.keys(known)) productSpies[k] ??= vi.fn();
   for (const [k, fn] of Object.entries(productSpies)) fn.mockImplementation(known[k] ?? (async () => ({})));
   window.sessionStorage.clear();
+  catalogSpies.get.mockReset();
+  catalogSpies.list.mockReset().mockResolvedValue({ products: [], total: 0 });
+  catalogSpies.promoteDryRun.mockReset().mockResolvedValue({ ok: true, gaps: [], duplicate_warnings: [] });
 });
 
 describe('Save & next from the Catalog list', () => {
@@ -454,5 +463,163 @@ describe('a new product: plain Save lands on the Catalog', () => {
     await waitFor(() => expect(productSpies.createProduct).toHaveBeenCalledTimes(1));
     await sleep(50);
     expect(where()).toBe('/catalog/add');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dec-05 re-audit, residual pass 3 (STORE-B9-01 siblings on this screen)
+// ---------------------------------------------------------------------------
+const down = () => Object.assign(new Error('503'), { response: { status: 503 } });
+const leaveWarning = () => {
+  const ev = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(ev);
+  return ev.defaultPrevented;
+};
+
+describe('a failed read on the walk is never "saved work at risk" or "the end of the list"', () => {
+  it('A saved by Save & next, B read 503: under the panel nothing is unsaved (no leave warning)', async () => {
+    stashQueue(['P-A', 'P-B', 'P-C']);
+    productSpies.getProduct.mockImplementation(async (id: unknown) => {
+      if (id === 'P-B') throw down();
+      return product(String(id));
+    });
+    renderAt('/catalog/add?edit=P-A&from=list');
+    await screen.findByTestId('edit-queue-pos');
+    await sleep(30);
+    fireEvent.change(screen.getByLabelText(/^MRP/), { target: { value: '9990' } });
+    await sleep(30);
+    expect(leaveWarning()).toBe(true); // control: a real unsaved edit still warns
+    fireEvent.click(screen.getByRole('button', { name: /Save & next/ }));
+    await waitFor(() => expect(productSpies.updateProduct).toHaveBeenCalledTimes(1));
+    expect(productSpies.updateProduct.mock.calls[0][0]).toBe('P-A');
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product P-B/);
+    await sleep(30);
+    expect(leaveWarning()).toBe(false);
+    // Healthy again: Try again opens P-B and Save writes P-B (not P-A again).
+    productSpies.getProduct.mockImplementation(async (id: unknown) => product(String(id)));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await screen.findByRole('button', { name: /Save changes/ });
+    await sleep(30);
+    expect(leaveWarning()).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: /Save changes/ }));
+    await waitFor(() => expect(productSpies.updateProduct).toHaveBeenCalledTimes(2));
+    expect(productSpies.updateProduct.mock.calls[1][0]).toBe('P-B');
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+  });
+
+  const stashPaged = () =>
+    writeReviewQueue(
+      { ids: ['P1', 'P2'], index: 0, offset: 0, total: 7, filters: { address: 'sort=name_asc' },
+        list: { path: '/catalog', params: LIST_PARAMS, pageSize: 2 } },
+      EDIT_QUEUE_KEY,
+    );
+
+  it('Skip at the end of the loaded page, next-page read 503: an error, the product and the queue are kept', async () => {
+    stashPaged();
+    productSpies.getProducts.mockRejectedValue(down());
+    renderAt('/catalog/add?edit=P2&from=list');
+    await screen.findByText('Item 2 of 7');
+    await sleep(30);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not load the rest of the list. Try again.'));
+    await sleep(30);
+    expect(toast.info).not.toHaveBeenCalledWith('That was the last product in this list.');
+    expect(where()).toBe('/catalog/add?edit=P2&from=list');
+    expect(readReviewQueue(EDIT_QUEUE_KEY)?.ids).toEqual(['P1', 'P2']);
+    // Healthy again: the same press finds the next product.
+    productSpies.getProducts.mockResolvedValue({ products: [{ product_id: 'P3' }], total_count: 7 });
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(loadedIds()).toEqual(['P2', 'P3']));
+    expect(productSpies.updateProduct).not.toHaveBeenCalled();
+  });
+
+  it('Save & next with the next-page read 503: saved once, stays on the saved product, not "last product"', async () => {
+    stashPaged();
+    productSpies.getProducts.mockRejectedValue(down());
+    renderAt('/catalog/add?edit=P2&from=list');
+    await screen.findByText('Item 2 of 7');
+    await sleep(30);
+    fireEvent.change(screen.getByLabelText(/^MRP/), { target: { value: '9990' } });
+    await sleep(30);
+    fireEvent.click(screen.getByRole('button', { name: /Save & next/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not load the rest of the list. Try again.'));
+    expect(productSpies.updateProduct).toHaveBeenCalledTimes(1);
+    expect(productSpies.updateProduct.mock.calls[0][0]).toBe('P2');
+    expect(toast.info).not.toHaveBeenCalledWith('That was the last product in this list.');
+    // The saved product is read again, so the form is the stored one: no
+    // "unsaved changes" question about work that was saved.
+    await waitFor(() => expect(loadedIds()).toEqual(['P2', 'P2']));
+    await screen.findByRole('button', { name: /Save changes/ });
+    await sleep(30);
+    expect(where()).toBe('/catalog/add?edit=P2&from=list');
+    expect(leaveWarning()).toBe(false);
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+  });
+
+  it('control: a successful empty next page is still the end of the list', async () => {
+    stashPaged();
+    productSpies.getProducts.mockResolvedValue({ products: [], total_count: 2 });
+    renderAt('/catalog/add?edit=P2&from=list');
+    await screen.findByText('Item 2 of 7');
+    await sleep(30);
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith('That was the last product in this list.'));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('the ?review= loader (an imported row opened from the Catalog list)', () => {
+  const IMPORT = {
+    id: 'CAT-1', sku: 'BVI-1', category: 'SUNGLASS', needs_review: true,
+    attributes: { brand_name: 'Ray-Ban', model_no: 'RB4165', colour_code: '601', lens_size: '54' },
+  };
+  const gone = () => Object.assign(new CatalogRequestError('gone'), { status: 404 });
+  const stashReview = (ids: string[]) => writeReviewQueue({ ids, index: 0, total: ids.length });
+
+  it('read 503 on a fresh open: a lasting panel with Try again, no create form, no Save, queue kept', async () => {
+    stashReview(['CAT-1', 'CAT-2']);
+    catalogSpies.get.mockRejectedValue(down());
+    renderAt('/catalog/add?review=CAT-1');
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product CAT-1/);
+    await sleep(30);
+    expect(where()).toBe('/catalog/add?review=CAT-1');
+    expect(readReviewQueue()?.ids).toEqual(['CAT-1', 'CAT-2']);
+    expect(screen.queryByRole('button', { name: /Save product/ })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    await sleep(30);
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    // Healthy again: Try again loads the SAME item into review.
+    catalogSpies.get.mockResolvedValue(IMPORT);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.queryByText(/Could not open product/)).toBeNull());
+    await waitFor(() => expect(catalogSpies.promoteDryRun).toHaveBeenCalledWith('CAT-1'));
+    expect(catalogSpies.get.mock.calls.map((c) => c[0])).toEqual(['CAT-1', 'CAT-1']);
+    expect(where()).toBe('/catalog/add?review=CAT-1');
+    expect(screen.queryByRole('button', { name: /Save product/ })).toBeNull(); // review bar, not create
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+  });
+
+  it('control: a genuine 404 still moves on to the next item of the queue', async () => {
+    stashReview(['CAT-1', 'CAT-2']);
+    catalogSpies.get.mockImplementation(async (id: unknown) => {
+      if (id === 'CAT-1') throw gone();
+      return { ...IMPORT, id: 'CAT-2' };
+    });
+    renderAt('/catalog/add?review=CAT-1');
+    await waitFor(() => expect(where()).toBe('/catalog/add?review=CAT-2'));
+    expect(readReviewQueue()?.ids).toEqual(['CAT-2']);
+    expect(screen.queryByText(/Could not open product/)).toBeNull();
+  });
+
+  it('"Add a new product instead" leaves the panel for a clean create form', async () => {
+    catalogSpies.get.mockRejectedValue(down());
+    renderAt('/catalog/add?review=CAT-1');
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Add a new product instead' }));
+    await screen.findByRole('button', { name: /Save product/ });
+    expect(where()).toBe('/catalog/add');
+    expect(screen.queryByText(/Could not open product/)).toBeNull();
   });
 });

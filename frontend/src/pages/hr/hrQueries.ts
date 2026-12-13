@@ -14,8 +14,10 @@
 //   * both reads were gated on activeStoreId - with no active store the page
 //     fetched NOTHING and showed empty lists  -> `enabled: !!storeId` on both,
 //     even though getLeaves() takes no store.
-//   * each read had its own .catch(() => empty), so a failed load showed an
-//     empty table and no error  -> the queryFn swallows the same way.
+//   * each read USED to have its own .catch(() => empty), so a failed load
+//     showed an empty table and zero counts. No longer: both queryFns throw
+//     (isError), and the layout cards and section pages say so
+//     (HQ-FINAL-HR-01).
 //   * the envelope unwrap was `data?.records || data || []` and then an
 //     Array.isArray guard - a BARE ARRAY response is valid and must survive.
 
@@ -67,13 +69,14 @@ export function unwrapHrList<T>(data: any, key: string): T[] {
   return Array.isArray(list) ? (list as T[]) : [];
 }
 
-/** Today's roster for the active store. Silent-empty on failure, as before. */
+/** Today's roster for the active store. A failed read THROWS (isError) --
+ *  never "Present 0 / No attendance records for today" (HQ-FINAL-HR-01). */
 export function useAttendance(storeId: string | undefined) {
   return useQuery({
     queryKey: ['hr', 'attendance', storeId ?? 'none'] as const,
     enabled: !!storeId,
     queryFn: async () => {
-      const data = await hrApi.getAttendance(storeId as string).catch(() => ({ records: [] }));
+      const data = await hrApi.getAttendance(storeId as string);
       return unwrapHrList<AttendanceRecord>(data, 'records');
     },
   });

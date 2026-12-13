@@ -911,6 +911,7 @@ export function useQuickAddForm() {
       setEditBusy(true);
       let ids = stash.ids;
       let total = stash.total;
+      let listFailed = false;
       if (at + 1 >= ids.length && stash.list) {
         let skip = (stash.offset ?? 0) + ids.length;
         try {
@@ -931,10 +932,21 @@ export function useQuickAddForm() {
             total = Number(res?.total_count ?? res?.total ?? total);
           }
         } catch {
-          /* nothing more known: treated as the end of the list */
+          // A failed read is not the end of the list (STORE-B9-01).
+          listFailed = true;
         }
       }
       const nextId = ids[at + 1];
+      if (!nextId && listFailed) {
+        // Whether a next product exists is unknown: say so, keep the place in
+        // the walk (queue untouched, no navigation) so the same press asks again.
+        toast.error('Could not load the rest of the list. Try again.');
+        if (failedId) setEditLoadError({ id: failedId, notFound: true });
+        // Just saved: reload it, so the form is the stored product (not "unsaved").
+        else if (toList) retryEditLoad();
+        else setEditBusy(false);
+        return;
+      }
       if (!nextId) {
         toast.info('That was the last product in this list.');
         if (toList) navigate(editListAddress(stash, backId));
@@ -959,7 +971,7 @@ export function useQuickAddForm() {
         { replace: true },
       );
     },
-    [navigate, setSearchParams, toast],
+    [navigate, setSearchParams, toast, retryEditLoad],
   );
 
   const advanceEdit = useCallback(
@@ -1249,7 +1261,9 @@ export function useQuickAddForm() {
   // ANY mode (edit, review, a new product) or a photo is still uploading:
   // refresh / tab close, links, menus, the command palette, Back / Forward
   // and a same-page switch to another ?edit= / ?review=.
-  const formUnsaved = editDirty || reviewDirty || createDirty || imagesBusy;
+  // Under the could-not-open panel no form is shown: the last product was
+  // saved or knowingly given up, so nothing on screen is unsaved.
+  const formUnsaved = !editLoadError && (editDirty || reviewDirty || createDirty || imagesBusy);
   useUnsavedGuard(formUnsaved);
   // D89(1): the form's own doors (editLeaveOk above) ask the same question on
   // the same rule -- a new product with typed work or a photo asks too.
@@ -1859,6 +1873,7 @@ export function useQuickAddForm() {
     // Synchronous currency stamp: in-flight save/approve continuations for a
     // PREVIOUS id compare against this and drop themselves.
     reviewIdRef.current = reviewId;
+    setEditLoadError(null);
     if (!reviewId) return;
     let cancelled = false;
     (async () => {
@@ -1919,6 +1934,9 @@ export function useQuickAddForm() {
           toast.error(
             'Could not load this review item — check your connection and try again.'
           );
+          // The same lasting panel as ?edit, with Try again: never a blank
+          // create form with Save enabled at the ?review address (STORE-B9-01).
+          setEditLoadError({ id: reviewId, notFound: false });
           return;
         }
         // Vanished: fall FORWARD to the item now at the same stash index,
@@ -1960,6 +1978,8 @@ export function useQuickAddForm() {
           }
         } catch {
           toast.error('Could not load that review item.');
+          // Gone, and what follows is unknown: not a blank create form.
+          setEditLoadError({ id: reviewId, notFound: true });
         }
       }
     })();
@@ -1967,7 +1987,7 @@ export function useQuickAddForm() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reviewId]);
+  }, [reviewId, editReload]);
 
   // Leaving review mode via the URL (e.g. the sidebar's "Add product" while
   // reviewing removes ?review=): drop back to a fresh create form so review

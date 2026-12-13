@@ -87,6 +87,8 @@ export function HRLayout() {
   const absentCount = attendance.filter(a => a.status === 'ABSENT').length;
   const onLeaveCount = attendance.filter(a => a.status === 'LEAVE').length;
   const pendingLeaves = leaveRequests.filter(l => l.status === 'PENDING').length;
+  // A failed roster read with nothing cached: the counts are unknown, not 0.
+  const attendanceUnknown = attendanceQ.isError && !attendanceQ.data;
 
   // One refresh for the whole module: invalidating 'hr' refetches every ACTIVE
   // query, so the section on screen reloads and nothing it has not mounted does.
@@ -182,7 +184,7 @@ export function HRLayout() {
             </div>
             <div>
               <p className="text-sm text-gray-500">Present Today</p>
-              <p className="text-2xl font-bold text-green-700">{presentCount}</p>
+              <p className="text-2xl font-bold text-green-700">{attendanceUnknown ? '—' : presentCount}</p>
             </div>
           </div>
         </div>
@@ -193,7 +195,7 @@ export function HRLayout() {
             </div>
             <div>
               <p className="text-sm text-gray-500">Absent</p>
-              <p className="text-2xl font-bold text-red-700">{absentCount}</p>
+              <p className="text-2xl font-bold text-red-700">{attendanceUnknown ? '—' : absentCount}</p>
             </div>
           </div>
         </div>
@@ -204,7 +206,7 @@ export function HRLayout() {
             </div>
             <div>
               <p className="text-sm text-gray-500">On Leave</p>
-              <p className="text-2xl font-bold text-blue-700">{onLeaveCount}</p>
+              <p className="text-2xl font-bold text-blue-700">{attendanceUnknown ? '—' : onLeaveCount}</p>
             </div>
           </div>
         </div>

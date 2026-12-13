@@ -19,8 +19,10 @@ Why this is a SEPARATE router (not part of hr.py / payroll.py):
     there is NO ``employee_id`` parameter, so a staff member can only ever read
     their own data. No privilege-escalation surface.
 
-All endpoints are fail-soft: no DB / no records => a valid empty-but-shaped
-payload, never a 500.
+No records => a valid empty-but-shaped payload. A missing database or a failed
+read is a 503 (never zeros the screen would show as "nothing this month"); the
+config-shaped reads (leave policy, payslip list) keep their own documented
+fallbacks.
 """
 
 from api.utils.event_time import utc_now_iso
@@ -108,6 +110,7 @@ def _month_year(month: Optional[int], year: Optional[int]) -> tuple:
 
 _ATTENDANCE_READ_FAILED = "Your attendance could not be loaded just now. Please try again."
 _LEAVES_READ_FAILED = "Your leaves could not be loaded just now. Please try again."
+_COMMISSION_READ_FAILED = "Your commission could not be loaded just now. Please try again."
 
 
 @router.get("/me/attendance")
@@ -445,7 +448,8 @@ async def my_commission(
 
     Computed exactly like /payroll/commission/summary but pinned to the caller:
     revenue of orders they sold * their salary_config commission rate. Self-only.
-    Fail-soft.
+    A missing database or a failed read is a 503, never zeros (which the screen
+    shows as "No sales recorded this month yet.").
     """
     mon, yr = _month_year(month, year)
     caller = _caller_id(current_user)
@@ -457,9 +461,11 @@ async def my_commission(
         "commission_rate_percent": 0.0,
         "commission_amount": 0.0,
     }
-    db = _get_db()
-    if db is None or not caller:
+    if not caller:
         return empty
+    db = _get_db()
+    if db is None:
+        raise HTTPException(status_code=503, detail=_COMMISSION_READ_FAILED)
 
     try:
         # The IST month as naive-UTC bounds (BUG-104) -- computed "exactly
@@ -507,4 +513,4 @@ async def my_commission(
         }
     except Exception as e:
         logger.error("Self commission read failed: %s", e)
-        return empty
+        raise HTTPException(status_code=503, detail=_COMMISSION_READ_FAILED) from e

@@ -20,6 +20,7 @@ import type {
   WalkinTodayResponse,
 } from '../../types';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 const REATTRIBUTE_ROLES = new Set([
   'SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'ACCOUNTANT',
@@ -59,7 +60,6 @@ export function WalkoutsDashboardPage() {
 
   const refresh = useCallback(async () => {
     setLoading(true);
-    setError(null);
     const sid = user?.activeStoreId || undefined;
     try {
       const [ps, tr, br, fu, td] = await Promise.all([
@@ -74,6 +74,8 @@ export function WalkoutsDashboardPage() {
       setBreakdown(br);
       setFuStatus(fu);
       setToday(td);
+      // Cleared only by a good load, so a Retry in flight never flashes zeros.
+      setError(null);
     } catch (e: any) {
       const msg = getErrorMessage(e, 'Failed to load dashboard');
       setError(typeof msg === 'string' ? msg : 'Failed to load dashboard');
@@ -167,12 +169,14 @@ export function WalkoutsDashboardPage() {
         </div>
       )}
 
-      {error && (
-        <div className="card p-4 bg-amber-50 border border-amber-200 text-sm text-amber-800 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4" /> {error}
-        </div>
-      )}
+      {/* A failed read is not "0 walkouts / No data": the figures are hidden,
+          not zeroed, until a load succeeds (STORE-F03). */}
+      <SettingsLoadError
+        message={error ? `${error} The figures are hidden until the dashboard loads - they are not zero.` : null}
+        onRetry={refresh}
+      />
 
+      {!error && (<>
       {/* KPI strip */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <KpiCard
@@ -269,6 +273,7 @@ export function WalkoutsDashboardPage() {
           <div className="text-sm text-gray-500">Loading…</div>
         )}
       </section>
+      </>)}
 
       {/* Manual topup modal */}
       {topupOpen && (

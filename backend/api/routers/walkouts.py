@@ -442,6 +442,25 @@ def _walkout_repo():
     return WalkoutRepository(col)
 
 
+def _strict_walkouts(repo, **kw) -> List[Dict[str, Any]]:
+    """The dashboard / conversion-feed read of walkouts.
+
+    A missing database or a failed read is a 503, never an empty list:
+    counted as zero it shows "Walkouts 0 / No data" on the dashboard and
+    an inflated conversion score on the feed (STORE-F03). The repository
+    default stays fail-soft for its other callers.
+    """
+    if repo is None:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    try:
+        return repo.list_walkouts(strict=True, **kw)
+    except Exception as e:
+        raise HTTPException(
+            status_code=503,
+            detail="Walkouts could not be loaded. Please try again.",
+        ) from e
+
+
 def _resolve_sales_person_name(sales_person_id: str) -> Optional[str]:
     """Look up the user's display name. Returns None if not found."""
     try:
@@ -1736,15 +1755,13 @@ async def dashboard_per_staff(
     store = _resolve_dashboard_store(current_user, store_id)
     walkout_repo = _walkout_repo()
     walkin_repo = get_walkin_counter_repository()
-    if walkout_repo is None:
-        return {"store_id": store, "items": []}
-
     now = ist_today()  # IST business day, not the server's UTC date (BUG-104)
     today = now.isoformat()
     mtd_from = now.replace(day=1).isoformat()
 
     # Walkouts MTD by sales_person (built from list — small N per store).
-    mtd_walkouts = walkout_repo.list_walkouts(
+    mtd_walkouts = _strict_walkouts(
+        walkout_repo,
         store_id=store,
         date_from=mtd_from,
         date_to=today,
@@ -1882,12 +1899,10 @@ async def dashboard_top_reasons(
     """Top primary_walkout_reason values, sorted desc by count."""
     store = _resolve_dashboard_store(current_user, store_id)
     repo = _walkout_repo()
-    if repo is None:
-        return {"store_id": store, "items": []}
-
     today = ist_today()
     date_from = (today - timedelta(days=days - 1)).isoformat()
-    walkouts = repo.list_walkouts(
+    walkouts = _strict_walkouts(
+        repo,
         store_id=store,
         date_from=date_from,
         date_to=today.isoformat(),
@@ -1915,12 +1930,10 @@ async def dashboard_result_breakdown(
     """Counts of DUE / NEGATIVE / CONVERTED / no_result over the last N days."""
     store = _resolve_dashboard_store(current_user, store_id)
     repo = _walkout_repo()
-    if repo is None:
-        return {"store_id": store, "buckets": {}}
-
     today = ist_today()
     date_from = (today - timedelta(days=days - 1)).isoformat()
-    walkouts = repo.list_walkouts(
+    walkouts = _strict_walkouts(
+        repo,
         store_id=store,
         date_from=date_from,
         date_to=today.isoformat(),
@@ -1964,16 +1977,14 @@ async def conversion_feed(
     """
     store = _resolve_dashboard_store(current_user, store_id)
     repo = _walkout_repo()
-    if repo is None:
-        return []
-
     # Default to the IST business day (BUG-104): walkout date_str + the walk-in
     # counter day key are both IST, so the conversion-date filter must be too --
     # at 00:30 IST the UTC default pointed at YESTERDAY's feed.
     target_date = date or _ist_today_str()
 
     # Walkouts logged that day
-    walkouts_today = repo.list_walkouts(
+    walkouts_today = _strict_walkouts(
+        repo,
         store_id=store,
         date_from=target_date,
         date_to=target_date,
@@ -1995,7 +2006,8 @@ async def conversion_feed(
     target_d = _d.fromisoformat(target_date)
     window_from = (target_d - timedelta(days=90)).isoformat()
     window_to = (target_d - timedelta(days=1)).isoformat()
-    prior_window = repo.list_walkouts(
+    prior_window = _strict_walkouts(
+        repo,
         store_id=store,
         date_from=window_from,
         date_to=window_to,
@@ -2068,12 +2080,10 @@ async def dashboard_fu_status(
     `{ fu1: {DONE, PENDING, ...}, fu2: {...}, fu3: {...} }`."""
     store = _resolve_dashboard_store(current_user, store_id)
     repo = _walkout_repo()
-    if repo is None:
-        return {"store_id": store, "fu1": {}, "fu2": {}, "fu3": {}}
-
     today = ist_today()
     date_from = (today - timedelta(days=days - 1)).isoformat()
-    walkouts = repo.list_walkouts(
+    walkouts = _strict_walkouts(
+        repo,
         store_id=store,
         date_from=date_from,
         date_to=today.isoformat(),

@@ -2167,6 +2167,14 @@ async def get_catalog_product(
     """Get a single product with all details"""
     product = _get_catalog_product(product_id)
     if product is None:
+        if _catalog_coll() is None:
+            # No catalogue database: "not in the in-memory fallback" is not
+            # "no such product". A 404 here made the review walk drop the item
+            # from the queue as vanished (STORE-B9-01).
+            raise HTTPException(
+                status_code=503,
+                detail="Product could not be loaded. Please try again.",
+            )
         raise HTTPException(status_code=404, detail="Product not found")
 
     # F35: the one product-cost rule, as on the list and /products.

@@ -237,11 +237,164 @@ def test_list_walkouts_genuine_empty_stays_zero(monkeypatch):
     assert out["items"] == [] and out["total"] == 0
 
 
-def test_walkout_repo_default_stays_fail_soft_for_dashboards():
-    # Dashboards/scorecard keep the historical fail-soft read; only the list
-    # screen opts into strict.
+def test_walkout_repo_default_stays_fail_soft_for_scorecard():
+    # The repository DEFAULT is unchanged (the incentive scorecard reads it and
+    # is fixed in its own lane); the list, dashboard and conversion-feed routes
+    # opt into strict through _strict_walkouts.
     from database.repositories.walkout_repository import WalkoutRepository
 
     repo = WalkoutRepository(_BrokenCollection())
     assert repo.list_walkouts() == []
     assert repo.count_walkouts() == 0
+
+
+# --- residual pass 3: sibling reads of the same rule ---------------------------
+
+def _dashboard_calls(m):
+    """Every route that counts walkouts for the dashboard / conversion feed."""
+    return {
+        "per-staff": lambda: m.dashboard_per_staff(current_user=ADMIN, store_id=None),
+        "top-reasons": lambda: m.dashboard_top_reasons(current_user=ADMIN, store_id=None, limit=10, days=30),
+        "result-breakdown": lambda: m.dashboard_result_breakdown(current_user=ADMIN, store_id=None, days=30),
+        "fu-status": lambda: m.dashboard_fu_status(current_user=ADMIN, store_id=None, days=30),
+        "conversion-feed": lambda: m.conversion_feed(current_user=ADMIN, store_id=None, date=None),
+    }
+
+
+@pytest.mark.parametrize("route", ["per-staff", "top-reasons", "result-breakdown", "fu-status", "conversion-feed"])
+def test_walkout_dashboard_read_error_is_503_not_zero(monkeypatch, route):
+    # STORE-F03 sibling: the dashboard one click from the list counted a failed
+    # read as "Walkouts 0 / No data"; the feed scored it as zero walkouts.
+    from api.routers import walkouts as m
+
+    monkeypatch.setattr(m, "_walkout_collection", lambda: _BrokenCollection())
+    monkeypatch.setattr(m, "get_walkin_counter_repository", lambda: None)
+    _is_503(_dashboard_calls(m)[route]())
+
+
+@pytest.mark.parametrize("route", ["per-staff", "top-reasons", "result-breakdown", "fu-status", "conversion-feed"])
+def test_walkout_dashboard_db_missing_is_503_not_empty(monkeypatch, route):
+    from api.routers import walkouts as m
+
+    monkeypatch.setattr(m, "_walkout_collection", lambda: None)
+    monkeypatch.setattr(m, "get_walkin_counter_repository", lambda: None)
+    _is_503(_dashboard_calls(m)[route]())
+
+
+def test_walkout_dashboard_genuine_empty_stays_200_zero(monkeypatch):
+    from api.routers import walkouts as m
+    from tests.strict_fakes import StrictCollection
+
+    monkeypatch.setattr(m, "_walkout_collection", lambda: StrictCollection("walkouts", []))
+    monkeypatch.setattr(m, "get_walkin_counter_repository", lambda: None)
+    calls = _dashboard_calls(m)
+    assert asyncio.run(calls["per-staff"]())["items"] == []
+    assert asyncio.run(calls["top-reasons"]())["items"] == []
+    rb = asyncio.run(calls["result-breakdown"]())
+    assert rb["total"] == 0
+    assert rb["buckets"] == {"DUE": 0, "NEGATIVE": 0, "CONVERTED": 0, "no_result": 0}
+    fu = asyncio.run(calls["fu-status"]())
+    assert (fu["fu1"], fu["fu2"], fu["fu3"]) == ({}, {}, {})
+    assert asyncio.run(calls["conversion-feed"]()) == []
+
+
+def test_walkout_dashboard_counts_stored_rows(monkeypatch):
+    # Control: the strict read returns the SAME rows the fail-soft one did.
+    from api.routers import walkouts as m
+    from api.utils.ist import ist_today
+    from tests.strict_fakes import StrictCollection
+
+    today = ist_today().isoformat()
+    rows = [
+        {"walkout_id": "W1", "store_id": "S1", "date_str": today, "sales_person_id": "u1",
+         "primary_walkout_reason": "PRICE", "result": "CONVERTED"},
+        {"walkout_id": "W2", "store_id": "S1", "date_str": today, "sales_person_id": "u1",
+         "primary_walkout_reason": "PRICE", "result": None},
+        {"walkout_id": "W3", "store_id": "S2", "date_str": today, "sales_person_id": "u9",
+         "primary_walkout_reason": "COLOR", "result": "DUE"},
+    ]
+    monkeypatch.setattr(m, "_walkout_collection", lambda: StrictCollection("walkouts", rows))
+    calls = _dashboard_calls(m)
+    rb = asyncio.run(calls["result-breakdown"]())
+    assert rb["total"] == 2  # S1 only: the foreign-store row is not counted
+    assert rb["buckets"] == {"DUE": 0, "NEGATIVE": 0, "CONVERTED": 1, "no_result": 1}
+    assert asyncio.run(calls["top-reasons"]())["items"] == [{"reason": "PRICE", "count": 2}]
+
+
+COMMISSION_EMPTY = {"sales_count": 0, "revenue": 0.0, "commission_rate_percent": 0.0, "commission_amount": 0.0}
+
+
+def test_my_commission_db_missing_is_503(monkeypatch):
+    # STORE-B4-01 sibling (same My Work screen): zeros read as "No sales
+    # recorded this month yet."
+    from api.routers import hr_self_service as m
+
+    monkeypatch.setattr(m, "_get_db", lambda: None)
+    _is_503(m.my_commission(month=6, year=2026, current_user=ADMIN))
+
+
+def test_my_commission_query_error_is_503(monkeypatch):
+    from api.routers import hr_self_service as m
+
+    class _Boom:
+        def get_collection(self, _name):
+            raise RuntimeError("mongo timeout")
+
+    monkeypatch.setattr(m, "_get_db", lambda: _Boom())
+    _is_503(m.my_commission(month=6, year=2026, current_user=ADMIN))
+
+
+def test_my_commission_no_caller_is_the_empty_answer_without_a_read(monkeypatch):
+    from api.routers import hr_self_service as m
+
+    monkeypatch.setattr(m, "_get_db", lambda: pytest.fail("read for a caller with no id"))
+    out = asyncio.run(m.my_commission(month=6, year=2026, current_user={"roles": ["SALES_STAFF"]}))
+    assert out == {"month": 6, "year": 2026, **COMMISSION_EMPTY}
+
+
+def test_my_commission_healthy_no_sales_is_200_zero_and_own_sales_only(monkeypatch):
+    from datetime import datetime
+
+    from api.routers import hr_self_service as m
+    from tests.strict_fakes import StrictCollection
+
+    orders = StrictCollection("orders", [])
+    cfg = StrictCollection("salary_config", [{"employee_id": "u-admin", "commission_rate_percent": 2.0}])
+
+    class _DB:
+        def get_collection(self, name):
+            return {"orders": orders, "salary_config": cfg}[name]
+
+    monkeypatch.setattr(m, "_get_db", lambda: _DB())
+    out = asyncio.run(m.my_commission(month=6, year=2026, current_user=ADMIN))
+    assert out == {"month": 6, "year": 2026, **COMMISSION_EMPTY, "commission_rate_percent": 2.0}
+
+    orders.docs.extend([
+        {"order_id": "O1", "store_id": "S1", "status": "DELIVERED", "salesperson_id": "u-admin",
+         "created_at": datetime(2026, 6, 10, 6, 0), "total_amount": 1000.0},
+        {"order_id": "O2", "store_id": "S1", "status": "DELIVERED", "salesperson_id": "u-other",
+         "created_at": datetime(2026, 6, 10, 6, 0), "total_amount": 5000.0},
+    ])
+    out = asyncio.run(m.my_commission(month=6, year=2026, current_user=ADMIN))
+    assert (out["sales_count"], out["revenue"], out["commission_amount"]) == (1, 1000.0, 20.0)
+
+
+def test_catalog_product_read_without_a_collection_is_503_not_404(monkeypatch):
+    # STORE-B9-01 sibling (?review loader): a 404 from the empty in-memory
+    # fallback made the review walk drop the item from the queue as vanished.
+    from api.routers import catalog as m
+
+    monkeypatch.setattr(m, "_catalog_coll", lambda: None)
+    monkeypatch.setattr(m, "CATALOG_PRODUCTS", {})
+    _is_503(m.get_catalog_product(product_id="CAT-NOPE", current_user=ADMIN))
+
+
+def test_catalog_product_genuine_missing_stays_404(monkeypatch):
+    from api.routers import catalog as m
+    from tests.strict_fakes import StrictCollection
+
+    coll = StrictCollection("catalog_products", [])
+    monkeypatch.setattr(m, "_catalog_coll", lambda: coll)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(m.get_catalog_product(product_id="CAT-NOPE", current_user=ADMIN))
+    assert e.value.status_code == 404

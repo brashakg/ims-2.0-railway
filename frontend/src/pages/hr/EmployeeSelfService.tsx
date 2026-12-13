@@ -108,6 +108,10 @@ export function EmployeeSelfService() {
   const [leaves, setLeaves] = useState<MyLeaves | null>(null);
   // STORE-B4-01: the leave read failed -- never "Taken 0 / No leaves".
   const [leavesFailed, setLeavesFailed] = useState(false);
+  // Same rule for the month reads: a failed read is never "Present 0" or
+  // "No sales recorded this month yet."
+  const [attendanceFailed, setAttendanceFailed] = useState(false);
+  const [commissionFailed, setCommissionFailed] = useState(false);
   const [loadingMonth, setLoadingMonth] = useState(false);
   const [loadingStatic, setLoadingStatic] = useState(true);
 
@@ -115,12 +119,16 @@ export function EmployeeSelfService() {
   const loadMonth = useCallback(async () => {
     setLoadingMonth(true);
     try {
+      let attFailed = false;
+      let commFailed = false;
       const [att, comm] = await Promise.all([
-        hrApi.getMyAttendance({ month, year }).catch(() => null),
-        hrApi.getMyCommission({ month, year }).catch(() => null),
+        hrApi.getMyAttendance({ month, year }).catch(() => { attFailed = true; return null; }),
+        hrApi.getMyCommission({ month, year }).catch(() => { commFailed = true; return null; }),
       ]);
       setAttendance(att);
       setCommission(comm);
+      setAttendanceFailed(attFailed);
+      setCommissionFailed(commFailed);
     } finally {
       setLoadingMonth(false);
     }
@@ -329,17 +337,25 @@ export function EmployeeSelfService() {
             <>
               {/* Big tappable stat tiles — 2 cols on phone, 4 on tablet+ */}
               <div className="grid grid-cols-2 tablet:grid-cols-4 gap-2.5">
-                <Stat label="Present" value={att?.present ?? 0} tone="green" />
-                <Stat label="Absent" value={att?.absent ?? 0} tone="red" />
-                <Stat label="Late" value={att?.late ?? 0} tone="amber" />
-                <Stat label="Half Day" value={att?.half_day ?? 0} tone="yellow" />
+                <Stat label="Present" value={attendanceFailed ? '—' : att?.present ?? 0} tone="green" />
+                <Stat label="Absent" value={attendanceFailed ? '—' : att?.absent ?? 0} tone="red" />
+                <Stat label="Late" value={attendanceFailed ? '—' : att?.late ?? 0} tone="amber" />
+                <Stat label="Half Day" value={attendanceFailed ? '—' : att?.half_day ?? 0} tone="yellow" />
               </div>
               <div className="grid grid-cols-2 gap-2.5 mt-2.5">
-                <Stat label="On Leave" value={att?.leave ?? 0} tone="blue" />
-                <Stat label="Week Off" value={att?.week_off ?? 0} tone="gray" />
+                <Stat label="On Leave" value={attendanceFailed ? '—' : att?.leave ?? 0} tone="blue" />
+                <Stat label="Week Off" value={attendanceFailed ? '—' : att?.week_off ?? 0} tone="gray" />
               </div>
 
               {/* Read-only day grid */}
+              {attendanceFailed ? (
+                <div className="mt-3">
+                  <SettingsLoadError
+                    message="Your attendance could not be loaded. The counts are unknown until it loads."
+                    onRetry={loadMonth}
+                  />
+                </div>
+              ) : (
               <div className="mt-4">
                 <p className="text-xs text-gray-400 mb-2">Daily record</p>
                 <div className="grid grid-cols-7 gap-1.5">
@@ -356,6 +372,7 @@ export function EmployeeSelfService() {
                 </div>
                 <Legend />
               </div>
+              )}
             </>
           )}
         </section>
@@ -415,6 +432,11 @@ export function EmployeeSelfService() {
           </h2>
           {loadingMonth ? (
             <CardSpinner />
+          ) : commissionFailed ? (
+            <SettingsLoadError
+              message="Your commission could not be loaded. Sales and commission are unknown until it loads."
+              onRetry={loadMonth}
+            />
           ) : commission && (commission.sales_count > 0 || commission.commission_amount > 0) ? (
             <div>
               <div className="grid grid-cols-2 gap-3">
@@ -648,7 +670,7 @@ const TONES: Record<string, { bg: string; text: string }> = {
   gray: { bg: 'bg-gray-50', text: 'text-gray-700' },
 };
 
-function Stat({ label, value, tone }: { label: string; value: number; tone: keyof typeof TONES }) {
+function Stat({ label, value, tone }: { label: string; value: number | string; tone: keyof typeof TONES }) {
   const t = TONES[tone] || TONES.gray;
   return (
     <div className={`${t.bg} rounded-lg p-3 text-center`}>

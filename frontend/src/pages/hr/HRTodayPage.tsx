@@ -13,6 +13,7 @@ import { Clock, User, MapPin, AlertTriangle, Loader2 } from 'lucide-react';
 import clsx from 'clsx';
 import { useAuth } from '../../context/AuthContext';
 import { useAttendance, type AttendanceStatus } from './hrQueries';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 
 const ATTENDANCE_STATUS_CONFIG: Record<AttendanceStatus, { label: string; class: string }> = {
   PRESENT: { label: 'Present', class: 'bg-green-50 text-green-700' },
@@ -24,10 +25,22 @@ const ATTENDANCE_STATUS_CONFIG: Record<AttendanceStatus, { label: string; class:
 
 export function HRTodayPage() {
   const { user } = useAuth();
-  const { data, isPending } = useAttendance(user?.activeStoreId);
+  const { data, isPending, isError, refetch } = useAttendance(user?.activeStoreId);
   const attendance = data ?? [];
 
   return (
+    <div className="space-y-3">
+    {/* A failed read is said, with Retry -- never "No attendance records for
+        today". Rows from an earlier good read stay, under this notice. */}
+    {isError && (
+      <SettingsLoadError
+        message={data
+          ? "Today's attendance could not be refreshed. The list below may be out of date."
+          : "Today's attendance could not be loaded. This is not an empty list."}
+        onRetry={() => { void refetch(); }}
+      />
+    )}
+    {isError && !data ? null : (
     <div className="card overflow-hidden">
       {isPending ? (
         <div className="flex items-center justify-center py-12">
@@ -106,6 +119,8 @@ export function HRTodayPage() {
           </table>
         </div>
       )}
+    </div>
+    )}
     </div>
   );
 }
