@@ -171,6 +171,8 @@ _MANAGER_2 = {**_MANAGER, "user_id": "mgr-2", "name": "Second Manager"}
     ("no-row-once", 200),     # one ledger insert failed
     ("no-row", 503),          # every ledger insert in the press failed
     ("lost-row-ack", 200),    # the ledger insert landed, its acknowledgement lost
+    ("undo-once", 200),       # the write-off undo failed once (p3f4: run twice, as finish_undo)
+    ("undo", 503),            # the undo failed in both runs
 ])
 def test_a_lift_finishes_in_its_press_or_names_the_press_that_does(inv_env, monkeypatch, fault, first):
     """Residual p3f3. The lift's QUARANTINED -> AVAILABLE row is the one a
@@ -188,6 +190,7 @@ def test_a_lift_finishes_in_its_press_or_names_the_press_that_does(inv_env, monk
     )
     from api.routers.inventory import quarantine as qmod
     from api.services import item_events as ie
+    from api.services import writeoff_itc as wo
 
     db, repo = inv_env["db"], inv_env["stock_repo"]
     inv_env["add_unit"]("Q-LIFT")
@@ -206,6 +209,15 @@ def test_a_lift_finishes_in_its_press_or_names_the_press_that_does(inv_env, monk
                     raise RuntimeError("AutoReconnect: acknowledgement lost")
                 return real(*a, **k)
             m.setattr(repo, "update_if", status_write)
+        elif fault.startswith("undo"):
+            real_undo = wo.undo_writeoff
+
+            def undo(*a, **k):
+                if len(fired) < (1 if fault == "undo-once" else 2):
+                    fired.append(1)
+                    raise RuntimeError("AutoReconnect on a read")
+                return real_undo(*a, **k)
+            m.setattr(wo, "undo_writeoff", undo)
         else:
             real_write = ie.record_post_write_event
 
@@ -224,7 +236,8 @@ def test_a_lift_finishes_in_its_press_or_names_the_press_that_does(inv_env, monk
             with pytest.raises(HTTPException) as exc:
                 _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
             assert exc.value.status_code == 503  # the 5xx whose sentence the screen shows
-            assert exc.value.detail == (qmod.LIFT_UNFINISHED if fault == "no-write" else qmod.LIFT_ROW_UNSAVED)
+            # A plain DEFECTIVE piece had no damage write-off: the undo stop never names one.
+            assert exc.value.detail == (qmod.LIFT_ROW_UNSAVED if fault == "no-row" else qmod.LIFT_UNFINISHED)
 
     def outs():
         return _events(db, "Q-LIFT", "quarantine.out")
@@ -248,7 +261,7 @@ def test_a_lift_finishes_in_its_press_or_names_the_press_that_does(inv_env, monk
     (audit,) = lifted_audits()
     assert audit["user_id"] == lifter
     assert audit["detail"]["lift_reason"] == "mis-quarantine correction"
-    assert audit["detail"].get("finished_by") == ("mgr-2" if fault == "no-row" else None)
+    assert audit["detail"].get("finished_by") == ("mgr-2" if fault in ("no-row", "undo") else None)
     for who in (_MANAGER, _MANAGER_2):
         with pytest.raises(HTTPException) as again:
             _run(lift_quarantine_stock_unit("Q-LIFT", lift, who))

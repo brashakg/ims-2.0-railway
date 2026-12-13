@@ -816,6 +816,171 @@ def test_p3f2_a_set_aside_piece_released_without_its_row_gives_its_sale_cost_bac
     assert _pnl_range("2026-11-01", "2099-12-31") == pnl
 
 
+def _quarantine_world(db, monkeypatch):
+    """The two quarantine doors on the mongomock books, audit rows captured."""
+    from api.routers import inventory as inv
+    from api.routers import item_events as ie_router
+    from api.routers.inventory import quarantine as qmod
+    from database.repositories.product_repository import StockRepository
+
+    repo, audits = StockRepository(db.stock_units), []
+
+    class _Audit:
+        def create(self, doc):
+            audits.append(doc)
+    monkeypatch.setattr(qmod, "get_audit_repository", lambda: _Audit())
+    for mod in (ie_router, inv):
+        monkeypatch.setattr(mod, "_get_db", lambda: db)
+        monkeypatch.setattr(mod, "get_stock_repository", lambda: repo)
+    return inv, ie_router, audits
+
+
+def test_p3f4_a_lift_from_an_older_cycle_never_finishes_another_doors_release(db, monkeypatch):
+    """Residual p3f4. A piece lifted on 1 Oct is sold, then set aside by a
+    customer return on 5 Nov through the ledger door (quarantine_at is not
+    moved). Its item-door RESTOCK loses its quarantine.out row twice (500,
+    "Press Restock again"). A Lift pressed meanwhile is the plain 409: the
+    1 Oct lift is not this cycle's, so it writes no F21 row and no audit
+    row in the old lifter's name. Restock pressed again then finishes its
+    own release once: the sale cost comes back in November. Before: the
+    Lift answered 200, booked the release as a 1 Oct lift by mgr-old, and
+    the RESTOCK could never finish (COGS 500, its cost never given back)."""
+    from fastapi import HTTPException
+
+    from api.services import item_events as ie
+
+    inv, ie_router, audits = _quarantine_world(db, monkeypatch)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    db.returns.insert_one({**_ret("R-X", "2026-11-05T05:00:00+00:00", condition="DAMAGED", applied=False),
+                           "order_id": "O-X", "quarantined_stock_ids": ["U-X"]})
+    db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1", "status": "QUARANTINED",
+                               "barcode": "BC-U-X", "quantity": 1,
+                               "quarantine_at": datetime(2026, 9, 30, 5, 0), "quarantine_generation": "G1",
+                               "quarantine_lifted_at": datetime(2026, 10, 1, 5, 0),
+                               "quarantine_lifted_by": "mgr-old", "quarantine_lift_reason": "old reason"})
+    ie.record_post_write_event(db, event_type=ie.ItemEventType.QUARANTINE_IN, actor_id="return",
+                               stock_id="U-X", from_state="SOLD", to_state="QUARANTINED", store_id="S1",
+                               product_id="P1", source_type="RETURN", source_id="R-X",
+                               at=datetime(2026, 11, 5, 5, 0, tzinfo=timezone.utc))
+
+    def restock():
+        return asyncio.run(ie_router.quarantine_release(
+            "U-X", ie_router.QuarantineReleaseRequest(disposition="RESTOCK"), adm))
+    coll, fired = type(db.stock_units), []
+    real_row = coll.insert_one
+
+    def row(self, doc, *a, **k):
+        if self.name == "item_events" and doc.get("event_type") == "quarantine.out" and len(fired) < 2:
+            fired.append(1)
+            raise RuntimeError("ledger insert failed")
+        return real_row(self, doc, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(coll, "insert_one", row)
+        with pytest.raises(HTTPException) as first:
+            restock()
+    assert (first.value.status_code, len(fired)) == (500, 2) and "Press Restock again" in first.value.detail
+
+    with pytest.raises(HTTPException) as lift:
+        asyncio.run(inv.lift_quarantine_stock_unit("U-X", inv.LiftQuarantineRequest(lift_reason="new reason x"), adm))
+    assert lift.value.status_code == 409 and lift.value.detail["code"] == "not_quarantined"
+    assert list(db.item_events.find({"stock_id": "U-X", "event_type": "quarantine.out"})) == []
+    assert [a for a in audits if a["action"] == "QUARANTINE_LIFTED"] == []
+
+    assert restock()["message"] == "Quarantine released (RESTOCK)"
+    (out,) = db.item_events.find({"stock_id": "U-X", "event_type": "quarantine.out"})
+    assert out["source_type"] != "F21" and out["source_id"].startswith("restock-seq:") and out["actor_id"] == "adm"
+    # The sale's cost in November, back on the RESTOCK's own day (its row:
+    # pressed now), never dated at the old 1 Oct lift.
+    pnl = {rng: (p["cogs"], p["returns_cogs_reversal"]) for rng in (
+        ("2026-10-01", "2026-10-31"), ("2026-11-01", "2026-11-30"), ("2026-11-01", "2099-12-31"))
+        for p in [_pnl_range(*rng)]}
+    assert list(pnl.values()) == [(0.0, 0), (500.0, 0.0), (0.0, 500.0)]
+    assert [a for a in audits if a["action"] == "QUARANTINE_LIFTED"] == []
+
+
+@pytest.mark.parametrize("misses", [1, 2])
+def test_p3f4_a_lift_takes_back_a_standing_write_off_once_even_when_its_undo_fails(db, monkeypatch, misses):
+    """Residual p3f4. A damaged piece re-quarantined whose write-off was not
+    taken back (its GST reversal row and its D162 loss line standing) is
+    lifted. The undo runs twice in the press, as the Quarantine doors'
+    (writeoff_itc.undo_twice): one failure is still a 200. Two answer the
+    503 that names the damage write-off and the Lift re-press -- the piece
+    on sale, no row, no audit row -- and a second manager's press takes the
+    reversal and the loss back once and writes ONE row and ONE audit row in
+    the lifter's name, finished_by set. Before: one failure was a 503 with
+    no row (and on a piece with no write-off it still named one)."""
+    from fastapi import HTTPException
+
+    from api.routers.inventory import quarantine as qmod
+    from api.services import writeoff_itc as wo
+
+    inv, ie_router, audits = _quarantine_world(db, monkeypatch)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    mgr = {"user_id": "mgr-1", "roles": ["STORE_MANAGER"], "store_ids": ["S1"], "active_store_id": "S1"}
+    mgr2 = {**mgr, "user_id": "mgr-2"}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.stock_units.insert_one({"stock_id": "U-D", "product_id": "P1", "store_id": "S1", "status": "AVAILABLE",
+                               "barcode": "BC-U-D", "quantity": 1, "cost_price": 500.0})
+    asyncio.run(inv.quarantine_stock_unit("U-D", inv.QuarantineRequest(reason="DEFECTIVE"), mgr))
+    asyncio.run(ie_router.quarantine_release("U-D", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"), adm))
+    # Its GST reversal (no bill in this world: the row written directly).
+    db.get_collection(wo.COLLECTION).insert_one({
+        "_id": "U-D", "kind": "REVERSAL", "stock_id": "U-D", "product_id": "P1", "store_id": "S1",
+        "pieces": 1, "bill_id": "B1", "gstin": None, "unallocated": True, "entity_id": "E1",
+        "period": "2026-12", "igst": 0.0, "cgst": 12.5, "sgst": 12.5, "share": 1.0, "after_seq": 0})
+    real_undo, runs = wo.undo_writeoff, []
+
+    def undo(*a, **k):
+        runs.append(1)
+        if len(runs) <= limit[0]:
+            raise RuntimeError("AutoReconnect on a read")
+        return real_undo(*a, **k)
+    limit = [99]
+    monkeypatch.setattr(wo, "undo_writeoff", undo)
+    with pytest.raises(HTTPException) as requar:  # re-quarantined, its write-off left standing
+        asyncio.run(inv.quarantine_stock_unit("U-D", inv.QuarantineRequest(reason="DEFECTIVE"), mgr))
+    assert (requar.value.status_code, requar.value.detail) == (503, wo.UNDO_UNFINISHED)
+
+    def standing():
+        losses = list(db.stock_shrinkage.find({"stock_id": "U-D"}))
+        return (db.get_collection(wo.COLLECTION).count_documents({"_id": "U-D"}),
+                sum(1 for r in losses if r.get("source") == "QUARANTINE_DAMAGE"),
+                sum(1 for r in losses if r.get("source") == "QUARANTINE_DAMAGE_UNDONE"))
+    assert standing() == (1, 1, 0)
+
+    def outs():
+        return [r for r in db.item_events.find({"stock_id": "U-D", "event_type": "quarantine.out"})
+                if r.get("source_type") == "F21"]
+
+    def lifted():
+        return [a for a in audits if a["action"] == "QUARANTINE_LIFTED"]
+    lift = inv.LiftQuarantineRequest(lift_reason="mis-quarantine correction")
+    runs.clear()
+    limit[0] = misses
+    if misses == 2:
+        with pytest.raises(HTTPException) as stop:
+            asyncio.run(inv.lift_quarantine_stock_unit("U-D", lift, mgr))
+        assert (stop.value.status_code, stop.value.detail) == (503, qmod.LIFT_UNDO_UNFINISHED)
+        assert db.stock_units.find_one({"stock_id": "U-D"})["status"] == "AVAILABLE"
+        assert (outs(), lifted(), standing()) == ([], [], (1, 1, 0))
+        out = asyncio.run(inv.lift_quarantine_stock_unit("U-D", lift, mgr2))
+    else:
+        out = asyncio.run(inv.lift_quarantine_stock_unit("U-D", lift, mgr))
+    assert out["message"] == "Quarantine lifted" and len(runs) == misses + 1
+    assert standing() == (0, 1, 1)  # reversal deleted, the loss line taken back once
+    (row,) = outs()
+    (audit,) = lifted()
+    assert row["actor_id"] == audit["user_id"] == "mgr-1"
+    assert audit["detail"].get("finished_by") == ("mgr-2" if misses == 2 else None)
+    for who in (mgr, mgr2):
+        with pytest.raises(HTTPException) as again:
+            asyncio.run(inv.lift_quarantine_stock_unit("U-D", lift, who))
+        assert again.value.status_code == 409
+    assert (len(outs()), len(lifted()), standing()) == (1, 1, (0, 1, 1))
+
+
 def test_d162_rr2_a_damage_undone_next_month_leaves_the_damage_month_closed(db, monkeypatch):
     """Residual rr2. The damage month keeps its figures (loss on the Stock
     loss line, sale cost back); the undo month carries the take-back of both

@@ -710,6 +710,23 @@ UNDO_STUCK = ("Quarantined, but part of its damage write-off was not taken back 
               "again will not finish it. Ask the Accountant to check its GST write-off.")
 
 
+def undo_twice(db, unit: dict) -> bool:
+    """undo_writeoff for a door whose move has already saved, run once more
+    when it fails (every step idempotent): a write that landed with its
+    acknowledgement lost is then simply done. False when both runs failed
+    -- the caller's stop names the press that finishes it. Every such door
+    takes it back through here (finish_undo, the lift, the item door's
+    RESTOCK / RTV): one rule."""
+    for attempt in (1, 2):
+        try:
+            undo_writeoff(db, unit)
+            return True
+        except Exception:  # noqa: BLE001
+            logger.error("[WRITEOFF_ITC] %s out of its write-off, NOT taken back (run %s of 2)",
+                         _sid(unit), attempt, exc_info=True)
+    return False
+
+
 def finish_undo(db, unit: dict) -> None:
     """undo_writeoff for a quarantine door, whose move has already saved. A
     failure is a 503 -- a deliberate stop, so the screen shows its sentence
@@ -720,12 +737,8 @@ def finish_undo(db, unit: dict) -> None:
     that landed with its acknowledgement lost is then simply done, never an
     alarm. A state that cannot be read names the re-press too (always safe:
     it finishes the job or answers "already quarantined")."""
-    for attempt in (1, 2):
-        try:
-            return undo_writeoff(db, unit)
-        except Exception:  # noqa: BLE001
-            logger.error("[WRITEOFF_ITC] %s quarantined, its write-off NOT taken back (run %s of 2)",
-                         _sid(unit), attempt, exc_info=True)
+    if undo_twice(db, unit):
+        return
     from fastapi import HTTPException
 
     try:

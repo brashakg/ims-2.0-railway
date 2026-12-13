@@ -479,14 +479,17 @@ def _finish_lift(stock_repo, unit: Dict, current_user: dict):
     presser = current_user.get("user_id")
     actor = unit.get("quarantine_lifted_by") or presser
     reason = unit.get("quarantine_lift_reason")
-    # Back on sale: no write-off reversal may stand for it (services/writeoff_itc).
-    from ...services.writeoff_itc import undo_writeoff
+    # Back on sale: no write-off reversal may stand for it (services/writeoff_itc),
+    # run twice like the Quarantine doors' (undo_twice). Before the row: a
+    # stop here leaves _lift_unrecorded true, so Lift pressed again finishes it.
+    from ...services.writeoff_itc import undo_twice, undo_unfinished
 
-    try:
-        undo_writeoff(db, unit)
-    except Exception:  # noqa: BLE001
-        logger.error("[INVENTORY] %s lifted, write-off not taken back", stock_id, exc_info=True)
-        raise HTTPException(status_code=503, detail=LIFT_UNDO_UNFINISHED)
+    if not undo_twice(db, unit):
+        try:  # name a damage write-off only when the piece had one
+            had = undo_unfinished(db, {**unit, "status": STOCK_STATUS_QUARANTINED})
+        except Exception:  # noqa: BLE001
+            had = False
+        raise HTTPException(status_code=503, detail=LIFT_UNDO_UNFINISHED if had else LIFT_UNFINISHED)
     # E3w: ledger the QUARANTINED -> AVAILABLE release. Not fail-soft: a
     # set-aside customer-returned piece's sale cost comes back on this row
     # (finance customer_return_adjustments).
@@ -544,22 +547,32 @@ def _lift_row(db, unit: Dict, actor, lift_reason, at) -> None:
     raise HTTPException(status_code=503, detail=LIFT_ROW_UNSAVED)
 
 
+def _utc(d):
+    """A stored instant as naive UTC (Mongo hands back naive UTC; a fresh
+    write still carries its zone)."""
+    return d.astimezone(timezone.utc).replace(tzinfo=None) if d.tzinfo else d
+
+
 def _lift_unrecorded(db, unit: Dict) -> bool:
-    """A lift that saved without its ledger row: the piece was lifted this
-    cycle (lifted at or after it was quarantined) and the ledger still ends
-    in QUARANTINED. Read off what is stored."""
-    if db is None or not unit.get("quarantine_lifted_at"):
-        return False
-    q_at, l_at = unit.get("quarantine_at"), unit.get("quarantine_lifted_at")
-    try:
-        if q_at is not None and l_at < q_at:
-            return False
-    except TypeError:
+    """A lift that saved without its ledger row: the ledger still ends in
+    QUARANTINED and the piece was lifted this cycle -- at or after both the
+    PATCH door's quarantine_at and that last row. The row counts because
+    the ledger doors (the item door, a customer return's set-aside) never
+    move quarantine_at: a lift from an older cycle is never this one's.
+    Read off what is stored."""
+    l_at = unit.get("quarantine_lifted_at")
+    if db is None or not l_at:
         return False
     from ...services import item_events as ie
 
     last = ie.unit_history(db, unit.get("stock_id"))[-1:]
-    return bool(last) and last[0].get("to_state") == ie.StockState.QUARANTINED.value
+    if not last or last[0].get("to_state") != ie.StockState.QUARANTINED.value:
+        return False
+    q_at = unit.get("quarantine_at")
+    try:
+        return _utc(last[0]["at"]) <= _utc(l_at) and (q_at is None or _utc(q_at) <= _utc(l_at))
+    except (KeyError, TypeError, AttributeError):
+        return False
 
 
 @router.get("/stock/quarantined")

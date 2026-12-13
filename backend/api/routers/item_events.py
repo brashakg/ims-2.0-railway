@@ -355,7 +355,12 @@ def _release_press(db, unit: dict, req: QuarantineReleaseRequest, current_user: 
         # restored for it when it never saved.
         out["event"] = _finish_damage(db, stock_id, current_user) or ev
     else:
-        writeoff_itc.undo_writeoff(db, unit)
+        if not writeoff_itc.undo_twice(db, unit):  # run twice, as every door that takes one back
+            raise HTTPException(
+                status_code=500,
+                detail=f"Released ({disp}), but part of its damage write-off was not taken back. "
+                       "Ask the Accountant to check its GST write-off.",
+            )
         out["event"] = _finish_release(db, stock_id, target, disp, current_user) or ev
     return out
 
