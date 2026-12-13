@@ -117,3 +117,15 @@ export function dcHardlockMessage(error: unknown): string | null {
     ? detail.message
     : 'No Delivery Challan logged for this lens.';
 }
+
+/**
+ * What a ready-for-pickup notify really did, from the server's whatsapp_status
+ * (SENT | SIMULATED | FAILED | no_phone). One wording for the Workshop board
+ * and the station terminal: only SENT says the customer was notified.
+ */
+export function readyNotifyWording(waStatus?: string | null): { ok: boolean; text: string } {
+  if (waStatus === 'SENT') return { ok: true, text: 'Customer notified via WhatsApp' };
+  if (waStatus === 'SIMULATED') return { ok: true, text: 'Pickup notification logged (dispatch off — not sent live)' };
+  if (waStatus === 'no_phone') return { ok: false, text: 'No customer phone on file — logged only' };
+  return { ok: false, text: 'Notification logged but WhatsApp send failed' };
+}

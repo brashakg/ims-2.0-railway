@@ -437,7 +437,8 @@ async def sync_order_with_job(
     repo = get_order_repository()
     order = repo.find_by_id(order_id) if repo is not None else None
     if not isinstance(order, dict):
-        return {}
+        logger.warning("[ORDERS] job %s -> %s: order %s could not be read", job.get("job_id"), new_status, order_id)
+        return {"order_warning": f"The job is {new_status} but its order {order_id} could not be read - check it on Orders."}
     status = (order.get("status") or "").upper()
     number = order.get("order_number") or order_id
     if new_status == "QC_FAILED":
@@ -465,6 +466,17 @@ async def sync_order_with_job(
         return {
             "order_status": now,
             "order_warning": f"The job failed QC but its order {number} is {now} - check it on Orders.",
+        }
+    if status == "DRAFT":
+        # A zero-advance bill stays DRAFT yet has its job; nothing here may
+        # confirm it (that is a payment's job), so say where to finish it.
+        logger.warning("[ORDERS] job %s -> %s but order %s is still DRAFT", job.get("job_id"), new_status, order_id)
+        return {
+            "order_status": "DRAFT",
+            "order_warning": (
+                f"The job is {new_status} but order {number} is still a draft with no payment: "
+                "take the payment on Orders, then press Mark ready."
+            ),
         }
     try:
         # Built first: a pickup the handover record refuses fails here,

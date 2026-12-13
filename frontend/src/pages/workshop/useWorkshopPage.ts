@@ -19,7 +19,7 @@ import type { LabelModalSpec } from '../../components/labels/LabelPreviewModal';
 import { printJobLabel } from '../../components/labels/printLabel';
 import { resolveStoreIdentity } from '../../components/print/storeIdentity';
 import type { LensFittingFormValue } from '../../components/pos/LensFittingFormModal';
-import { resolveItemPrescriptionId, dcHardlockMessage } from './qcHandover';
+import { resolveItemPrescriptionId, dcHardlockMessage, readyNotifyWording } from './qcHandover';
 import type { EntityLike } from '../../components/print/legalPrimitives';
 import type { Job, LensStatus } from './shared';
 import { isPastDueIst, formatJobDate } from './shared';
@@ -479,16 +479,9 @@ const loadJobs = async () => {
     setNotifyBusy(true);
     try {
       const res = await workshopApi.notifyReady(jobId);
-      const wa = res?.whatsapp_status;
-      if (wa === 'SENT') {
-        toast.success('Customer notified via WhatsApp');
-      } else if (wa === 'SIMULATED') {
-        toast.success('Pickup notification logged (dispatch off — not sent live)');
-      } else if (wa === 'no_phone') {
-        toast.warning('No customer phone on file — logged only');
-      } else {
-        toast.warning('Notification logged but WhatsApp send failed');
-      }
+      const said = readyNotifyWording(res?.whatsapp_status);
+      if (said.ok) toast.success(said.text);
+      else toast.warning(said.text);
       await loadJobs();
     } catch {
       toast.error('Failed to send pickup notification');

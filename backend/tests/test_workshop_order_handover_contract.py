@@ -908,11 +908,14 @@ def test_a_frame_rx_order_with_no_workshop_job_is_never_marked_ready(client, env
     _assert_never_handed_over(client, env)
 
 
-def test_the_safety_net_makes_a_frame_rx_order_its_job_with_the_frame_rx(env):
+def test_the_safety_net_makes_a_frame_rx_order_its_job_with_the_frame_rx(env, monkeypatch):
     """The confirm safety net uses the same rule: the missing job is created,
     carrying the Rx the till stored on the frame line."""
+    from api import dependencies
     from api.routers.orders.workshop import ensure_workshop_job
 
+    monkeypatch.setattr(dependencies, "get_prescription_repository",
+                        lambda: _RxRepo({"rx-1": {"prescription_id": "rx-1", "customer_id": "c-1"}}))
     _seed_jobless(env)
     env["db"].get_collection("orders").update_one(
         {"order_id": "O-1"},
@@ -1061,3 +1064,68 @@ def test_an_unreadable_job_is_a_failed_search_never_nothing_awaiting_collection(
     monkeypatch.setattr(env["jobs"].collection, "find_one", _down)
     r = client.get("/api/v1/orders/pending/delivery", params={"q": "WS-J-1"}, headers=_cashier())
     assert r.status_code == 503, r.text
+
+
+# ---------------------------------------------------------------------------
+# Residual p3f2: an order that cannot follow its job is never silent, and the
+# confirm safety net checks a frame/bill Rx like POST /workshop/jobs does.
+# ---------------------------------------------------------------------------
+
+def test_qc_pass_on_a_zero_advance_draft_order_says_take_the_payment_then_mark_ready(client, env):
+    """A Billing optical sale rung 'Advance only' with no payment stays DRAFT
+    but has its job. QC pass must not read as plain success: the counter cannot
+    find a DRAFT order."""
+    _seed(env, paid=0.0, order_status="DRAFT")
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=true", headers=_bench())
+    assert r.status_code == 200, r.text
+    assert r.json()["order_status"] == "DRAFT"
+    assert "take the payment on Orders, then press Mark ready" in r.json()["order_warning"]
+    assert _job(env)["status"] == "READY"
+    order = _order(env)
+    assert order["status"] == "DRAFT" and order["amount_paid"] == 0.0 and order["payments"] == []
+
+
+def test_qc_pass_whose_order_cannot_be_read_says_so(client, env, monkeypatch):
+    _seed(env)
+    from api.routers.orders import delivery
+
+    monkeypatch.setattr(delivery, "get_order_repository", lambda: None)
+    r = client.post("/api/v1/workshop/jobs/J-1/qc?passed=true", headers=_bench())
+    assert r.status_code == 200, r.text
+    assert "could not be read" in r.json()["order_warning"]
+    assert _job(env)["status"] == "READY"
+    assert _order(env)["status"] == "CONFIRMED"
+
+
+class _RxRepo:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def find_by_id(self, rx_id):
+        return self.rows.get(rx_id)
+
+
+@pytest.mark.parametrize(
+    "rx_id, kept",
+    [("rx-1", True), ("rx-foreign", False), ("rx-missing", False)],
+)
+def test_the_safety_net_checks_a_frame_rx_and_drops_a_refused_one(env, monkeypatch, rx_id, kept):
+    """The till's later POST /workshop/jobs returns this job before its own Rx
+    check, so the safety net checks the frame line's Rx: the order customer's
+    own is kept; another customer's or an unknown one never reaches the bench."""
+    from api import dependencies
+    from api.routers.orders.workshop import ensure_workshop_job
+
+    rows = {"rx-1": {"prescription_id": "rx-1", "customer_id": "c-1"},
+            "rx-foreign": {"prescription_id": "rx-foreign", "customer_id": "c-OTHER"}}
+    monkeypatch.setattr(dependencies, "get_prescription_repository", lambda: _RxRepo(rows))
+    _seed_jobless(env)
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"},
+        {"$set": {"items": [{"item_type": "FRAME", "product_id": "p-f", "quantity": 1,
+                             "unit_price": 3000.0, "prescription_id": rx_id}],
+                  "order_type": "prescription_order"}},
+    )
+    job_id = ensure_workshop_job(_order(env), "u-test", env["jobs"], env["orders"])
+    assert job_id and _order(env)["workshop_job_id"] == job_id
+    assert _job(env, job_id)["prescription_id"] == (rx_id if kept else "")

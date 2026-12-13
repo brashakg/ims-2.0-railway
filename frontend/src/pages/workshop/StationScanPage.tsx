@@ -17,6 +17,7 @@ import { labelsApi } from '../../services/api/labels';
 import type { LabScanResult, StationQueueRow } from '../../services/api/labels';
 import { useAuth } from '../../context/AuthContext';
 import { useNow } from '../../hooks/useNow';
+import { readyNotifyWording } from './qcHandover';
 
 const STATION_LABELS: Record<string, string> = {
   INTAKE: 'Intake',
@@ -185,7 +186,7 @@ export function StationScanPage() {
               <div className="mt-0.5 text-sm text-green-700">
                 Now at {flash.result.station_label}
                 {flash.result.advanced_status ? ` (${flash.result.advanced_status})` : ''}
-                {flash.result.auto_notify ? ' - customer notified' : ''}
+                {flash.result.auto_notify ? ` - ${readyNotifyWording(flash.result.notify?.whatsapp_status).text}` : ''}
               </div>
               {/* A held status move or an order that could not follow the job
                   is NOT plain success: show the server's reason. */}

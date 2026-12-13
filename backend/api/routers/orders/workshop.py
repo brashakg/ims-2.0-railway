@@ -8,6 +8,7 @@ rounding or validation was changed.
 import logging
 from datetime import timedelta
 from typing import Optional, Tuple
+from fastapi import HTTPException
 from database.repositories.workshop_repository import (
     end_job_if_order_cancelled,
     end_jobs_of_cancelled_order,
@@ -187,12 +188,23 @@ def ensure_workshop_job(
         ),
         None,
     )
-    rx_id = (
-        (lens or {}).get("prescription_id")
-        or (frame or {}).get("prescription_id")
-        or order.get("prescription_id")
-        or ""
-    )
+    rx_id = (lens or {}).get("prescription_id") or ""
+    if not rx_id:
+        # Order create checks only a lens line's Rx (rx.py), and the till's
+        # later POST /workshop/jobs returns this job before its own check: so a
+        # frame or bill Rx is checked here, by the same rule. A refused one is
+        # dropped, never raised - the payment has already been taken.
+        rx_id = (frame or {}).get("prescription_id") or order.get("prescription_id") or ""
+        try:
+            from ..workshop.helpers import _verify_job_prescription
+
+            _verify_job_prescription(rx_id, order, current_user or {})
+        except HTTPException as exc:
+            logger.warning(
+                "[ORDERS] order %s: Rx %s not put on its workshop job: %s",
+                order_id, rx_id, exc.detail,
+            )
+            rx_id = ""
     # expected_date: the order's scheduled delivery (YYYY-MM-DD) or +5 days.
     exp = str(order.get("expected_delivery") or "")[:10]
     if not exp:

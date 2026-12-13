@@ -80,6 +80,8 @@ export interface LabScanResult {
   order_status?: string;
   order_warning?: string;
   auto_notify?: boolean;
+  /** The auto-notify's outcome; only whatsapp_status SENT means it left. */
+  notify?: { whatsapp_status?: string };
   stamped_at?: string;
   expected?: string | null;
   got?: string | null;

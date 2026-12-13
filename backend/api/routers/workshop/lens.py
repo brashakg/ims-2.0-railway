@@ -264,15 +264,23 @@ async def _perform_ready_notify(job: dict, actor_id: Optional[str]) -> dict:
                         "notification_id": f"NTF-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:8].upper()}",
                         "notification_type": "workshop_ready",
                         "user_id": actor_id,
-                        "title": "Pickup notification sent",
+                        # Never say sent while nothing left (dispatch off,
+                        # no phone, provider failure): only a SENT WhatsApp.
+                        "title": (
+                            "Pickup notification sent" if wa_status == "SENT"
+                            else "Pickup notification recorded, not sent"
+                        ),
                         "message": (
                             f"Customer notified that job "
                             f"{job.get('job_number') or job_id} is ready for pickup."
+                            if wa_status == "SENT"
+                            else f"Job {job.get('job_number') or job_id} is ready for pickup; "
+                            f"the customer was NOT messaged (WhatsApp: {wa_status})."
                         ),
                         "entity_type": "workshop_job",
                         "entity_id": job_id,
                         "action_url": "/workshop",
-                        "channels": ["WHATSAPP", "IN_APP"],
+                        "channels": ["WHATSAPP", "IN_APP"] if wa_status == "SENT" else ["IN_APP"],
                         "priority": "NORMAL",
                         "status": "SENT",
                         "created_at": now,
