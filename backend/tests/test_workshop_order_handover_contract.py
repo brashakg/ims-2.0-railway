@@ -371,6 +371,62 @@ def test_balance_due_workshop_staff_and_cashier_are_refused_nothing_moves(client
     assert env["spent"]["credit"] == []
 
 
+@pytest.mark.parametrize("who", ["cashier", "manager"])
+def test_lab_station_pickup_with_money_due_says_why_and_where_then_the_counter_delivers_once(client, env, who):
+    # The station door carries no roles/token to the money rule (fail-closed),
+    # so even a manager's PICKUP scan is held: the answer must SAY the handover
+    # was not recorded, that money is due, and where to collect it.
+    _seed(env, paid=1500.0, jobs=(("J-1", "READY"),), order_status="READY")
+    env["jobs"].update("J-1", {"current_station": "DISPATCH"})
+    headers = _cashier() if who == "cashier" else _mgr()
+    r = client.post("/api/v1/workshop/scan", headers=headers, json={"scanned_code": "WS-J-1", "station_code": "PICKUP"})
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True, r.text
+    assert body["status_gate_blocked"] == "PAYMENT_DUE" and body["advanced_status"] is None
+    from api.routers.workshop import SCAN_GATE_MESSAGES
+
+    assert body["message"] != "Scanned in at Front-desk Pickup."
+    assert "NOT handed over" in body["message"]
+    assert SCAN_GATE_MESSAGES["PAYMENT_DUE"] in body["message"]
+    assert "Delivery Counter" in body["message"]
+    job, order = _job(env), _order(env)
+    assert job["status"] == "READY" and not job.get("delivered_at")
+    assert "DELIVERED" not in [h["status"] for h in job.get("status_history") or []]
+    assert order["status"] == "READY" and order["balance_due"] == 1500.0
+    assert [p["amount"] for p in order["payments"]] == [1500.0]
+    assert env["spent"]["credit"] == [] and env["spent"]["consumed"] == []
+
+    # The remedy the message names: the Delivery Counter takes the second 1500
+    # and hands over order and job once - no extra tender, no credit row.
+    r = client.post(
+        "/api/v1/orders/O-1/deliver-with-payment",
+        headers={**_cashier(), "Idempotency-Key": "deliver-after-held-scan"},
+        json={"payment": {"method": "CARD", "amount": 1500}, "handover": {"picked_up_by_name": "Synthetic Pickup"}},
+    )
+    assert r.status_code == 200, r.text
+    order = _order(env)
+    assert order["status"] == "DELIVERED" and order["balance_due"] == 0
+    assert [(p["method"], p["amount"]) for p in order["payments"]] == [("CASH", 1500.0), ("CARD", 1500.0)]
+    assert _job(env)["status"] == "DELIVERED"
+    assert [h["status"] for h in _job(env).get("status_history") or []].count("DELIVERED") == 1
+    assert env["spent"]["credit"] == []
+
+
+def test_lab_station_hold_is_never_reasonless_even_for_a_code_with_no_station_wording(client, env, monkeypatch):
+    # The station door keeps its own short wording per hold code; a code it has
+    # no wording for (a gate added later) must still say the status was held.
+    from api.routers import workshop as wm
+
+    _seed(env, paid=3000.0, jobs=(("J-1", "READY"),), order_status="READY")
+    env["jobs"].update("J-1", {"current_station": "DISPATCH"})
+    monkeypatch.setattr(wm, "evaluate_scan_transition_gate", lambda *a, **k: "A_GATE_ADDED_LATER")
+    r = client.post("/api/v1/workshop/scan", headers=_cashier(), json={"scanned_code": "WS-J-1", "station_code": "PICKUP"})
+    body = r.json()
+    assert body["status_gate_blocked"] == "A_GATE_ADDED_LATER" and body["advanced_status"] is None
+    assert "Status held" in body["message"]
+    assert (_job(env)["status"], _order(env)["status"]) == ("READY", "READY")
+
+
 def test_balance_due_manager_delivers_once_with_one_credit_decision(client, env):
     _seed(env, paid=1500.0, jobs=(("J-1", "READY"),), order_status="READY")
     r = client.patch("/api/v1/workshop/jobs/J-1/status", headers=_mgr(), json={"status": "DELIVERED"})

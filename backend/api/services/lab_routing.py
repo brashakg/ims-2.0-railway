@@ -560,6 +560,8 @@ def advance_lab_station(
                 logger.warning("[LAB_ROUTING] status transition failed: %s", e)
                 gate_block = "STATUS_CHANGED"
 
+    from ..routers.workshop import SCAN_GATE_MESSAGES
+
     _gate_msg = {
         # Covers BOTH patient-facing legs: DISPATCH -> READY (pickup shelf) and
         # PICKUP -> DELIVERED (handover). Do NOT hand the job over on this hold.
@@ -577,7 +579,24 @@ def advance_lab_station(
             " Status not changed: the job moved meanwhile (another door, e.g. the"
             " counter handed it over) or the write failed - refresh before retrying."
         ),
+        # PICKUP -> DELIVERED with money still due. This door carries no roles
+        # and no credit token to the money rule (fail-closed), so even a
+        # manager's scan is held: say the job was NOT handed over, why, and
+        # name the door that can take the money or the credit approval.
+        "PAYMENT_DUE": (
+            " Status held - NOT handed over, do not release the job. "
+            + SCAN_GATE_MESSAGES["PAYMENT_DUE"]
+            + " Do this at the Delivery Counter: this station scan cannot take"
+            " a payment or a credit approval."
+        ),
     }
+    # A hold code with no station wording (a gate added later) still says the
+    # status was held - a hold never reads as a bare "Scanned in".
+    hold_note = ""
+    if gate_block:
+        hold_note = _gate_msg.get(gate_block) or " Status held: " + SCAN_GATE_MESSAGES.get(
+            gate_block, "this job is not ready for that step yet."
+        )
     return {
         "ok": True,
         "job_id": job_id,
@@ -596,7 +615,7 @@ def advance_lab_station(
             and gate_block is None
         ),
         "stamped_at": utc_event_iso(now),
-        "message": f"Scanned in at {STATION_LABELS.get(code, code)}." + _gate_msg.get(gate_block, ""),
+        "message": f"Scanned in at {STATION_LABELS.get(code, code)}." + hold_note,
     }
 
 
