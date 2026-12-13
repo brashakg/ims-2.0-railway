@@ -406,7 +406,7 @@ async def lift_quarantine_stock_unit(
 
 def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user: dict):
     """lift_quarantine_stock_unit's press, under its tail_claim."""
-    stock_id, store_id = unit.get("stock_id"), unit.get("store_id")
+    stock_id = unit.get("stock_id")
     current_status = (unit.get("status") or "").strip().upper()
     # A piece rejected at receiving or on an open supplier return is held by
     # that return -- the ONE check every release door asks.
@@ -416,15 +416,9 @@ def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user
     if held:
         raise HTTPException(status_code=409, detail=held)
     if current_status == "AVAILABLE" and _lift_unrecorded(_get_db(), unit):
-        # Pressed again after a lift whose status write saved but whose
-        # ledger row did not (the 500 says so): finish it, once.
-        from ...services.writeoff_itc import undo_writeoff
-
-        undo_writeoff(_get_db(), unit)
-        _lift_row(_get_db(), unit, current_user.get("user_id"), unit.get("quarantine_lift_reason"),
-                  unit.get("quarantine_lifted_at"))
-        updated = stock_repo.find_by_id(stock_id) or unit
-        return mask_cost({"stock_unit": updated, "message": "Quarantine lifted"}, current_user, "product")
+        # Pressed again after a lift whose status write saved but whose tail
+        # (undo, ledger row, audit row) did not finish (the 500 says so).
+        return _finish_lift(stock_repo, unit, current_user)
     if current_status != STOCK_STATUS_QUARANTINED:
         raise HTTPException(
             status_code=409,
@@ -446,32 +440,68 @@ def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user
 
     if stale_claim_link(_get_db(), unit):
         update["rtv_vendor_id"] = None
-    if not stock_repo.update_if(stock_id, _quarantine_snapshot(unit), update):
+    try:
+        landed = stock_repo.update_if(stock_id, _quarantine_snapshot(unit), update)
+    except Exception:  # noqa: BLE001
+        # The write may have landed with its acknowledgement lost: read it
+        # back (this press holds the tail claim, so no other lift ran) and,
+        # if it did, finish it in this press like the item door's RESTOCK.
+        logger.error("[INVENTORY] %s lift: status write unacknowledged", stock_id, exc_info=True)
+        try:
+            again = stock_repo.read_unit(stock_id)
+        except Exception:  # noqa: BLE001
+            again = None
+        if (again and (again.get("status") or "").upper() == "AVAILABLE"
+                and again.get("quarantine_lifted_by") == actor
+                and again.get("quarantine_lift_reason") == req.lift_reason
+                and _lift_unrecorded(_get_db(), again)):
+            return _finish_lift(stock_repo, again, current_user)
+        raise HTTPException(status_code=503, detail=LIFT_UNFINISHED)
+    if not landed:
         raise _stock_changed()
+    return _finish_lift(stock_repo, {**unit, **update}, current_user)
+
+
+LIFT_UNFINISHED = "The quarantine lift did not finish. Press Lift again to finish it."
+
+
+# The lift's stops are 503s: the one 5xx the screen's client shows the
+# sentence of (any other 5xx on a write reads "reload and check", and a
+# reload drops the lifted piece out of the Quarantine Queue).
+def _finish_lift(stock_repo, unit: Dict, current_user: dict):
+    """A lift's tail once its status write saved, first press or again: the
+    write-off undone, the ledger row, the QUARANTINE_LIFTED audit row -- all
+    attributed to whoever lifted (quarantine_lifted_by), not to a re-presser.
+    The row is written before the audit, so a press that stops short leaves
+    _lift_unrecorded true and Lift pressed again finishes it, once."""
+    db = _get_db()
+    stock_id, store_id = unit.get("stock_id"), unit.get("store_id")
+    presser = current_user.get("user_id")
+    actor = unit.get("quarantine_lifted_by") or presser
+    reason = unit.get("quarantine_lift_reason")
     # Back on sale: no write-off reversal may stand for it (services/writeoff_itc).
     from ...services.writeoff_itc import undo_writeoff
 
-    undo_writeoff(_get_db(), unit)
-
-    _quarantine_audit(
-        "QUARANTINE_LIFTED",
-        stock_id,
-        store_id,
-        actor,
-        {"status": STOCK_STATUS_QUARANTINED},
-        {"status": "AVAILABLE"},
-        {"lift_reason": req.lift_reason},
-    )
-
-    # E3w: ledger the QUARANTINED -> AVAILABLE release (additive, no CAS) so the
-    # two divergent QUARANTINED write-paths both land in item_events. Not
-    # fail-soft: a set-aside customer-returned piece's sale cost comes back
-    # on this row (finance customer_return_adjustments), so a row that did
-    # not save is a 500 naming the press that finishes it.
-    _lift_row(_get_db(), unit, actor, req.lift_reason, now)
-
-    updated = stock_repo.find_by_id(stock_id) or {**unit, **update}
+    try:
+        undo_writeoff(db, unit)
+    except Exception:  # noqa: BLE001
+        logger.error("[INVENTORY] %s lifted, write-off not taken back", stock_id, exc_info=True)
+        raise HTTPException(status_code=503, detail=LIFT_UNDO_UNFINISHED)
+    # E3w: ledger the QUARANTINED -> AVAILABLE release. Not fail-soft: a
+    # set-aside customer-returned piece's sale cost comes back on this row
+    # (finance customer_return_adjustments).
+    _lift_row(db, unit, actor, reason, unit.get("quarantine_lifted_at"))
+    detail = {"lift_reason": reason}
+    if presser != actor:
+        detail["finished_by"] = presser
+    _quarantine_audit("QUARANTINE_LIFTED", stock_id, store_id, actor,
+                      {"status": STOCK_STATUS_QUARANTINED}, {"status": "AVAILABLE"}, detail)
+    updated = stock_repo.find_by_id(stock_id) or unit
     return mask_cost({"stock_unit": updated, "message": "Quarantine lifted"}, current_user, "product")
+
+
+LIFT_ROW_UNSAVED = "Quarantine lifted, but its stock-history row did not save. Press Lift again to finish it."
+LIFT_UNDO_UNFINISHED = "Quarantine lifted, but its damage write-off was not taken back. Press Lift again to finish it."
 
 
 def _lift_key(unit: Dict) -> str:
@@ -482,7 +512,7 @@ def _lift_key(unit: Dict) -> str:
 
 def _lift_row(db, unit: Dict, actor, lift_reason, at) -> None:
     """The lift's QUARANTINED -> AVAILABLE ledger row, written once
-    (item_events.record_once, keyed by _lift_key); raises a 500 that names
+    (item_events.record_once, keyed by _lift_key); raises a 503 that names
     the press that finishes it when it cannot be written."""
     if db is None:
         return
@@ -492,25 +522,26 @@ def _lift_row(db, unit: Dict, actor, lift_reason, at) -> None:
     at = at if isinstance(at, _dt.datetime) else None
     if at is not None and at.tzinfo is None:
         at = at.replace(tzinfo=timezone.utc)  # stored naive UTC
-    if not ie.record_once(
-        db,
-        event_type=ie.ItemEventType.QUARANTINE_OUT,
-        actor_id=actor,
-        stock_id=unit.get("stock_id"),
-        from_state=ie.StockState.QUARANTINED,
-        to_state=ie.StockState.AVAILABLE,
-        store_id=unit.get("store_id"),
-        product_id=unit.get("product_id"),
-        source_type="F21",
-        source_id=_lift_key(unit),
-        payload={"disposition": "RESTOCK", "lift_reason": lift_reason},
-        at=at,
-    ):
-        logger.error("[INVENTORY] %s lifted, ledger row not saved", unit.get("stock_id"))
-        raise HTTPException(
-            status_code=500,
-            detail="Quarantine lifted, but its stock-history row did not save. Press Lift again to finish it.",
-        )
+    # Run twice (the finish_undo pattern): record_once is keyed, so an insert
+    # that landed with its acknowledgement lost is found the second time.
+    for attempt in (1, 2):
+        if ie.record_once(
+            db,
+            event_type=ie.ItemEventType.QUARANTINE_OUT,
+            actor_id=actor,
+            stock_id=unit.get("stock_id"),
+            from_state=ie.StockState.QUARANTINED,
+            to_state=ie.StockState.AVAILABLE,
+            store_id=unit.get("store_id"),
+            product_id=unit.get("product_id"),
+            source_type="F21",
+            source_id=_lift_key(unit),
+            payload={"disposition": "RESTOCK", "lift_reason": lift_reason},
+            at=at,
+        ):
+            return
+        logger.error("[INVENTORY] %s lifted, ledger row not saved (run %s of 2)", unit.get("stock_id"), attempt)
+    raise HTTPException(status_code=503, detail=LIFT_ROW_UNSAVED)
 
 
 def _lift_unrecorded(db, unit: Dict) -> bool:

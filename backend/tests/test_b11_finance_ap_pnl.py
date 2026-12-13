@@ -724,7 +724,7 @@ def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkey
 
 @pytest.mark.parametrize("door, fault", [
     ("restock", "lost-ack"), ("restock", "no-row"), ("restock", "no-row-twice"),
-    ("lift", "lost-ack"), ("lift", "no-row"),
+    ("lift", "lost-ack"), ("lift", "no-row"), ("lift", "no-row-twice"),
 ])
 def test_p3f2_a_set_aside_piece_released_without_its_row_gives_its_sale_cost_back_once(
         db, monkeypatch, door, fault):
@@ -794,17 +794,18 @@ def test_p3f2_a_set_aside_piece_released_without_its_row_gives_its_sale_cost_bac
         m.setattr(coll, "find_one_and_update", move)
         m.setattr(coll, "update_one", upd_one)
         m.setattr(coll, "insert_one", row)
-        for _ in range(3):  # the press, then the press its 500 names, as needed
-            try:
-                out = press()
-                break
-            except (HTTPException, RuntimeError) as exc:
-                assert not isinstance(exc, HTTPException) or exc.status_code == 500, exc
-        else:
-            raise AssertionError("never finished")
+        # One fault: finished in the press itself. Two: a 500 naming the
+        # re-press, which finishes it (residual p3f3: exact answers only).
+        if fault == "no-row-twice":
+            with pytest.raises(HTTPException) as exc:
+                press()
+            assert exc.value.status_code == {"restock": 500, "lift": 503}[door]
+            assert "again to finish it" in exc.value.detail
+        out = press()
     assert fired and db.stock_units.find_one({"stock_id": "U-X"})["status"] == "AVAILABLE"
-    assert out["message"] in ("Quarantine released (RESTOCK)", "Quarantine lifted")
-    assert db.item_events.count_documents({"stock_id": "U-X", "event_type": "quarantine.out"}) == 1
+    assert out["message"] == {"restock": "Quarantine released (RESTOCK)", "lift": "Quarantine lifted"}[door]
+    (row,) = db.item_events.find({"stock_id": "U-X", "event_type": "quarantine.out"})
+    assert row["actor_id"] == "adm"
     pnl = _pnl_range("2026-11-01", "2099-12-31")
     assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == (0.0, 0.0, 500.0)
     books, _reports = _cost_doors(db, monkeypatch)

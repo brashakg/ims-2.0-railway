@@ -123,8 +123,11 @@ export function QuarantineQueue() {
       await inventoryApi.liftQuarantine(stockId, reason.trim());
       toast.success('Quarantine lifted; unit restored to available');
       await load();
-    } catch {
-      toast.error('Could not lift the quarantine');
+    } catch (e) {
+      // The server's sentence when it sent one (a lift that saved but did
+      // not finish names the Lift re-press). No reload: the row and its
+      // Lift button stay on screen so that press can be made.
+      toast.error(getErrorMessage(e, 'Could not lift the quarantine'));
     } finally {
       setBusyId(null);
     }

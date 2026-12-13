@@ -162,19 +162,31 @@ def test_lift_quarantine_unchanged_behavior_and_ledger_row(inv_env):
     assert rows[0]["to_state"] == "AVAILABLE"
 
 
-@pytest.mark.parametrize("fault", ["lost-ack", "no-row"])
-def test_a_lift_whose_row_did_not_save_is_a_500_the_lift_again_finishes_once(inv_env, monkeypatch, fault):
-    """Residual p3f2-r2. The lift's QUARANTINED -> AVAILABLE row is the one a
-    set-aside customer-returned piece's sale cost comes back on, so it is no
-    longer fail-soft: a lift whose status write lost its acknowledgement, or
-    whose row did not save, fails loudly (no-row: a 500 naming the press),
-    and Lift pressed again restores the row ONCE, dated when the piece was
-    lifted. A further press is the plain 409."""
+_MANAGER_2 = {**_MANAGER, "user_id": "mgr-2", "name": "Second Manager"}
+
+
+@pytest.mark.parametrize("fault, first", [
+    ("lost-ack", 200),        # status write landed, acknowledgement lost
+    ("no-write", 503),        # status write raised and did NOT land
+    ("no-row-once", 200),     # one ledger insert failed
+    ("no-row", 503),          # every ledger insert in the press failed
+    ("lost-row-ack", 200),    # the ledger insert landed, its acknowledgement lost
+])
+def test_a_lift_finishes_in_its_press_or_names_the_press_that_does(inv_env, monkeypatch, fault, first):
+    """Residual p3f3. The lift's QUARANTINED -> AVAILABLE row is the one a
+    set-aside customer-returned piece's sale cost comes back on. A lift
+    whose status write lost its acknowledgement, or whose ledger insert
+    failed once, finishes in the SAME press (200). One that cannot finish
+    answers a 503 naming the Lift re-press, which -- pressed by another
+    manager -- finishes it once: one row and one QUARANTINE_LIFTED audit
+    row, both attributed to the manager who lifted, the row dated when the
+    piece was lifted. A further press is the plain 409."""
     from fastapi import HTTPException
     from api.routers.inventory import (
         quarantine_stock_unit, lift_quarantine_stock_unit,
         QuarantineRequest, LiftQuarantineRequest,
     )
+    from api.routers.inventory import quarantine as qmod
     from api.services import item_events as ie
 
     db, repo = inv_env["db"], inv_env["stock_repo"]
@@ -183,36 +195,65 @@ def test_a_lift_whose_row_did_not_save_is_a_500_the_lift_again_finishes_once(inv
     lift = LiftQuarantineRequest(lift_reason="mis-quarantine correction")
     fired = []
     with monkeypatch.context() as m:
-        if fault == "lost-ack":
+        if fault in ("lost-ack", "no-write"):
             real = repo.update_if
 
-            def lost_ack(*a, **k):
-                real(*a, **k)
-                fired.append(1)
-                raise RuntimeError("AutoReconnect: acknowledgement lost")
-            m.setattr(repo, "update_if", lost_ack)
+            def status_write(*a, **k):
+                if not fired:
+                    fired.append(1)
+                    if fault == "lost-ack":
+                        real(*a, **k)
+                    raise RuntimeError("AutoReconnect: acknowledgement lost")
+                return real(*a, **k)
+            m.setattr(repo, "update_if", status_write)
         else:
-            def no_row(*a, **k):
-                fired.append(1)
-                return None
-            m.setattr(ie, "record_post_write_event", no_row)
-        with pytest.raises((HTTPException, RuntimeError)) as exc:
-            _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
-    if fault == "no-row":
-        assert exc.value.status_code == 500 and "Press Lift again" in exc.value.detail
+            real_write = ie.record_post_write_event
+
+            def ledger(*a, **k):
+                if fault == "no-row" or not fired:
+                    fired.append(1)
+                    if fault == "lost-row-ack":
+                        real_write(*a, **k)
+                    return None
+                return real_write(*a, **k)
+            m.setattr(ie, "record_post_write_event", ledger)
+        if first == 200:
+            out = _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
+            assert out["message"] == "Quarantine lifted"
+        else:
+            with pytest.raises(HTTPException) as exc:
+                _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
+            assert exc.value.status_code == 503  # the 5xx whose sentence the screen shows
+            assert exc.value.detail == (qmod.LIFT_UNFINISHED if fault == "no-write" else qmod.LIFT_ROW_UNSAVED)
 
     def outs():
         return _events(db, "Q-LIFT", "quarantine.out")
-    assert fired and repo.find_by_id("Q-LIFT")["status"] == "AVAILABLE" and outs() == []
-    out = _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
-    assert out["message"] == "Quarantine lifted"
+
+    def lifted_audits():
+        return [r for r in db.get_collection("audit_logs").docs if r.get("action") == "QUARANTINE_LIFTED"]
+    assert fired
+    if first == 503:
+        expected_status = "QUARANTINED" if fault == "no-write" else "AVAILABLE"
+        assert repo.find_by_id("Q-LIFT")["status"] == expected_status
+        assert outs() == [] and lifted_audits() == []
+        out = _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER_2))
+        assert out["message"] == "Quarantine lifted"
+    lifter = "mgr-2" if fault == "no-write" else "mgr-1"  # no-write: the second press IS the lift
     (row,) = outs()
     unit = repo.find_by_id("Q-LIFT")
+    assert unit["status"] == "AVAILABLE" and unit["quarantine_lifted_by"] == lifter
     assert (row["from_state"], row["to_state"], row["source_type"]) == ("QUARANTINED", "AVAILABLE", "F21")
+    assert row["actor_id"] == lifter
     assert row["at"] == unit["quarantine_lifted_at"]  # dated when lifted
-    with pytest.raises(HTTPException) as again:
-        _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
-    assert again.value.status_code == 409 and len(outs()) == 1
+    (audit,) = lifted_audits()
+    assert audit["user_id"] == lifter
+    assert audit["detail"]["lift_reason"] == "mis-quarantine correction"
+    assert audit["detail"].get("finished_by") == ("mgr-2" if fault == "no-row" else None)
+    for who in (_MANAGER, _MANAGER_2):
+        with pytest.raises(HTTPException) as again:
+            _run(lift_quarantine_stock_unit("Q-LIFT", lift, who))
+        assert again.value.status_code == 409
+    assert len(outs()) == 1 and len(lifted_audits()) == 1
 
 
 def test_quarantine_legacy_lowercase_status_canonicalised(inv_env):
