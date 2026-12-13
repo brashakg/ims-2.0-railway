@@ -1,7 +1,9 @@
 // The till could not create the workshop job (DEC05-WORKSHOP-01).
 // The warning used to say "add it manually from the Workshop page" - a screen
-// Sales cannot open. It now names who CAN add the job and the door Sales has
-// for the fitting once the job exists.
+// Sales cannot open - and then "the workshop job was not created", which the
+// till cannot know (the server's confirm_and_hand_off may already have made it,
+// and createJob dedups). It now says only that the till could not confirm the
+// job and sends Sales to Orders, with a manager as the fallback.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('../../../services/api', async (importOriginal) => {
@@ -50,9 +52,11 @@ describe('the workshop job could not be created at the till', () => {
     expect(res.ok).toBe(true);
     expect(workshopApi.createJob).toHaveBeenCalledTimes(1);
     expect(res.fittingJobId).toBeUndefined();
-    expect(res.warning).toContain('the workshop job was not created');
-    expect(res.warning).toContain('Ask the workshop or a manager to add it');
+    expect(res.warning).toContain('this till could not confirm the workshop job');
+    expect(res.warning).toContain('open Orders > View the order to check it');
     expect(res.warning).toContain('Orders > View the order > Confirm fitting details');
+    expect(res.warning).toContain('if no job shows there, ask a manager to add it from the Workshop screen');
+    expect(res.warning).not.toMatch(/job was not created/i);
     expect(res.warning).not.toMatch(/manually from the Workshop page/i);
   });
 });

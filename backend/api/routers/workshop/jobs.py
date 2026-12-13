@@ -398,11 +398,21 @@ async def update_fitting_details(
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str, current_user: dict = Depends(get_current_user)):
-    """Get workshop job by ID"""
+    """Get workshop job by ID.
+
+    404 only when the job truly is not there (or not this shop's); a failed read
+    or no database is 503. The Orders fitting action treats 404 as "nothing to
+    confirm" and anything else as "could not check - Try again", so a failed
+    read must never answer 404 (DEC05-WORKSHOP-01)."""
     repo = get_workshop_repository()
 
     if repo is not None:
-        job = repo.find_by_id(job_id)
+        try:
+            job = repo.find_by_id(job_id, strict=True)
+        except Exception as exc:  # noqa: BLE001 -- a failed read is not "not found"
+            raise HTTPException(
+                status_code=503, detail="Could not load this workshop job - try again."
+            ) from exc
         if job is not None:
             # NEW-IDOR-by-id: a workshop job carries customer + medical Rx data;
             # existence-hide one whose store the caller can't access (cross-store
@@ -412,7 +422,7 @@ async def get_job(job_id: str, current_user: dict = Depends(get_current_user)):
             return job_to_frontend(job, current_user)
         raise HTTPException(status_code=404, detail="Workshop job not found")
 
-    return {"id": job_id}
+    raise HTTPException(status_code=503, detail="Could not load this workshop job - try again.")
 
 
 @router.put("/jobs/{job_id}")

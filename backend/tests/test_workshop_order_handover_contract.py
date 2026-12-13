@@ -1066,6 +1066,29 @@ def test_an_unreadable_job_is_a_failed_search_never_nothing_awaiting_collection(
     assert r.status_code == 503, r.text
 
 
+def test_the_fitting_action_job_read_is_503_on_a_failed_read_and_404_only_when_absent(client, env, monkeypatch):
+    """Orders' fitting action (Sales' only fitting door) hides itself on 404
+    and shows "could not check - Try again" on anything else. So GET
+    /workshop/jobs/{id} must never turn a failed job read into 404."""
+    from api.routers import workshop as wm
+
+    _seed(env, jobs=(("J-1", "PENDING"),))
+    sales = _headers("u-sales", ["SALES_STAFF"])
+    assert client.get("/api/v1/workshop/jobs/J-1", headers=sales).status_code == 200
+    assert client.get("/api/v1/workshop/jobs/J-NONE", headers=sales).status_code == 404
+
+    def _down(*a, **k):
+        raise RuntimeError("workshop_jobs unreadable")
+
+    monkeypatch.setattr(env["jobs"].collection, "find_one", _down)
+    r = client.get("/api/v1/workshop/jobs/J-1", headers=sales)
+    assert r.status_code == 503, r.text
+    monkeypatch.setattr(wm, "get_workshop_repository", lambda: None)
+    r = client.get("/api/v1/workshop/jobs/J-1", headers=sales)
+    assert r.status_code == 503, r.text
+    assert "status" not in r.json()
+
+
 # ---------------------------------------------------------------------------
 # Residual p3f2: an order that cannot follow its job is never silent, and the
 # confirm safety net checks a frame/bill Rx like POST /workshop/jobs does.

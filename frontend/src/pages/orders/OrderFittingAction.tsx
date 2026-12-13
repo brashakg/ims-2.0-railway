@@ -37,7 +37,8 @@ export function OrderFittingAction({ jobId }: { jobId?: string | null }) {
       })
       .catch((err: unknown) => {
         // 404: the job is gone or not this shop's - nothing to confirm here,
-        // and a retry could never succeed.
+        // and a retry could never succeed. The server answers 503 (never 404)
+        // when it could not read the job, so that shows the retry.
         if (live && getErrorStatus(err) !== 404) setReadFailed(true);
       });
     return () => {

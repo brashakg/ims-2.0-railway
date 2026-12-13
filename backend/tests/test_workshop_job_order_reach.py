@@ -43,7 +43,7 @@ class _JobRepo:
         self.jobs = {j["job_id"]: dict(j) for j in jobs}
         self.updates = []
 
-    def find_by_id(self, jid):
+    def find_by_id(self, jid, strict=False):  # repo contract: strict raises on a read error
         j = self.jobs.get(jid)
         return dict(j) if j else None
 

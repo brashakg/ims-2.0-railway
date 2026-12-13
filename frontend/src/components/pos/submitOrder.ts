@@ -28,12 +28,15 @@ import { FITTING_DOOR } from '../../pages/orders/handoverRoles';
 // The order body, its lines and THE bill fingerprint live in orderPayload.
 export { mapCategory, orderPayloadOf, billFingerprint, workshopItemsOf } from './orderPayload';
 
-/** The till could not create the workshop job. Sales cannot open the Workshop
- *  screen, so the text names who CAN add the job, and the door Sales has for
- *  the fitting once it exists (DEC05-WORKSHOP-01). */
+/** The till's createJob failed or its reply was lost. That does NOT mean no
+ *  job exists: the first payment on a DRAFT already ran confirm_and_hand_off,
+ *  which creates the job on the server, and createJob dedups. So the text claims
+ *  only what the till knows, and sends Sales to the door it has (Orders), with a
+ *  manager on the Workshop screen as the fallback (DEC05-WORKSHOP-01). */
 export const WORKSHOP_JOB_NOT_CREATED_WARNING =
-  'Order saved, but the workshop job was not created. Ask the workshop or a manager to add it '
-  + `from the Workshop screen. The fitting details are then confirmed from ${FITTING_DOOR}.`;
+  'Order saved, but this till could not confirm the workshop job - open Orders > View the order '
+  + `to check it and confirm the fitting details (${FITTING_DOOR}); if no job shows there, `
+  + 'ask a manager to add it from the Workshop screen.';
 
 export interface SubmitPosOrderResult {
   ok: boolean;

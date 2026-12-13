@@ -71,6 +71,20 @@ describe('Confirm fitting details on Orders', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('a 503 (the server could not read the job) is a failed read: alert and Try again', async () => {
+    // GET /workshop/jobs/{id} answers 503 on a failed job read, never 404, so
+    // this is the server-side failure the 404 rule must not swallow.
+    currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'] };
+    getJob.mockRejectedValueOnce(
+      Object.assign(new Error('Could not load this workshop job - try again.'), { response: { status: 503 } }),
+    );
+    render(<OrderFittingAction jobId="job-1" />);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/could not check/i);
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    await screen.findByRole('button', { name: /confirm fitting details/i });
+    expect(getJob).toHaveBeenCalledTimes(2);
+  });
+
   it('a 404 (job gone or not this shop) shows nothing: no action, no dead retry', async () => {
     currentUser = { id: 'u-s', activeRole: 'SALES_STAFF', roles: ['SALES_STAFF'] };
     getJob.mockRejectedValue(Object.assign(new Error('Not found'), { status: 404 }));

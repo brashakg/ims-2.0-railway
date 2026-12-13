@@ -21,7 +21,7 @@ class _Repo:
     def __init__(self, job):
         self._job = job
 
-    def find_by_id(self, jid):
+    def find_by_id(self, jid, strict=False):  # repo contract: strict raises on a read error
         return self._job if self._job and self._job.get("job_id") == jid else None
 
 

@@ -297,7 +297,7 @@ class _JobRepo:
     def count(self, filters):
         return len(self.docs)
 
-    def find_by_id(self, job_id):
+    def find_by_id(self, job_id, strict=False):  # repo contract: strict raises on a read error
         for d in self.docs:
             if d.get("job_id") == job_id:
                 return dict(d)

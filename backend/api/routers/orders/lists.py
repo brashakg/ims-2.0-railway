@@ -136,18 +136,20 @@ async def list_orders(
 @router.get("/pending/delivery")
 async def get_pending_deliveries(
     store_id: Optional[str] = Query(None),
-    q: Optional[str] = Query(None, description="Order number, customer name or phone"),
+    q: Optional[str] = Query(None, description="Order number, customer name, phone, or an exact workshop job number"),
     current_user: dict = Depends(get_current_user),
 ):
     """The delivery counter's queue: orders waiting to be collected.
 
     SEARCH (owner 2026-09-02: "let users search through customer name and phone
     number too"). The counter could previously only find a job by its number.
-    ``?q=`` searches the SAME queue through ``repo.search_orders`` -- the exact
-    matcher GET /orders/search uses over order_number / customer_name /
-    customer_phone -- and keeps only the rows still awaiting collection. No
-    second matcher, and the "awaiting collection" predicate is
-    DELIVERABLE_STATUSES rather than a re-typed "READY".
+    ``?q=`` searches the SAME queue through ``_search_orders_in_horizon`` --
+    the one search GET /orders/search also uses: ``repo.search_orders`` over
+    order_number / customer_name / customer_phone, plus an EXACT workshop job
+    number resolved to its order (``_order_of_job_number``) -- and keeps only
+    the rows still awaiting collection. No second matcher, and the "awaiting
+    collection" predicate is DELIVERABLE_STATUSES rather than a re-typed
+    "READY".
 
     30-DAY BROWSE HORIZON (owner ruling 2026-09-01; owner 2026-09-02: "let
     users search through 30 days pending delivery data, except admin and
@@ -161,10 +163,16 @@ async def get_pending_deliveries(
 
     Why clamping the queue does not strand work in hand: a pair uncollected for
     40 days is the row staff most need, and both ways of reaching it stay open.
-    Scanning the job card reads GET /orders/{order_id}, a single-record lookup
-    with no window at all; typing the customer's name or number here resolves to
-    ONE customer and lifts the window for THAT customer's own orders (D152)
-    through the SAME ``_search_orders_in_horizon`` GET /orders/search uses. What the
+    Scanning the job card (its barcode is the WS- job number) misses the
+    counter's direct GET /orders/{order_id} read and lands HERE: an exact job
+    number is resolved to its one order by ``_order_of_job_number`` with NO
+    browse window (a single-record lookup, same store rule and same
+    awaiting-collection statuses). For a non-admin, that and the one-customer
+    lift are the only searches that reach past the window: typing the
+    customer's name or number here resolves to ONE customer and lifts the
+    window for THAT customer's own orders (D152), in the same
+    ``_search_orders_in_horizon``. (A direct order-id read, GET
+    /orders/{order_id}, is a single-record lookup with no window.) What the
     horizon removes is the unbounded BROWSE -- scrolling the whole shelf's
     history -- which is the exfiltration surface the rule exists for. ADMIN and
     SUPERADMIN keep the full queue (is_unrestricted).
@@ -351,7 +359,10 @@ async def search_orders(
     store_id: Optional[str] = Query(None),
     current_user: dict = Depends(get_current_user),
 ):
-    """Search orders by number, customer name, or phone"""
+    """Search orders by number, customer name, phone, or an exact workshop job
+    number. Shares ``_search_orders_in_horizon`` with the counter queue: the
+    30-day browse window applies, except an exact job number (no window, any
+    status here) and a query naming one customer (D152)."""
     repo = get_order_repository()
     active_store = _order_shop(store_id, current_user)
 
