@@ -171,7 +171,6 @@ export function PayrollLayout() {
     setAdvances([]);
     setAdvancesLoading(true);
     setAdvancesError(null);
-    setSheetError(null);
     setError(null);
     setNoAccess(null);
     try {
