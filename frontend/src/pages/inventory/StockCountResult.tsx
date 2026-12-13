@@ -140,10 +140,18 @@ export function StockCountResult() {
   const belowFloor = floor != null && (doc.coverage_percentage == null || doc.coverage_percentage < floor);
   const countedZero = lines.filter((l) => l.typed_quantity === 0).length;
 
+  // UXP-10 / D162: the screen's values are the average cost when the count
+  // finished; the write-off posts each piece at the average cost in force when
+  // it is written off (reconcile _product_costs, stuck finish written_off_cost).
+  const VALUE_BASIS =
+    ' Values on this screen are at the average cost when the count finished; the write-off posts each piece ' +
+    'at the average cost on the day it is written off, so the posted figure can differ.';
+
   const writeOff = async (includeNoneFound = false) => {
     if (missing.length > 0 && !window.confirm(
       `Write off ${missing.length} piece${missing.length === 1 ? '' : 's'}? ` +
-        'Only pieces that have not moved since this count are written off; any that were sold or moved drop out.'
+        'Only pieces that have not moved since this count are written off; any that were sold or moved drop out.' +
+        VALUE_BASIS
     )) return;
     // The second, explicit confirmation for styles nobody found any of.
     // Round 2: the coverage is in the question (the server also refuses
@@ -155,7 +163,7 @@ export function StockCountResult() {
       `Counted ${doc.products_counted ?? 0} of ${doc.products_expected ?? 0} styles. ` +
         `Write off ${noneFoundPieces} piece${noneFoundPieces === 1 ? '' : 's'} of ` +
         `${noneFound.length} style${noneFound.length === 1 ? '' : 's'}` +
-        `${showCost ? ` worth ${money(noneFoundValue)} at cost` : ''}?`
+        `${showCost ? ` worth ${money(noneFoundValue)} at cost` : ''}?` + VALUE_BASIS
     )) return;
     setBusy(true);
     try {
@@ -389,7 +397,10 @@ export function StockCountResult() {
                 Not counted: {doc.products_missed ?? 0} style{doc.products_missed === 1 ? '' : 's'}
                 {noneFoundPieces > 0 && `, ${noneFoundPieces} piece${noneFoundPieces === 1 ? '' : 's'} on our books with nothing found`}.
                 {noneFoundPieces > 0 && (belowFloor
-                  ? ` This count covered ${doc.coverage_percentage ?? 'an unknown'}% of the styles, below the ${floor}% floor Superadmin sets: these cannot be written off from it. Count the rest first; the confirmed missing pieces can still be written off on their own.`
+                  ? ` This count covered ${doc.coverage_percentage ?? 'an unknown'}% of the styles, below the ${floor}% floor Superadmin sets: these cannot be written off from it.` +
+                    (canWriteOff
+                      ? ' Count the rest first; the confirmed missing pieces can still be written off on their own.'
+                      : ` The request below still lists them, but the admin can write off only the ${missing.length} confirmed missing piece${missing.length === 1 ? '' : 's'} from this count. Count the rest first.`)
                   : ` Only an admin can write these off, with a second confirmation, and only because the count covered ${floor != null ? `at least ${floor}%` : 'enough'} of the styles (the floor Superadmin sets).`)}
               </li>
             </ul>

@@ -149,9 +149,13 @@ describe('review round 1', () => {
     expect(await screen.findByText(/None found \(1 style, 1 pieces\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByText(/pieces of styles with nothing found/));
     expect(confirm).toHaveBeenCalledTimes(2);
+    const BASIS = ' Values on this screen are at the average cost when the count finished; the write-off posts each piece ' +
+      'at the average cost on the day it is written off, so the posted figure can differ.';
     expect(String(confirm.mock.calls[1][0])).toBe(
-      'Counted 46 of 48 styles. Write off 1 piece of 1 style worth ₹1,200 at cost?'
+      'Counted 46 of 48 styles. Write off 1 piece of 1 style worth ₹1,200 at cost?' + BASIS
     );
+    // UXP-10 / D162: the first confirmation names the valuation basis too.
+    expect(String(confirm.mock.calls[0][0])).toMatch(/average cost when the count finished.*average cost on the day it is written off/);
     expect(box.reconcile).not.toHaveBeenCalled();
     confirm.mockReturnValueOnce(true).mockReturnValueOnce(true);
     fireEvent.click(screen.getByText(/pieces of styles with nothing found/));
@@ -206,5 +210,23 @@ describe('review round 1', () => {
     expect(summary).toHaveTextContent(/the confirmed missing pieces can still be written off on their own/);
     expect(screen.getByText(/pieces of styles with nothing found/).closest('button')).toBeDisabled();
     expect(screen.getByRole('button', { name: /Write off these 1 piece$/ })).toBeEnabled();
+  });
+
+  it('UXP-10: a store manager below the floor is told the request still lists the none-found pieces, and what the admin can write off', async () => {
+    auth.role = 'STORE_MANAGER';
+    box.doc = {
+      ...DOC, coverage_percentage: 50, products_counted: 24, products_expected: 48, products_missed: 24,
+      write_off_allowed: true, none_found_min_coverage_pct: 90,
+      none_found: [{ product_id: 'P9', product_name: 'Carrera 5003', sku: 'C5003',
+        missing_units: [{ unit_id: 'u9', barcode: 'BV00000NF001' }] }],
+    };
+    renderAt();
+    const summary = await screen.findByTestId('count-request-summary');
+    expect(summary).toHaveTextContent(
+      'This count covered 50% of the styles, below the 90% floor Superadmin sets: these cannot be written off from it. ' +
+        'The request below still lists them, but the admin can write off only the 1 confirmed missing piece from this count. Count the rest first.');
+    expect(summary).not.toHaveTextContent(/can still be written off on their own/);
+    // The request (backend count, S1) is unchanged: it still carries both.
+    expect(screen.getByText('Send 2 pieces to admin for write-off')).toBeInTheDocument();
   });
 });

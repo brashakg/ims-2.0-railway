@@ -11,7 +11,7 @@ import { AlertCircle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { vendorsApi } from '../../services/api/inventory';
 import { useToast } from '../../context/ToastContext';
 import { PurchaseStatusChip } from '../../components/purchase/PurchaseStatusChip';
-import { heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
+import { ACCOUNTS_ACCEPTED_ONLY, acceptOrReadBack, heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
 import { DraftReturnNote } from './DraftReturnNote';
 
 interface WaitingRow {
@@ -44,7 +44,9 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
   const [failed, setFailed] = useState(false);
   // UXP-08: a receipt finished here that rejected pieces keeps its draft
   // supplier return(s) on screen (a toast alone has no link and fades).
-  const [handoff, setHandoff] = useState<{ grnNumber: string; returnIds: string[] } | null>(null);
+  const [handoff, setHandoff] = useState<
+    { grnNumber: string; units: number; quarantined: number; already: boolean; returnIds: string[] } | null
+  >(null);
 
   const load = useCallback(async () => {
     try {
@@ -100,7 +102,7 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
 
   const accept = (g: WaitingRow) =>
     run(g.grn_id, async () => {
-      const res = await vendorsApi.acceptGRN(g.grn_id);
+      const res = await acceptOrReadBack(g.grn_id, vendorsApi.acceptGRN, vendorsApi.getGRN);
       if (res?.status_flip_failed) {
         // Pieces are on the shelf but the receipt did not advance: never a
         // success. Pressing "Add to stock" again finishes it (counted once).
@@ -112,7 +114,13 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
       }
       reportGrnAccept(toast, g.grn_number, res);
       setHandoff((res?.quarantined_units ?? 0) > 0
-        ? { grnNumber: g.grn_number, returnIds: Array.isArray(res?.rejection_return_ids) ? res.rejection_return_ids.map(String) : [] }
+        ? {
+            grnNumber: g.grn_number,
+            units: Number(res.units_added ?? 0),
+            quarantined: Number(res.quarantined_units ?? 0),
+            already: !!res.already_accepted,
+            returnIds: Array.isArray(res?.rejection_return_ids) ? res.rejection_return_ids.map(String) : [],
+          }
         : null);
       onAccepted(g.grn_id, g.grn_number);
     }, `Failed to accept GRN ${g.grn_number}`);
@@ -161,7 +169,14 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
   }
   const handoffNote = handoff && (
     <div className="card mb-4" style={{ padding: 16 }} data-testid="receipt-handoff">
-      <p className="text-sm font-medium">{handoff.grnNumber}: rejected pieces are in quarantine.</p>
+      <p className="text-sm font-medium">
+        {handoff.grnNumber}:{' '}
+        {handoff.already
+          ? `already in stock (an earlier press finished it): ${handoff.units} accepted piece${handoff.units === 1 ? '' : 's'}`
+          : `${handoff.units} accepted piece${handoff.units === 1 ? '' : 's'} added to stock by this press`}
+        ; {handoff.quarantined} rejected piece{handoff.quarantined === 1 ? '' : 's'} in quarantine.
+      </p>
+      <p className="text-sm" style={{ color: 'var(--ink-2)' }}>{ACCOUNTS_ACCEPTED_ONLY}</p>
       <DraftReturnNote returnIds={handoff.returnIds} />
     </div>
   );

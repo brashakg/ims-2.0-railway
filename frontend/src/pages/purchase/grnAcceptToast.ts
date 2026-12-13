@@ -16,6 +16,10 @@ export const DRAFT_RETURN_NOT_CREDIT =
   'A draft return is not a posted credit and records no money. Next, on Vendor Returns, confirm replacement ' +
   'or credit; Accounts price it before any note is issued.';
 
+/** UXP-08: the accepted-only bill step, named on every accept door. */
+export const ACCOUNTS_ACCEPTED_ONLY =
+  "Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.";
+
 export interface GrnAcceptResult {
   units_added?: number;
   quarantined_units?: number;
@@ -23,6 +27,44 @@ export interface GrnAcceptResult {
   po_status?: string | null;
   grn_status?: string;
   unresolved_lines?: unknown[];
+  /** Set by acceptOrReadBack: an earlier press finished this receipt. */
+  already_accepted?: boolean;
+  total_accepted?: number;
+  total_rejected?: number;
+}
+
+/** UXP-08 lost acknowledgement: an accept whose reply never arrived, pressed
+ *  again, is refused ("GRN is not pending") although the first press finished.
+ *  On any failed accept, read the receipt back: ACCEPTED means an earlier press
+ *  went through (accept advances the status only after the rejected pieces and
+ *  their draft returns are recorded), so report what it stored -- the same
+ *  draft return ids -- instead of an error. Anything else is the real failure. */
+export async function acceptOrReadBack(
+  grnId: string,
+  accept: (id: string) => Promise<GrnAcceptResult & Record<string, unknown>>,
+  read: (id: string) => Promise<Record<string, unknown>>,
+): Promise<GrnAcceptResult & Record<string, unknown>> {
+  try {
+    return await accept(grnId);
+  } catch (err) {
+    let grn: Record<string, unknown> | null = null;
+    try {
+      grn = await read(grnId);
+    } catch {
+      throw err;
+    }
+    if (grn?.status !== 'ACCEPTED') throw err;
+    return {
+      ...grn,
+      grn_status: 'ACCEPTED',
+      po_status: null,
+      // A counter role's receipt view carries totals only (mask_receipt).
+      units_added: Number(grn.units_added ?? grn.total_accepted ?? 0),
+      quarantined_units: Number(grn.quarantined_units ?? grn.total_rejected ?? 0),
+      rejection_return_ids: Array.isArray(grn.rejection_return_ids) ? grn.rejection_return_ids.map(String) : [],
+      already_accepted: true,
+    };
+  }
 }
 
 interface ToastLike {
@@ -41,6 +83,10 @@ export function reportGrnAccept(
   const quarantineSummary = rejected > 0
     ? ` · ${rejected} rejected unit(s) quarantined on a draft supplier return (not a posted credit)`
     : '';
+  if (res?.already_accepted) {
+    toast.success(`GRN ${grnNumber} was already added to stock by an earlier press; nothing was added twice` + quarantineSummary);
+    return;
+  }
   if (res?.grn_status === 'PARTIALLY_ACCEPTED') {
     const held = heldLinesSummary(res.unresolved_lines);
     toast.warning(

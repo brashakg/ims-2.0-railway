@@ -28,7 +28,7 @@ import { istDayString } from '../../utils/datetime';
 import { getErrorDetail, getErrorMessage } from '../../utils/errorHandler';
 import { AttachmentZone } from './AttachmentZone';
 import { SupplierFormModal } from './SupplierFormModal';
-import { heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
+import { ACCOUNTS_ACCEPTED_ONLY, acceptOrReadBack, heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
 import { DraftReturnNote } from './DraftReturnNote';
 import {
   creditClosed,
@@ -494,7 +494,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
       const grnNumber = String(created?.grn_number || '');
       let acc: Record<string, unknown> | null = null;
       try {
-        acc = await vendorsApi.acceptGRN(grnId);
+        acc = await acceptOrReadBack(grnId, vendorsApi.acceptGRN, vendorsApi.getGRN);
       } catch (err) {
         onSaved();
         setStage({
@@ -533,7 +533,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               ? 'Sent to accounts: a task to book this bill (GST credit only from a GST-registered dealer).'
               : kind === 'DELIVERY_CHALLAN'
                 ? "Accounts match the vendor's invoice to this challan when it arrives."
-                : "Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.",
+                : ACCOUNTS_ACCEPTED_ONLY,
           creditLines: creditLines(),
           returnIds: Array.isArray(acc?.rejection_return_ids) ? (acc?.rejection_return_ids as unknown[]).map(String) : [],
         },

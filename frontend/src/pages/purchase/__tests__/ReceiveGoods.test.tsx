@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   getVendors: vi.fn(),
   createGRN: vi.fn(),
   acceptGRN: vi.fn(),
+  getGRN: vi.fn(),
   voidGRN: vi.fn(),
   dropOverOrder: vi.fn(),
   getVendor: vi.fn(),
@@ -317,6 +318,31 @@ describe('a damaged piece, inline on its row', () => {
     expect(draft).not.toHaveTextContent(/owes/);
     // No count in the money instruction: units_added is this attempt only.
     expect(screen.getByText("Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.")).toBeInTheDocument();
+  });
+
+  it('UXP-08 lost acknowledgement: the accept reply is lost, the receipt reads back ACCEPTED, and the success still links the same draft return', async () => {
+    api.acceptGRN.mockRejectedValueOnce(new Error('Network Error'));
+    api.getGRN.mockResolvedValueOnce({ grn_id: 'G-NEW', status: 'ACCEPTED', units_added: 3, quarantined_units: 1, rejection_return_ids: ['VR-GRN-G-NEW-0'] });
+    await openPO();
+    fireEvent.click(screen.getByRole('button', { name: /Everything arrived as ordered/ }));
+    fireEvent.change(screen.getByLabelText('Damaged on line 1'), { target: { value: '1' } });
+    await attachBill();
+    fireEvent.change(screen.getByLabelText('What is wrong on line 1'), { target: { value: 'Scratched lens' } });
+    fireEvent.click(screen.getByLabelText('Credit (order line closes short)'));
+    cockpit.uploadDoc.mockResolvedValueOnce({ file_id: 'F-DMG', filename: 'dmg.jpg', mime: 'image/jpeg', size: 900, persisted: true });
+    fireEvent.change(screen.getByLabelText('Photo of the damaged piece on line 1'), {
+      target: { files: [new File(['jpg'], 'dmg.jpg', { type: 'image/jpeg' })] },
+    });
+    await screen.findByText('Photo attached');
+    fireEvent.click(receiveBtn());
+    await screen.findByText('Received and put on the shelf.');
+    expect(api.getGRN).toHaveBeenCalledWith('G-NEW');
+    expect(screen.queryByText(/NOT on the shelf yet/)).toBeNull();
+    expect(screen.getByText(/1 to quarantine, with a draft debit note for accounts/)).toBeInTheDocument();
+    const draft = screen.getByTestId('receipt-draft-return');
+    expect(within(draft).getByRole('link', { name: 'VR-GRN-G-NEW-0' })).toHaveAttribute(
+      'href', '/purchase/vendor-returns?return_id=VR-GRN-G-NEW-0');
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/already added to stock by an earlier press; nothing was added twice/));
   });
 
   it('prints the red DO NOT SHELVE label for the quarantined piece through the one quarantine-label door', async () => {

@@ -403,3 +403,40 @@ def test_uxp08_the_returned_draft_id_is_stored_and_opens_for_own_store_only(app_
     other = app_world["as_"](foreign).get(f"/vendor-returns/{ids[0]}")
     assert other.status_code == 404, other.text
     assert ids[0] not in other.text and STORE not in other.text
+
+
+def test_uxp08_lost_ack_retry_reads_back_the_same_draft_ids(app_world):
+    """UXP-08 lost acknowledgement: the first accept finished but its reply was
+    lost. The retry is refused ("GRN is not pending"); the receipt read-back
+    the screen then makes (GET /vendors/grn/{id}) is ACCEPTED and carries the
+    same draft return ids, so the screen still links them."""
+    receipt(app_world)
+    first = post(app_world)
+    assert first.status_code == 200, first.text
+    ids = first.json()["rejection_return_ids"]
+    retry = post(app_world)
+    assert retry.status_code == 400 and "not pending" in retry.text
+    back = app_world["as_"](MANAGER).get("/vendors/grn/GRN-A08")
+    assert back.status_code == 200, back.text
+    body = back.json()
+    assert body["status"] == "ACCEPTED"
+    assert body["rejection_return_ids"] == ids and body["quarantined_units"] == 1
+    assert app_world["db"].vendor_returns.count_documents({}) == 1
+
+
+def test_uxp08_partially_accepted_reaccept_returns_the_same_draft_ids(app_world):
+    """A PARTIALLY_ACCEPTED receipt pressed again (a lost reply, or after
+    "Catalog now") hands back the SAME draft return ids and mints no second
+    quarantine piece or draft."""
+    db = app_world["db"]
+    receipt(app_world)
+    first = post(app_world)
+    assert first.status_code == 200, first.text
+    ids = first.json()["rejection_return_ids"]
+    db.grns.update_one({"grn_id": "GRN-A08"}, {"$set": {"status": "PARTIALLY_ACCEPTED"}})
+    again = post(app_world)
+    assert again.status_code == 200, again.text
+    assert again.json()["rejection_return_ids"] == ids
+    assert again.json()["quarantined_units"] == 1
+    assert db.vendor_returns.count_documents({}) == 1
+    assert db.stock_units.count_documents({"status": "QUARANTINED"}) == 1

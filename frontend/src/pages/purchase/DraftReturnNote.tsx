@@ -6,6 +6,10 @@ import { DRAFT_RETURN_NOT_CREDIT } from './grnAcceptToast';
 export function DraftReturnNote({ returnIds }: { returnIds: string[] }) {
   return (
     <p className="text-sm" style={{ color: 'var(--ink-3)' }} data-testid="receipt-draft-return">
+      {returnIds.length === 0 && (
+        // A counter role's receipt read-back carries no return ids.
+        <>The draft supplier return is on <Link className="underline" to="/purchase/vendor-returns">Vendor Returns</Link>.{' '}</>
+      )}
       {returnIds.length > 0 && (
         <>
           Draft supplier return{returnIds.length === 1 ? '' : 's'}:{' '}
