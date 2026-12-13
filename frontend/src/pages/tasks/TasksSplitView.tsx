@@ -443,6 +443,7 @@ function TaskDetailPanel({
       onSaved(task);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to add note'));
+      onSaved(task); // may have landed (TASK-COMPLETE-ACK): show the stored task
     }
   };
 
@@ -453,6 +454,7 @@ function TaskDetailPanel({
       onSaved(task);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to update task'));
+      onSaved(task); // may have landed (TASK-COMPLETE-ACK): show the stored task
     }
   };
 
@@ -466,6 +468,7 @@ function TaskDetailPanel({
       onSaved(task);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to reassign task'));
+      onSaved(task); // may have landed (TASK-COMPLETE-ACK): show the stored task
     }
   };
 

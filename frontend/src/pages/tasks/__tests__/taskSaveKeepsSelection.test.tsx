@@ -139,6 +139,42 @@ describe('a save on the task panel keeps that task selected', () => {
     expect(api.completeTask).toHaveBeenCalledTimes(1);
   });
 
+  // TASK-COMPLETE-ACK on the other saves: a note, Start or Reassign that landed
+  // while its answer was lost re-reads the same task, so the stored change
+  // shows and a second press (extra history) is not invited.
+  const lost = (patch: Record<string, any>) => async () => {
+    set(patch);
+    throw Object.assign(new Error('x'), { response: { status: 503, data: { detail: D147 } } });
+  };
+  it('a note whose answer was lost: the stored note shows', async () => {
+    api.updateTask.mockImplementation(lost({ notes_log: [note('landed note')] }));
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('landed note');
+    await open('OPEN');
+    fireEvent.click(screen.getByRole('button', { name: /Add note/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(D147));
+    expect(await screen.findByText('landed note')).toBeInTheDocument();
+    expect(heading()).toBe('Check the window');
+  });
+
+  it('a Start whose answer was lost: the Start button goes', async () => {
+    api.updateTask.mockImplementation(lost({ status: 'IN_PROGRESS' }));
+    await open('OPEN');
+    fireEvent.click(screen.getByRole('button', { name: /Start/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(D147));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Start/ })).toBeNull());
+    expect(heading()).toBe('Check the window');
+  });
+
+  it('a Reassign whose answer was lost: the new owner shows', async () => {
+    api.reassignTask.mockImplementation(lost({ assigned_to: 'u-2', assigned_to_name: 'New Owner' }));
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('u-2').mockReturnValueOnce('');
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: /Reassign/ }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(D147));
+    expect(await screen.findByText('New Owner (current)')).toBeInTheDocument();
+    expect(heading()).toBe('Check the window');
+  });
+
   it('a deliberate filter change afterwards is respected: the kept task goes', async () => {
     api.updateTask.mockImplementation(async () => { set({ status: 'IN_PROGRESS' }); });
     await open('OPEN');
