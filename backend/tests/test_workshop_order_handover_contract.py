@@ -1153,12 +1153,25 @@ def test_qc_pass_whose_order_cannot_be_read_says_so(client, env, monkeypatch):
     assert _order(env)["status"] == "CONFIRMED"
 
 
-class _RxRepo:
-    def __init__(self, rows):
-        self.rows = rows
+def _rx_repo(env):
+    """The REAL PrescriptionRepository over the same strict in-memory db (no
+    fake: a fake that never raises hides the repo's swallow-to-None read)."""
+    from database.repositories.prescription_repository import PrescriptionRepository
 
-    def find_by_id(self, rx_id):
-        return self.rows.get(rx_id)
+    coll = env["db"].get_collection("prescriptions")
+    for rid, cust in (("rx-1", "c-1"), ("rx-foreign", "c-OTHER")):
+        coll.insert_one({"prescription_id": rid, "customer_id": cust})
+    return PrescriptionRepository(coll)
+
+
+def _frame_rx_order(env, rx_id):
+    _seed_jobless(env)
+    env["db"].get_collection("orders").update_one(
+        {"order_id": "O-1"},
+        {"$set": {"items": [{"item_type": "FRAME", "product_id": "p-f", "quantity": 1,
+                             "unit_price": 3000.0, "prescription_id": rx_id}],
+                  "order_type": "prescription_order"}},
+    )
 
 
 @pytest.mark.parametrize(
@@ -1172,16 +1185,53 @@ def test_the_safety_net_checks_a_frame_rx_and_drops_a_refused_one(env, monkeypat
     from api import dependencies
     from api.routers.orders.workshop import ensure_workshop_job
 
-    rows = {"rx-1": {"prescription_id": "rx-1", "customer_id": "c-1"},
-            "rx-foreign": {"prescription_id": "rx-foreign", "customer_id": "c-OTHER"}}
-    monkeypatch.setattr(dependencies, "get_prescription_repository", lambda: _RxRepo(rows))
-    _seed_jobless(env)
-    env["db"].get_collection("orders").update_one(
-        {"order_id": "O-1"},
-        {"$set": {"items": [{"item_type": "FRAME", "product_id": "p-f", "quantity": 1,
-                             "unit_price": 3000.0, "prescription_id": rx_id}],
-                  "order_type": "prescription_order"}},
-    )
+    repo = _rx_repo(env)
+    monkeypatch.setattr(dependencies, "get_prescription_repository", lambda: repo)
+    _frame_rx_order(env, rx_id)
     job_id = ensure_workshop_job(_order(env), "u-test", env["jobs"], env["orders"])
     assert job_id and _order(env)["workshop_job_id"] == job_id
     assert _job(env, job_id)["prescription_id"] == (rx_id if kept else "")
+
+
+def test_the_safety_net_keeps_the_rx_when_the_clinical_store_cannot_be_read(env, monkeypatch):
+    """A read error is not "not found": the real repo's default read swallows it
+    into None, which dropped the customer's own Rx from a paid job for good (the
+    till's createJob returns this job early). The Rx stays on the job."""
+    from api import dependencies
+    from api.routers.orders.workshop import ensure_workshop_job
+
+    repo = _rx_repo(env)
+
+    def _down(*a, **k):
+        raise RuntimeError("clinical store unreachable")
+
+    monkeypatch.setattr(repo.collection, "find_one", _down)
+    monkeypatch.setattr(dependencies, "get_prescription_repository", lambda: repo)
+    _frame_rx_order(env, "rx-1")
+    job_id = ensure_workshop_job(_order(env), "u-test", env["jobs"], env["orders"])
+    assert job_id and _order(env)["workshop_job_id"] == job_id
+    assert _job(env, job_id)["prescription_id"] == "rx-1"
+
+
+def test_the_till_job_create_keeps_the_rx_when_the_clinical_store_cannot_be_read(client, env, monkeypatch):
+    """POST /workshop/jobs shares the same Rx gate: a clinical-store outage
+    passes the Rx through (its documented fail-soft), never 422 'not found'
+    after the money was taken. A truly absent Rx is still refused."""
+    from api import dependencies
+
+    repo = _rx_repo(env)
+    monkeypatch.setattr(dependencies, "get_prescription_repository", lambda: repo)
+    _seed_jobless(env)
+    body = {"order_id": "O-1", "frame_details": {"brand": "B"}, "lens_details": {"type": "SV"},
+            "prescription_id": "rx-missing", "expected_date": "2026-12-30"}
+    r = client.post("/api/v1/workshop/jobs", headers=_mgr(), json=body)
+    assert r.status_code == 422 and "was not found" in r.text, r.text
+
+    def _down(*a, **k):
+        raise RuntimeError("clinical store unreachable")
+
+    monkeypatch.setattr(repo.collection, "find_one", _down)
+    r = client.post("/api/v1/workshop/jobs", headers=_mgr(), json={**body, "prescription_id": "rx-1"})
+    assert r.status_code in (200, 201), r.text
+    jobs = env["db"].get_collection("workshop_jobs").find({"order_id": "O-1"})
+    assert [j["prescription_id"] for j in jobs] == ["rx-1"]

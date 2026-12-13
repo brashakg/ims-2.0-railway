@@ -453,7 +453,7 @@ def _workshop_client(
     from api import dependencies as _deps
 
     class _RxRepo:
-        def find_by_id(self, rx_id):
+        def find_by_id(self, rx_id, strict=False):  # repo contract: strict raises on a read error
             if rx_id != "RX1":
                 return None
             return {

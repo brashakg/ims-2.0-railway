@@ -210,7 +210,9 @@ def _verify_job_prescription(prescription_id, order, current_user) -> None:
         return
 
     try:
-        rx = rx_repo.find_by_id(rx_id)
+        # strict: the default read swallows an outage into None, which this
+        # gate would call "not found" and drop a paid job's own Rx for good.
+        rx = rx_repo.find_by_id(rx_id, strict=True)
     except Exception:  # noqa: BLE001 -- clinical store unreachable -> fail-soft
         return
 

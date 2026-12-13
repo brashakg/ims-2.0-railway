@@ -290,7 +290,7 @@ class _RxRepo:
     def __init__(self, rows):
         self._rows = rows
 
-    def find_by_id(self, rx_id):
+    def find_by_id(self, rx_id, strict=False):  # repo contract: strict raises on a read error
         return self._rows.get(rx_id)
 
 
