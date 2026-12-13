@@ -356,6 +356,26 @@ describe('Save & pause', () => {
     expect(sl.leftEye.conjunctiva).toBe('Not assessed');
   }, SLOW);
 
+  // The likely WebKit outcome when the click lands on the words: caret in the
+  // MIDDLE of the seed. Only the typed text is saved; a deliberate edit of the
+  // words ("Not clear") is the optometrist's own and is kept.
+  it('typing in the middle of an unselected "Not assessed" seed stores only the typed finding', async () => {
+    await openExam();
+    goTo('Slit lamp');
+    const el = typeInto('Right Eye conjunctiva', 'Not asMsessed');
+    expect(el).toHaveValue('M');
+    typeInto('Right Eye conjunctiva', 'Mild injection');
+    typeInto('Left Eye cornea', 'Not c');
+    expect(screen.getByLabelText('Left Eye cornea')).toHaveValue('Not c');
+    typeInto('Left Eye cornea', 'Not clear');
+    fireEvent.click(screen.getByRole('button', { name: /Save & pause/ }));
+    await waitFor(() => expect(H.amendTest).toHaveBeenCalledTimes(1));
+    const sl = H.amendTest.mock.calls[0][1].slitLamp;
+    expect(sl.rightEye.conjunctiva).toBe('Mild injection');
+    expect(sl.leftEye.cornea).toBe('Not clear');
+    expect(sl.rightEye.cornea).toBe('Not assessed');
+  }, SLOW);
+
   it('refuses an impossible power on pause too -- in a banner, and nothing is sent', async () => {
     await openExam();
     typeInto('Right SPH', '-9999');

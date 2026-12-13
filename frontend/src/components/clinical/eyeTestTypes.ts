@@ -293,13 +293,29 @@ export function markSlitLampAllNormal(data: SlitLampData): SlitLampData {
 }
 
 // D159: typing into a "Not assessed" box replaces the seed. Select-on-focus does
-// this in most browsers, but a click's mouseup can drop that selection (WebKit),
-// so a keystroke appended/prepended to the untouched seed is stripped here.
+// this in most browsers, but a click's mouseup can drop that selection (WebKit)
+// and leave the caret wherever the click landed - start, middle or end.
+// Rule: ONLY a pure insertion into the untouched seed is treated as typing over
+// it. The box must hold exactly the seed, the new text must be longer, and the
+// whole seed must still be there around the insertion (common prefix + common
+// suffix = the seed); then only the inserted text is kept, wherever the caret was.
+// Everything else is the optometrist's own edit and is returned exactly as typed:
+// any shorter text (a delete, or "assessed" selected and retyped as "Not clear"),
+// any edit that changes the seed's characters, and every keystroke once the box
+// is no longer exactly the seed. This never empties the box, never keeps a
+// fragment of a shortened seed, and can never write Normal/Clear - only the
+// All normal button does that.
+// Known choice: text added after End is a pure insertion too, so it replaces the
+// seed ("Not assessed" + " - undilated" leaves " - undilated" on screen, where the
+// optometrist sees it). To keep the words, type them again or edit inside them.
 export function typedOverSeed(prev: string, next: string): string {
-  if (prev !== NOT_ASSESSED || next === prev) return next;
-  if (next.startsWith(prev)) return next.slice(prev.length);
-  if (next.endsWith(prev)) return next.slice(0, -prev.length);
-  return next;
+  const seed = NOT_ASSESSED.length;
+  if (prev !== NOT_ASSESSED || next.length <= seed) return next;
+  let p = 0;
+  while (p < seed && next[p] === prev[p]) p++;
+  let s = 0; // capped at seed - p so prefix and suffix never count a character twice
+  while (s < seed - p && next[next.length - 1 - s] === prev[seed - 1 - s]) s++;
+  return p + s === seed ? next.slice(p, next.length - s) : next;
 }
 
 export const createEmptySlitLampEye = (): SlitLampEye => ({
