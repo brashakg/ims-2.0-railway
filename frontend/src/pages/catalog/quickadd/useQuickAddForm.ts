@@ -1432,6 +1432,9 @@ export function useQuickAddForm() {
   const handleReviewSave = useCallback(
     async (opts?: { silent?: boolean }): Promise<{ ok: boolean; saved: boolean }> => {
       if (editMode?.kind !== 'catalog' || !reviewSnapshot) return { ok: false, saved: false };
+      // The could-not-open panel is up: the form behind it is a previous
+      // item's, never something to save (STORE-B9-01).
+      if (editLoadError) return { ok: false, saved: false };
       if (imagesBusy) {
         toast.info(IMAGES_BUSY_MSG);
         return { ok: false, saved: false };
@@ -1513,6 +1516,7 @@ export function useQuickAddForm() {
     },
     [
       editMode, reviewSnapshot, currentValues, applyFormValues, runReviewDryRun, toast, imagesBusy,
+      editLoadError,
     ]
   );
 
@@ -1521,7 +1525,7 @@ export function useQuickAddForm() {
   // "already a billing product" = treat as approved-and-advance; other 409
   // (SKU clash / race) = toast + advance; anything else stays put.
   const handleReviewApprove = useCallback(async () => {
-    if (editMode?.kind !== 'catalog' || reviewApproving || isSubmitting) return;
+    if (editMode?.kind !== 'catalog' || reviewApproving || isSubmitting || editLoadError) return;
     if (imagesBusy) {
       toast.info(IMAGES_BUSY_MSG);
       return;
@@ -1586,7 +1590,7 @@ export function useQuickAddForm() {
       setReviewApproving(false);
     }
   }, [
-    editMode, reviewApproving, isSubmitting, handleReviewSave, currentValues,
+    editMode, reviewApproving, isSubmitting, handleReviewSave, currentValues, editLoadError,
     advanceReview, runReviewDryRun, toast, imagesBusy,
   ]);
 
@@ -1630,7 +1634,8 @@ export function useQuickAddForm() {
   // While the duplicate-rescue popup is open it OWNS the keyboard — suppressed.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (dupInfo) return;
+      // The could-not-open panel hides the form, so its shortcuts are off too.
+      if (dupInfo || editLoadError) return;
       if (editMode?.kind === 'catalog') {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
@@ -1667,7 +1672,7 @@ export function useQuickAddForm() {
   }, [
     handleSubmit, isSubmitting, dupInfo, variantCtx, exitVariantMode, editMode,
     reviewApproving, handleReviewSave, handleReviewApprove, handleReviewPrev,
-    handleReviewSkip, editQueuePos,
+    handleReviewSkip, editQueuePos, editLoadError,
   ]);
 
   // ---- Clone: prefill from an existing product -----------------------------

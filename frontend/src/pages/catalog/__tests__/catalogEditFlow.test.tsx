@@ -73,6 +73,7 @@ vi.mock('../../../services/api/client', async (importOriginal) => ({
 const catalogSpies = vi.hoisted(() => ({
   get: vi.fn(),
   list: vi.fn(),
+  update: vi.fn(),
   promoteDryRun: vi.fn(),
 }));
 vi.mock('../../../services/api/catalog', () => ({
@@ -130,6 +131,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   catalogSpies.get.mockReset();
   catalogSpies.list.mockReset().mockResolvedValue({ products: [], total: 0 });
+  catalogSpies.update.mockReset().mockResolvedValue({ product: {} });
   catalogSpies.promoteDryRun.mockReset().mockResolvedValue({ ok: true, gaps: [], duplicate_warnings: [] });
 });
 
@@ -557,6 +559,21 @@ describe('a failed read on the walk is never "saved work at risk" or "the end of
     expect(productSpies.createProduct).not.toHaveBeenCalled();
   });
 
+  it('the product 404s at the end of the loaded page and the next-page read 503s: the panel, one read, no loop', async () => {
+    stashPaged();
+    productSpies.getProduct.mockRejectedValue(Object.assign(new Error('404'), { response: { status: 404 } }));
+    productSpies.getProducts.mockRejectedValue(down());
+    renderAt('/catalog/add?edit=P2&from=list');
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product P2/);
+    await sleep(100);
+    expect(productSpies.getProduct).toHaveBeenCalledTimes(1);
+    expect(where()).toBe('/catalog/add?edit=P2&from=list');
+    expect(readReviewQueue(EDIT_QUEUE_KEY)?.ids).toEqual(['P1']); // the 404 product is dropped, the rest kept
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    expect(productSpies.updateProduct).not.toHaveBeenCalled();
+  });
+
   it('control: a successful empty next page is still the end of the list', async () => {
     stashPaged();
     productSpies.getProducts.mockResolvedValue({ products: [], total_count: 2 });
@@ -611,6 +628,59 @@ describe('the ?review= loader (an imported row opened from the Catalog list)', (
     await waitFor(() => expect(where()).toBe('/catalog/add?review=CAT-2'));
     expect(readReviewQueue()?.ids).toEqual(['CAT-2']);
     expect(screen.queryByText(/Could not open product/)).toBeNull();
+  });
+
+  it('a 404 with no queue and the next-item lookup 503: the lasting panel, never a blank create form', async () => {
+    catalogSpies.get.mockRejectedValue(gone());
+    catalogSpies.list.mockRejectedValue(down());
+    renderAt('/catalog/add?review=CAT-1');
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product CAT-1/);
+    await sleep(30);
+    expect(screen.queryByRole('button', { name: /Save product/ })).toBeNull();
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    await sleep(30);
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    expect(where()).toBe('/catalog/add?review=CAT-1');
+  });
+
+  it('edit CAT-1, skip without saving, CAT-2 read 503: the shortcuts never save CAT-1 behind the panel', async () => {
+    stashReview(['CAT-1', 'CAT-2']);
+    catalogSpies.get.mockImplementation(async (id: unknown) => {
+      if (id === 'CAT-2') throw down();
+      return IMPORT;
+    });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderAt('/catalog/add?review=CAT-1');
+    await waitFor(() => expect(catalogSpies.promoteDryRun).toHaveBeenCalledWith('CAT-1'));
+    await sleep(30);
+    fireEvent.change(screen.getByLabelText(/^Model No/), { target: { value: 'RB9999' } });
+    await sleep(30);
+    fireEvent.keyDown(window, { key: 'ArrowRight', altKey: true });
+    const panel = await screen.findByRole('alert');
+    expect(panel.textContent).toMatch(/Could not open product CAT-2/);
+    expect(confirm).toHaveBeenCalled(); // the discard was confirmed
+    await sleep(30);
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true, shiftKey: true });
+    await sleep(50);
+    expect(catalogSpies.update).not.toHaveBeenCalled();
+    expect(productSpies.createProduct).not.toHaveBeenCalled();
+    expect(where()).toBe('/catalog/add?review=CAT-2');
+    confirm.mockRestore();
+  });
+
+  it('control: the same edit saved by Ctrl+Enter on an opened item writes that item', async () => {
+    stashReview(['CAT-1', 'CAT-2']);
+    catalogSpies.get.mockResolvedValue(IMPORT);
+    renderAt('/catalog/add?review=CAT-1');
+    await waitFor(() => expect(catalogSpies.promoteDryRun).toHaveBeenCalledWith('CAT-1'));
+    await sleep(30);
+    fireEvent.change(screen.getByLabelText(/^Model No/), { target: { value: 'RB9999' } });
+    await sleep(30);
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(catalogSpies.update).toHaveBeenCalledTimes(1));
+    expect(catalogSpies.update.mock.calls[0][0]).toBe('CAT-1');
   });
 
   it('"Add a new product instead" leaves the panel for a clean create form', async () => {

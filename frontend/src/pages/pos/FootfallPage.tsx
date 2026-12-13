@@ -19,7 +19,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowLeft, RefreshCw, Loader2, Plus, Users, Save, AlertCircle, Check,
+  ArrowLeft, RefreshCw, Loader2, Plus, Users, Save, Check,
 } from 'lucide-react';
 import { walkoutsApi } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -32,6 +32,7 @@ import type {
   FootfallEntryStatus,
 } from '../../types';
 import { getErrorMessage } from '../../utils/errorHandler';
+import { SettingsLoadError } from '../../components/settings/SettingsLoadError';
 import { istDayString } from '../../utils/datetime';
 
 const EDIT_ROLES = new Set([
@@ -57,7 +58,7 @@ interface StaffRow {
   staff_id: string;
   name: string;
   walk_ins: number | null;   // null = no entry yet
-  walkouts: number;
+  walkouts: number | null;   // null = the walkout read failed (unknown, not 0)
   conversion: number | null; // null = unscored (no footfall)
   footfall_missing: boolean;
 }
@@ -95,6 +96,9 @@ export function FootfallPage() {
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The walkout / conversion reads failed: the roster and walk-in entry stay,
+  // those columns are unknown (UXP-03: a failed read is never 0).
+  const [feedError, setFeedError] = useState<string | null>(null);
 
   // Manager aggregate topup (unattributed browse-and-leave).
   const [topupOpen, setTopupOpen] = useState(false);
@@ -107,14 +111,22 @@ export function FootfallPage() {
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setFeedError(null);
     setRowErrors({});
     try {
-      const [st, feed, perStaff] = await Promise.all([
+      const [st, feedRes, staffRes] = await Promise.all([
         walkoutsApi.walkinsStatus(sid, date),
-        walkoutsApi.conversionFeed(sid, date),
-        walkoutsApi.dashboardPerStaff(sid),
+        walkoutsApi.conversionFeed(sid, date).then(v => ({ ok: true as const, v }), e => ({ ok: false as const, e })),
+        walkoutsApi.dashboardPerStaff(sid).then(v => ({ ok: true as const, v }), e => ({ ok: false as const, e })),
       ]);
       setStatus(st);
+      const feedOk = feedRes.ok;
+      const feed = feedRes.ok ? feedRes.v : [];
+      const perStaff = staffRes.ok ? staffRes.v : { items: [] };
+      if (!feedRes.ok) {
+        const m = getErrorMessage(feedRes.e, 'Walkouts could not be loaded');
+        setFeedError(`Walkouts and conversion are unknown right now: ${typeof m === 'string' ? m : 'Walkouts could not be loaded'}. Walk-in counts can still be entered.`);
+      }
 
       const feedById: Record<string, ConversionFeedRow> = {};
       feed.forEach(r => { feedById[r.sales_person_id] = r; });
@@ -146,8 +158,8 @@ export function FootfallPage() {
           // directory; a raw id is never the normal display.
           name: st.staff_names?.[id] || nameById[id] || `Unknown staff (${id.slice(0, 6)})`,
           walk_ins: walkIns,
-          walkouts: f?.walkouts_today ?? 0,
-          conversion: f?.conversion_score ?? null,
+          walkouts: feedOk ? (f?.walkouts_today ?? 0) : null,
+          conversion: feedOk ? (f?.conversion_score ?? null) : null,
           footfall_missing: walkIns === null,
         };
       });
@@ -159,6 +171,8 @@ export function FootfallPage() {
     } catch (e: any) {
       const msg = getErrorMessage(e, 'Failed to load footfall');
       setError(typeof msg === 'string' ? msg : 'Failed to load footfall');
+      setStatus(null);
+      setRows([]); // never yesterday's figures under today's error
     } finally {
       setLoading(false);
     }
@@ -220,8 +234,9 @@ export function FootfallPage() {
 
   const totals = useMemo(() => {
     const walkIns = rows.reduce((a, r) => a + (r.walk_ins ?? 0), 0);
-    const walkouts = rows.reduce((a, r) => a + r.walkouts, 0);
-    const pct = walkIns > 0
+    const known = rows.every(r => r.walkouts !== null);
+    const walkouts = known ? rows.reduce((a, r) => a + (r.walkouts ?? 0), 0) : null;
+    const pct = walkIns > 0 && walkouts !== null
       ? Math.round((100 * (walkIns - walkouts)) / walkIns)
       : null;
     return { walkIns, walkouts, pct };
@@ -296,11 +311,8 @@ export function FootfallPage() {
         )}
       </div>
 
-      {error && (
-        <div className="card p-4 bg-amber-50 border border-amber-200 text-sm text-amber-800 flex items-center gap-2">
-          <AlertCircle className="w-4 h-4" /> {error}
-        </div>
-      )}
+      <SettingsLoadError message={error} onRetry={refresh} />
+      <SettingsLoadError message={error ? null : feedError} onRetry={refresh} />
 
       {/* Manager aggregate topup */}
       {canEdit && topupOpen && (
@@ -365,7 +377,9 @@ export function FootfallPage() {
                 <td colSpan={5} className="px-4 py-8 text-center text-gray-500">
                   {loading
                     ? <Loader2 className="w-5 h-5 animate-spin mx-auto" />
-                    : 'No active salespeople found for this store.'}
+                    : error
+                      ? 'Salespeople could not be loaded.'
+                      : 'No active salespeople found for this store.'}
                 </td>
               </tr>
             ) : rows.map(r => {
@@ -407,9 +421,11 @@ export function FootfallPage() {
                       <div className="text-xs text-amber-700 mt-1 text-right">{rowErr}</div>
                     )}
                   </td>
-                  <td className="px-4 py-2.5 text-right text-gray-700">{r.walkouts}</td>
+                  <td className="px-4 py-2.5 text-right text-gray-700">{r.walkouts ?? '—'}</td>
                   <td className="px-4 py-2.5 text-right">
-                    {r.footfall_missing ? (
+                    {r.walkouts === null ? (
+                      <span className="text-gray-400">—</span>
+                    ) : r.footfall_missing ? (
                       <span className="text-gray-400">No data</span>
                     ) : r.conversion === null ? (
                       <span className="text-gray-400">—</span>
@@ -435,7 +451,7 @@ export function FootfallPage() {
               <tr>
                 <td className="px-4 py-2.5">Store total</td>
                 <td className="px-4 py-2.5 text-right">{totals.walkIns}</td>
-                <td className="px-4 py-2.5 text-right">{totals.walkouts}</td>
+                <td className="px-4 py-2.5 text-right">{totals.walkouts ?? '—'}</td>
                 <td className="px-4 py-2.5 text-right">
                   {totals.pct === null ? '—' : `${totals.pct}%`}
                 </td>
