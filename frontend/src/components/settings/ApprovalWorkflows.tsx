@@ -146,7 +146,7 @@ function WorkflowCard({
   return (
     <div
       className={`border rounded-lg bg-white shadow-sm transition-all ${
-        workflow.isEnabled ? 'border-gray-200' : 'border-gray-100 opacity-75'
+        workflow.isEnabled ? 'border-gray-200' : 'border-gray-100'
       }`}
     >
       {/* Card Header */}

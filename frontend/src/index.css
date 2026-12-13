@@ -1777,6 +1777,8 @@
   font: 400 12.5px/1 var(--font-sans); color: var(--ink);
 }
 .s-nav .s-nav-find input::placeholder { color: var(--ink-4); }
+/* UXP-28: the input drops its outline; show focus on the box instead. */
+.s-nav .s-nav-find:focus-within { outline: 2px solid var(--bv); outline-offset: 1px; }
 /* Collapsible group header: one 34px row with chevron + count; only the
    group holding the open page stays expanded (owner: "grouping, cleaner"). */
 .s-nav .s-nav-group-btn {

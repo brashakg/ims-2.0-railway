@@ -216,6 +216,8 @@ export function Topbar({ crumbs = [], actions, onHamburgerClick, navOpen = false
             onClick={() => setStoreOpen((o) => !o)}
             aria-haspopup="listbox"
             aria-expanded={storeOpen}
+            /* UXP-28: at narrow widths CSS hides the name/code; keep a name. */
+            aria-label={`${activeStoreName} ${activeStoreCode} - switch store`}
           >
             <span className="dot" style={{ width: 10, height: 10 }} />
             {/* On mobile (<sm) show just the store code to prevent wrapping;

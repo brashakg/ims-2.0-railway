@@ -121,7 +121,9 @@ export function ToastProvider({ children }: ToastProviderProps) {
     <ToastContext.Provider value={value}>
       {children}
       {/* Toast Container */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+      {/* UXP-28: a live region that exists before any toast, so screen
+          readers announce each message (errors included). */}
+      <div role="status" aria-live="polite" className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -149,7 +151,8 @@ export function ToastProvider({ children }: ToastProviderProps) {
             )}
             <button
               onClick={() => dismiss(toast.id)}
-              className="text-gray-900/80 hover:text-gray-900"
+              aria-label="Dismiss"
+              className="inline-flex min-h-6 min-w-6 items-center justify-center text-gray-900/80 hover:text-gray-900"
             >
               ×
             </button>
