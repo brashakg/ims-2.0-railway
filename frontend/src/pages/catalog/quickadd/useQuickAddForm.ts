@@ -371,13 +371,15 @@ export function useQuickAddForm() {
     return () => { alive = false; window.clearTimeout(t); };
   }, [verdictBrand]);
 
-  // Load the canonical category field registry once (shared module cache). The
-  // required/optional flags the form renders + validates derive from it so they
-  // match the server create gate. Fail-soft: a fetch error leaves the local
-  // CATEGORY_FIELDS fallback flags in place.
+  // Refetch the canonical category field registry every time Add product opens
+  // (shared module cache, forced: HQ-UX-02 - a brand an Admin just added must
+  // show on reopening this screen, no page reload). The required/optional flags
+  // the form renders + validates derive from it so they match the server create
+  // gate. Fail-soft: a fetch error leaves the last good registry (or the local
+  // CATEGORY_FIELDS fallback flags) in place.
   useEffect(() => {
     let alive = true;
-    loadCategoryRegistry()
+    loadCategoryRegistry(true)
       .then(() => { if (alive) setRegistryReady(true); })
       .catch(() => { /* fall back to local required flags */ });
     return () => { alive = false; };

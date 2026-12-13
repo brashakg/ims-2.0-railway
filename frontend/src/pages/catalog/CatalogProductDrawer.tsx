@@ -395,11 +395,12 @@ export function CatalogProductDrawer({
     void runDryRun(id);
   }, [isImported, id, item.doc, seedForm, runDryRun]);
 
-  // Registry (required flags + dictionary selects) — shared module cache.
+  // Registry (required flags + dictionary selects) — shared module cache,
+  // refetched on open so a newly added Brand Master / dictionary value shows.
   useEffect(() => {
     if (!isImported) return;
     let alive = true;
-    loadCategoryRegistry()
+    loadCategoryRegistry(true)
       .then(() => {
         if (alive) setRegistryReady(true);
       })
