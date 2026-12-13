@@ -229,8 +229,9 @@ export function DailyScorecardPage() {
       const resp = await incentiveApi.createBulk({ rows: payloadRows });
       if (resp.failed_count > 0) {
         // Say WHY: a refusal that is not a duplicate (walkouts unreadable,
-        // footfall missing) carries its own sentence from the server.
-        const why = resp.failures.find(f => f.status_code !== 409)?.detail;
+        // footfall missing) carries its own sentence from the server. A mixed
+        // batch shows each distinct reason once.
+        const why = [...new Set(resp.failures.filter(f => f.status_code !== 409).map(f => f.detail).filter(Boolean))].join(' ');
         toast.warning(`${resp.saved_count} saved, ${resp.failed_count} failed${why ? `: ${why}` : ' (likely duplicates).'}`);
       } else {
         toast.success(`${resp.saved_count} row${resp.saved_count === 1 ? '' : 's'} saved`);

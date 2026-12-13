@@ -68,6 +68,22 @@ describe('DailyScorecardPage -- a refused save says why (STORE-F03-SIB1)', () =>
     expect(msg).not.toMatch(/duplicate/i);
   });
 
+  // Residual verifier nit: a mixed batch (walkouts unreadable for one row,
+  // footfall missing for another) must name both reasons, each once.
+  it('a mixed batch names every distinct refusal reason once', async () => {
+    const FOOTFALL = 'Footfall missing for 2026-12-13. Enter the walk-in count or supply an explicit conversion score.';
+    const msg = await saveAll([
+      { status_code: 503, detail: UNREADABLE },
+      { status_code: 422, detail: FOOTFALL },
+      { status_code: 503, detail: UNREADABLE },
+      { status_code: 409, detail: 'Already logged. Delete first to re-save.' },
+    ]);
+    expect(msg).toContain('0 saved, 4 failed');
+    expect(msg).toContain('Walkouts could not be read');
+    expect(msg).toContain('Footfall missing');
+    expect(msg.split('Walkouts could not be read').length - 1).toBe(1);
+  });
+
   it('keeps the duplicate wording when every failure is a 409', async () => {
     const msg = await saveAll([{ status_code: 409, detail: 'Already logged. Delete first to re-save.' }]);
     expect(msg).toBe('0 saved, 1 failed (likely duplicates).');
