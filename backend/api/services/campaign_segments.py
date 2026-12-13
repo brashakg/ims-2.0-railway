@@ -749,10 +749,10 @@ def _resolve_walkout_fu_due_today(
     for w in walkouts:
         cid = w.get("customer_id") or ""
         name = w.get("customer_name") or "Customer"
+        # D161: only the walkout's OWN phone is a follow-up destination. A
+        # removed phone never falls back to the linked customer's number, so a
+        # no-phone walkout is dropped by the senders' no-phone checks.
         phone = w.get("mobile") or ""
-        if (not phone) and cid:
-            cust = cust_coll.find_one({"customer_id": cid}) or {}
-            phone = cust.get("mobile", "") or cust.get("phone", "")
         for fu in w.get("followups") or []:
             if fu.get("status") != "PENDING":
                 continue

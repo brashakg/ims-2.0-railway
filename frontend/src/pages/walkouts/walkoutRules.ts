@@ -23,6 +23,12 @@ export const WALKOUT_DASHBOARD_ROLES: UserRole[] = [
   'SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'ACCOUNTANT',
 ];
 
+/** /pos/footfall route gate (unchanged list, moved here so links to it can
+ *  read the same one). Accountant is NOT on it, so no Footfall link for them. */
+export const FOOTFALL_ROUTE_ROLES: UserRole[] = [
+  'SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'CASHIER', 'SALES_STAFF', 'OPTOMETRIST',
+];
+
 export const NO_PHONE_FOLLOWUP_COPY =
   'No phone number, so the only follow-up you can schedule is In person, if they come back. ' +
   'WhatsApp and call follow-ups need a phone number - you can add it to this walkout later. ' +

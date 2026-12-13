@@ -610,7 +610,7 @@ def _audit_walkout_action(
 # Reasons that map to a promo-voucher follow-up suggestion (price objection).
 _VOUCHER_REASONS = {"BUDGET/PRICE"}
 # ----------------------------------------------------------------------------
-# D161 / STORE-F01 -- ONE follow-up destination rule.
+# D161 / STORE-F01 -- ONE follow-up destination rule (Email OFF: D167).
 # A walkout keeps only a phone as contact data (no email field), so CALL /
 # WhatsApp / SMS need that phone and EMAIL is never reachable: the outbound
 # (_maybe_queue_followup_outbound) passes no email address, so an EMAIL round
@@ -897,7 +897,8 @@ def _write_sale_credits(
 
 
 # Follow-up modes that route to an outbound message (vs a staff task only).
-_MESSAGE_FU_MODES = {"WHATSAPP", "SMS", "EMAIL"}
+# EMAIL is task-only: a walkout carries no email address (D167).
+_MESSAGE_FU_MODES = {"WHATSAPP", "SMS"}
 
 
 async def _maybe_queue_followup_outbound(
@@ -2284,16 +2285,19 @@ async def update_followup(
             patch[key] = new_val
             changes[key] = {"from": old_val, "to": new_val}
 
-    # D161: a follow-up that stays open (or is re-opened / rescheduled) must
-    # still have a usable destination. Closing a legacy unusable round
-    # (NOT REQUIRED etc.) or editing its notes stays allowed.
+    # D161: a NEW mode must always be reachable, whatever the status (no
+    # "DONE via WhatsApp" on a walkout with no phone, no switch to EMAIL on a
+    # closed round). A follow-up that stays open (or is re-opened /
+    # rescheduled) must also still have a usable destination. Closing a
+    # legacy unusable round without changing its mode, or editing its notes,
+    # stays allowed.
     effective_status = patch.get("status", existing_fu.get("status"))
-    if effective_status in _OPEN_FU_STATUSES and (
-        set(patch) & {"mode", "status", "scheduled_date", "scheduled_time"}
+    if "mode" in patch:
+        _check_followup_destination(existing, patch["mode"])
+    elif effective_status in _OPEN_FU_STATUSES and (
+        set(patch) & {"status", "scheduled_date", "scheduled_time"}
     ):
-        _check_followup_destination(
-            existing, patch.get("mode", existing_fu.get("mode"))
-        )
+        _check_followup_destination(existing, existing_fu.get("mode"))
 
     if "status" in patch and patch["status"] == FollowUpStatus.DONE.value:
         now = utc_now_naive()

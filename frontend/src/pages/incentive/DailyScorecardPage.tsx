@@ -15,6 +15,7 @@ import { Save, Loader2, RefreshCw, AlertCircle, Trash2, BarChart3, History, Chev
 import { incentiveApi, walkoutsApi } from '../../services/api';
 import { adminUserApi } from '../../services/api/stores';
 import { useAuth } from '../../context/AuthContext';
+import { FOOTFALL_ROUTE_ROLES } from '../walkouts/walkoutRules';
 import { useToast } from '../../context/ToastContext';
 import type {
   CreateDailyPointsRequest,
@@ -73,7 +74,10 @@ interface StaffRow {
 }
 
 export function DailyScorecardPage() {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
+  // Footfall link only for roles the /pos/footfall route admits (Accountant
+  // sees the banner but no dead link to Unauthorized).
+  const canOpenFootfall = hasRole(FOOTFALL_ROUTE_ROLES);
   const toast = useToast();
 
   const userId = (user as any)?.id || (user as any)?.user_id || '';
@@ -332,12 +336,14 @@ export function DailyScorecardPage() {
               : ''}.
             {' '}Conversion scores will be blocked until entered.
           </span>
-          <Link
-            to="/pos/footfall"
-            className="ml-auto inline-flex items-center gap-1 text-bv-red-600 hover:text-bv-red-700 font-medium whitespace-nowrap"
-          >
-            Go to Footfall <ChevronRight className="w-4 h-4" />
-          </Link>
+          {canOpenFootfall && (
+            <Link
+              to="/pos/footfall"
+              className="ml-auto inline-flex items-center gap-1 text-bv-red-600 hover:text-bv-red-700 font-medium whitespace-nowrap"
+            >
+              Go to Footfall <ChevronRight className="w-4 h-4" />
+            </Link>
+          )}
         </div>
       )}
 

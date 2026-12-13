@@ -4,6 +4,7 @@
 import { lazy } from 'react';
 import { Navigate, Route, useLocation } from 'react-router-dom';
 import { ProtectedRoute } from '../components/layout/ProtectedRoute';
+import { FOOTFALL_ROUTE_ROLES } from '../pages/walkouts/walkoutRules';
 
 /** /pos -> /pos/new, query string intact. The legacy wizard till is retired
     (owner, 2026-09-03); staff bookmarks and the walkouts deep-link
@@ -67,7 +68,7 @@ export const posRoutes = (
       path="pos/footfall"
       element={
         <ProtectedRoute
-          allowedRoles={['SUPERADMIN', 'ADMIN', 'AREA_MANAGER', 'STORE_MANAGER', 'CASHIER', 'SALES_STAFF', 'OPTOMETRIST']}
+          allowedRoles={FOOTFALL_ROUTE_ROLES}
         >
           <FootfallPage />
         </ProtectedRoute>

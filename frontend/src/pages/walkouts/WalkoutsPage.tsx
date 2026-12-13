@@ -22,6 +22,7 @@ import { WalkoutResultBadge } from './ResultPanel';
 import { getErrorMessage } from '../../utils/errorHandler';
 import { useAuth } from '../../context/AuthContext';
 import { WALKOUT_DASHBOARD_ROLES } from './walkoutRules';
+import { useStoreStaff } from '../tasks/tasksQueries';
 
 const RESULT_OPTIONS = ['DUE', 'NEGATIVE', 'CONVERTED', 'none'] as const;
 type ResultOption = typeof RESULT_OPTIONS[number];
@@ -31,7 +32,11 @@ export function WalkoutsPage() {
   const toast = useToast();
   // STORE-F02: same role list + hasRole as the /walkouts/dashboard route gate,
   // so the link only shows to people the route lets in.
-  const canSeeDashboard = useAuth().hasRole(WALKOUT_DASHBOARD_ROLES);
+  const { user, hasRole } = useAuth();
+  const canSeeDashboard = hasRole(WALKOUT_DASHBOARD_ROLES);
+  // UXP-26: pick the sales person by NAME from the active store's staff
+  // (same store-scoped client the intake modal uses), never a typed user ID.
+  const staffQuery = useStoreStaff(user?.activeStoreId);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const [items, setItems] = useState<Walkout[]>([]);
@@ -179,14 +184,17 @@ export function WalkoutsPage() {
                 className="filter-input"
               />
             </FilterField>
-            <FilterField label="Sales person ID">
-              <input
-                type="text"
+            <FilterField label="Sales person">
+              <select
                 value={salesPersonId}
                 onChange={e => { setSalesPersonId(e.target.value); setSkip(0); }}
-                placeholder="user-akshay"
                 className="filter-input"
-              />
+              >
+                <option value="">All staff</option>
+                {(staffQuery.data || []).map(s => (
+                  <option key={s.userId} value={s.userId}>{s.name}</option>
+                ))}
+              </select>
             </FilterField>
             <FilterField label="Reason">
               <select

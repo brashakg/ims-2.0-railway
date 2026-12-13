@@ -176,3 +176,106 @@ def test_reason_has_no_not_known(client, auth_headers, patched_walkouts):
     """The walkout reason is the staff member's own record, not a visitor detail."""
     r = client.post("/api/v1/walkouts", json=_full_payload(primary_walkout_reason="NOT KNOWN"), headers=auth_headers)
     assert r.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Residual pass (r3 review + pre-Codex check)
+# ---------------------------------------------------------------------------
+
+
+def test_mode_change_checked_even_when_closing(client, auth_headers, patched_walkouts):
+    """A PATCH that sets a closing status together with an unreachable mode is
+    refused: no 'DONE via WhatsApp' on a walkout with no phone."""
+    wo = _no_phone(client, auth_headers)
+    wid = wo["walkout_id"]
+    assert client.post(f"/api/v1/walkouts/{wid}/followups", json=_fu(1, "IN-PERSON"), headers=auth_headers).status_code == 201
+    r = client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"status": "DONE", "mode": "WHATSAPP"}, headers=auth_headers)
+    assert r.status_code == 422, r.text
+    fu = _repo().find_by_walkout_id(wid)["followups"][0]
+    assert (fu["mode"], fu["status"]) == ("IN-PERSON", "PENDING")
+    # control: closing as DONE in person still works
+    assert client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"status": "DONE"}, headers=auth_headers).status_code == 200
+
+
+def test_closed_round_cannot_switch_to_unreachable_mode(client, auth_headers, patched_walkouts):
+    wo = _no_phone(client, auth_headers)
+    wid = wo["walkout_id"]
+    assert client.post(f"/api/v1/walkouts/{wid}/followups", json=_fu(1, "IN-PERSON"), headers=auth_headers).status_code == 201
+    assert client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"status": "NOT REQUIRED"}, headers=auth_headers).status_code == 200
+    for mode in ("EMAIL", "WHATSAPP"):
+        r = client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"mode": mode}, headers=auth_headers)
+        assert r.status_code == 422, r.text
+    fu = _repo().find_by_walkout_id(wid)["followups"][0]
+    assert (fu["mode"], fu["status"]) == ("IN-PERSON", "NOT REQUIRED")
+    # notes on the closed round still editable
+    assert client.patch(f"/api/v1/walkouts/{wid}/followups/1", json={"notes": "left town"}, headers=auth_headers).status_code == 200
+
+
+def test_fu_due_segment_uses_only_the_walkouts_own_phone(monkeypatch):
+    """A walkout whose phone was removed keeps its customer link; the
+    follow-ups-due segment must NOT fall back to the customer's number, so a
+    reminder rule or a campaign on that segment queues no message (the
+    In person round still becomes a staff task)."""
+    import asyncio as _asyncio
+
+    from api.services import campaign_segments as seg
+    from api.services import reminder_rail as rail
+    from tests.ist_business_day import business_day
+    from tests.test_reminder_rail_e6 import _FakeColl, _FakeDB, _cust, _patch_send, _rule
+
+    today = business_day()
+    # C1: legacy pending WhatsApp round; C2: In person round. Both walkouts
+    # had their phone removed but kept the customer link.
+    def _wo(wid, cid, mode):
+        return {
+            "walkout_id": wid, "store_id": "BV-PUN-01", "deleted_at": None,
+            "customer_id": cid, "customer_name": f"Cust {cid}", "mobile": None,
+            "followups": [{"round": 1, "mode": mode, "status": "PENDING", "scheduled_date": today}],
+        }
+
+    def _db():
+        return _FakeDB({
+            "customers": _FakeColl([_cust("C1", mobile="9000000001"), _cust("C2", mobile="9000000002")]),
+            "walkouts": _FakeColl([_wo("WO-NP-1", "C1", "WHATSAPP"), _wo("WO-NP-2", "C2", "IN-PERSON")]),
+            "follow_ups": _FakeColl(), "comms_ledger": _FakeColl(),
+            "notification_logs": _FakeColl(), "tasks": _FakeColl(),
+        })
+
+    db = _db()
+    rows = seg.resolve_segment(db, "fu_due_today", store_id="BV-PUN-01")
+    wrows = [r for r in rows if (r.get("variables") or {}).get("source") == "walkout"]
+    assert len(wrows) == 2 and all(r["phone"] == "" for r in wrows)
+
+    rec = _patch_send(monkeypatch, db)
+    rule = _rule(rule_type="fu_due_today", segment_key="fu_due_today", template_id="ANNUAL_CHECKUP_REMINDER")
+    res = _asyncio.run(rail.evaluate_rule(db, rule, dry_run=False))
+    assert rec.calls == [] and res["queued"] == 0
+    assert res["skipped_no_phone"] == 1 and res["tasks_created"] == 1
+
+    # campaign door: same segment, nothing queued, the row is skipped no_phone
+    import api.routers.marketing as mk
+    from api.services.campaign_dispatch import fan_out_campaign
+
+    db2 = _db()
+    monkeypatch.setattr(mk, "is_opted_out", lambda cid, d: False)
+    monkeypatch.setattr(rail, "check_frequency_cap", lambda *a, **k: True)
+    sent = []
+
+    async def _send(**kw):
+        sent.append(kw)
+        return {"notification_id": "N", "persisted": True}
+
+    out = _asyncio.run(fan_out_campaign(
+        db2, {"campaign_id": "CMP-WO", "segment_key": "fu_due_today", "store_id": "BV-PUN-01",
+              "template_id": "T", "channels": ["WHATSAPP"]},
+        send_store_id="BV-PUN-01", triggered_by="test", send_notification=_send,
+    ))
+    assert sent == []
+    assert {r["customer_id"]: r.get("reason") for r in out["results"]} == {"C1": "no_phone", "C2": "no_phone"}
+
+
+def test_overdue_email_round_is_task_only():
+    from api.routers import walkouts as wm
+
+    assert "EMAIL" not in wm._MESSAGE_FU_MODES
+    assert {"WHATSAPP", "SMS"} <= wm._MESSAGE_FU_MODES

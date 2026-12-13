@@ -35,7 +35,15 @@ vi.mock('../../../services/api/stores', () => ({
 
 const mockUseAuth = vi.fn();
 vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => mockUseAuth(),
+  useAuth: () => {
+    const a = mockUseAuth();
+    const roles: string[] = a?.user?.roles || [];
+    // Same semantics as AuthContext.hasRole (SUPERADMIN/ADMIN pass everything).
+    const hasRole = (r: string | string[]) =>
+      roles.includes('SUPERADMIN') || roles.includes('ADMIN') ||
+      (Array.isArray(r) ? r : [r]).some((x) => roles.includes(x));
+    return { hasRole, ...a };
+  },
 }));
 vi.mock('../../../context/ToastContext', () => ({
   useToast: () => ({
