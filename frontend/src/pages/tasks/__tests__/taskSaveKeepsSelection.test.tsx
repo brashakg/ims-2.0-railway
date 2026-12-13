@@ -51,8 +51,9 @@ beforeEach(() => {
   api.getTask.mockImplementation(async (id: string) => ({ ...store.find((t) => t.task_id === id) }));
 });
 
+let qc: QueryClient;
 async function open(filter?: string) {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const ui = () => (
     <MemoryRouter><QueryClientProvider client={qc}><TasksSplitView scope="team" emptyLine="none" /></QueryClientProvider></MemoryRouter>
   );
@@ -193,5 +194,27 @@ describe('a save on the task panel keeps that task selected', () => {
     fireEvent.click(screen.getByRole('button', { name: /Start/ }));
     await waitFor(() => expect(document.querySelectorAll('.t-item')).toHaveLength(1));
     expect(heading()).toBe('Check the window');
+  });
+});
+
+describe('the held task never outlives the save that held it', () => {
+  it('a colleague starts the task after my note: a later list re-read re-reads the held task too', async () => {
+    api.updateTask.mockImplementation(async (_id: string, body: { notes: string }) => {
+      set({ notes_log: [note(body.notes)] });
+    });
+    vi.spyOn(window, 'prompt').mockReturnValueOnce('my note');
+    await open('OPEN');
+    fireEvent.click(screen.getByRole('button', { name: /Add note/ }));
+    expect(await screen.findByText('my note')).toBeInTheDocument();
+    await waitFor(() => expect(api.getTask).toHaveBeenCalled());
+    // Later a colleague presses Start; a focus refetch / reload() re-reads.
+    set({ status: 'IN_PROGRESS' });
+    await qc.invalidateQueries({ queryKey: ['tasks'] });
+    await waitFor(() => expect(document.querySelectorAll('.t-item')).toHaveLength(1));
+    expect(heading()).toBe('Check the window');
+    // The stale OPEN copy (with a live Start that would write a second
+    // IN_PROGRESS history entry) must be gone.
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Start/ })).toBeNull());
+    expect(screen.getByText('my note')).toBeInTheDocument();
   });
 });

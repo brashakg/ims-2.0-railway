@@ -32,8 +32,11 @@ import {
   PRIORITY_META,
   STATUS_LABEL,
   flattenTasks,
-  normaliseTask,
+  readTask,
+  taskKey,
+  useTask,
   useTaskList,
+  useViewer,
   type PCode,
   type Task,
   type TaskStatus,
@@ -74,8 +77,12 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
   const [opened, setOpened] = useState(false);
   // UXP-22: the task a save was just made on stays on screen even when the
   // re-read list no longer holds it (an Open filter after Start/Complete, a
-  // manager's Mine after Reassign). Held as read back from the server.
-  const [pinned, setPinned] = useState<Task | null>(null);
+  // manager's Mine after Reassign). Only the id is held; the task itself is
+  // re-read from the server with every list re-read (useTask), so it never
+  // shows a state the server no longer has.
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const pinned = useTask(pinnedId).data ?? null;
+  const viewer = useViewer();
 
   // THE FIX: the assignee filter is a SERVER filter. The old pages fetched the
   // store's first 50 tasks and narrowed them in the browser, so past 50 tasks
@@ -122,7 +129,7 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
   // A deliberate change of filter, search or tab - or of the viewer (user or
   // active store, both in the list's query key) - is respected: the kept task
   // goes and the list decides again.
-  useEffect(() => setPinned(null), [status, priority, needle, scope, user?.id, user?.activeStoreId]);
+  useEffect(() => setPinnedId(null), [status, priority, needle, scope, user?.id, user?.activeStoreId]);
   useEffect(() => {
     if (selected) return;
     // Land on the most urgent open row so the detail panel is never blank
@@ -150,16 +157,16 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
 
   const reload = () => queryClient.invalidateQueries({ queryKey: ['tasks'] });
   // THE one way a save on the panel keeps its task selected (UXP-22): read
-  // that task back, hold it, then re-read the list. If the single read fails
-  // the task as last seen is held, never a different task.
+  // that task back, hold its id, then re-read the list. If the single read
+  // fails the task as last seen is held, never a different task.
   const keepSelected = async (task: Task) => {
-    let stored = task;
+    const key = taskKey(viewer, task.id);
     try {
-      stored = normaliseTask(await tasksApi.getTask(task.id));
+      await queryClient.fetchQuery({ queryKey: key, queryFn: () => readTask(task.id), staleTime: 0 });
     } catch {
-      /* the list re-read still runs */
+      queryClient.setQueryData(key, task);
     }
-    setPinned(stored);
+    setPinnedId(task.id);
     reload();
   };
 
@@ -254,7 +261,7 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
                 task={t}
                 selected={selectedId === t.id}
                 onSelect={() => {
-                  setPinned(null);
+                  setPinnedId(null);
                   setSelectedId(t.id);
                   setOpened(true);
                 }}
@@ -289,7 +296,7 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
             <TaskDetailPanel
               task={selected}
               onClose={() => {
-                setPinned(null);
+                setPinnedId(null);
                 setSelectedId(null);
                 setOpened(false);
               }}

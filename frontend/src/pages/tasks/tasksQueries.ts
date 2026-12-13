@@ -220,7 +220,7 @@ export interface TaskPage {
  *  ruling 2026-10-12, backend services/task_visibility.py), so the cache key
  *  names the viewer. Without it the next person on a shared tablet is served
  *  the last person's cached list, colleagues' tasks included. */
-function useViewer(): string {
+export function useViewer(): string {
   const { user } = useAuth();
   return `${user?.id ?? ''}@${user?.activeStoreId ?? ''}`;
 }
@@ -245,6 +245,20 @@ export function useTaskList(params: TaskListParams, enabled = true) {
       if (last.tasks.length < PAGE_SIZE || loaded >= last.total) return undefined;
       return loaded;
     },
+  });
+}
+
+/** ONE task read back from the server, keyed under ['tasks'] so every
+ *  reload()/invalidate and focus refetch re-reads it with the list (UXP-22:
+ *  a held task must never outlive the save that held it). */
+export const taskKey = (viewer: string, id: string | null) => ['tasks', 'one', viewer, id] as const;
+export const readTask = async (id: string): Promise<Task> => normaliseTask(await tasksApi.getTask(id));
+export function useTask(id: string | null) {
+  const viewer = useViewer();
+  return useQuery({
+    queryKey: taskKey(viewer, id),
+    enabled: !!id,
+    queryFn: () => readTask(id as string),
   });
 }
 
