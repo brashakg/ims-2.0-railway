@@ -266,7 +266,7 @@ describe('a damaged piece, inline on its row', () => {
     fireEvent.click(screen.getByRole('button', { name: /Everything arrived as ordered/ }));
     fireEvent.change(screen.getByLabelText('Damaged on line 1'), { target: { value: '1' } });
     expect(screen.getByText('1 damaged: to quarantine')).toBeInTheDocument();
-    expect(screen.getByText(/goes to Quarantine with a red DO NOT SHELVE label \(never on the shelf\), and a draft debit note/)).toBeInTheDocument();
+    expect(screen.getByText(/goes to Quarantine with a red DO NOT SHELVE label \(never on the shelf\), and a draft supplier return/)).toBeInTheDocument();
     await attachBill();
     expect(receiveBtn()).toBeDisabled();
     fireEvent.change(screen.getByLabelText('What is wrong on line 1'), { target: { value: 'Scratched lens' } });
@@ -288,7 +288,7 @@ describe('a damaged piece, inline on its row', () => {
       received_qty: 4, accepted_qty: 3, rejected_qty: 1, rejection_reason: 'Scratched lens',
       rejection_disposition: 'credit_note', rejection_photo_file_id: 'F-DMG', tallied: true,
     });
-    expect(screen.getByText(/1 to quarantine, with a draft debit note for accounts/)).toBeInTheDocument();
+    expect(screen.getByText(/1 to quarantine, on a draft supplier return/)).toBeInTheDocument();
     // D9: the server closes the credited piece off the order.
     expect(screen.getByText(/Credit asked for Carrera 1234: those pieces are closed off the/)).toBeInTheDocument();
   });
@@ -309,7 +309,7 @@ describe('a damaged piece, inline on its row', () => {
     fireEvent.click(receiveBtn());
     await screen.findByText('Received and put on the shelf.');
     // The receipt reference and the 3 + 1 split stay as they were.
-    expect(screen.getByText(/1 to quarantine, with a draft debit note for accounts/)).toBeInTheDocument();
+    expect(screen.getByText(/1 to quarantine, on a draft supplier return/)).toBeInTheDocument();
     expect(screen.getByText('GRN-0400')).toBeInTheDocument();
     const draft = screen.getByTestId('receipt-draft-return');
     expect(within(draft).getByRole('link', { name: 'VR-GRN-G-NEW-0' })).toHaveAttribute(
@@ -317,7 +317,7 @@ describe('a damaged piece, inline on its row', () => {
     expect(draft).toHaveTextContent(/A draft return is not a posted credit and records no money/);
     expect(draft).not.toHaveTextContent(/owes/);
     // No count in the money instruction: units_added is this attempt only.
-    expect(screen.getByText("Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.")).toBeInTheDocument();
+    expect(screen.getByText("Next, Accounts: book the vendor's bill against this receipt in Purchase Invoices (Create from GRN), for the accepted pieces only.")).toBeInTheDocument();
   });
 
   it('UXP-08 lost acknowledgement: the accept reply is lost, the receipt reads back ACCEPTED, and the success still links the same draft return', async () => {
@@ -338,11 +338,11 @@ describe('a damaged piece, inline on its row', () => {
     await screen.findByText('Received and put on the shelf.');
     expect(api.getGRN).toHaveBeenCalledWith('G-NEW');
     expect(screen.queryByText(/NOT on the shelf yet/)).toBeNull();
-    expect(screen.getByText(/1 to quarantine, with a draft debit note for accounts/)).toBeInTheDocument();
+    expect(screen.getByText(/1 to quarantine, on a draft supplier return/)).toBeInTheDocument();
     const draft = screen.getByTestId('receipt-draft-return');
     expect(within(draft).getByRole('link', { name: 'VR-GRN-G-NEW-0' })).toHaveAttribute(
       'href', '/purchase/vendor-returns?return_id=VR-GRN-G-NEW-0');
-    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/already added to stock by an earlier press; nothing was added twice/));
+    expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/is already in stock \(the accept went through; its reply did not arrive\); nothing was added twice/));
   });
 
   it('prints the red DO NOT SHELVE label for the quarantined piece through the one quarantine-label door', async () => {
@@ -634,6 +634,65 @@ describe('no purchase order', () => {
       grn_subtype: 'DELIVERY_CHALLAN', vendor_id: 'V-77', dc_number: 'DC/26/10/4',
       attachment_file_id: 'F-BILL', attachment_filename: 'SAF-8841.pdf',
     });
+  });
+
+  // UXP-08: every variant of the Accounts line says the bill is for the
+  // accepted pieces only when pieces were rejected, and the no-PO line follows
+  // what the server did (task only when fully accepted with something accepted).
+  async function damageLine1(n: string) {
+    fireEvent.change(screen.getByLabelText('Damaged on line 1'), { target: { value: n } });
+    fireEvent.change(screen.getByLabelText('What is wrong on line 1'), { target: { value: 'Scratched lens' } });
+    fireEvent.click(screen.getByLabelText(/^Credit/));
+    const photo = screen.queryByLabelText('Photo of the damaged piece on line 1');
+    if (photo) {
+      cockpit.uploadDoc.mockResolvedValueOnce({ file_id: 'F-DMG', filename: 'dmg.jpg', mime: 'image/jpeg', size: 900, persisted: true });
+      fireEvent.change(photo, { target: { files: [new File(['jpg'], 'dmg.jpg', { type: 'image/jpeg' })] } });
+      await screen.findByText('Photo attached');
+    }
+  }
+
+  it('UXP-08 bought without PO with one damaged piece: the task line says accepted pieces only', async () => {
+    api.acceptGRN.mockResolvedValueOnce({ grn_status: 'ACCEPTED', units_added: 1, quarantined_units: 1, rejection_return_ids: ['VR-1'] });
+    renderAt();
+    fireEvent.click(await screen.findByRole('button', { name: 'Bought without PO' }));
+    fireEvent.change(await screen.findByLabelText(/Supplier/), { target: { value: 'V-77' } });
+    await typeOneLine();
+    await attachBill('');
+    await damageLine1('1');
+    fireEvent.click(receiveBtn());
+    expect(await screen.findByText(
+      'Sent to accounts: a task to book this bill, for the accepted pieces only (GST credit only from a GST-registered dealer).',
+    )).toBeInTheDocument();
+    expect(screen.getByTestId('receipt-draft-return')).toHaveTextContent(/A draft return is not a posted credit/);
+  });
+
+  it('UXP-08 bought without PO, every piece damaged: no "task sent" claim, the no-bill line instead', async () => {
+    api.acceptGRN.mockResolvedValueOnce({ grn_status: 'ACCEPTED', units_added: 0, quarantined_units: 2, rejection_return_ids: ['VR-1'] });
+    renderAt();
+    fireEvent.click(await screen.findByRole('button', { name: 'Bought without PO' }));
+    fireEvent.change(await screen.findByLabelText(/Supplier/), { target: { value: 'V-77' } });
+    await typeOneLine();
+    await attachBill('');
+    await damageLine1('2');
+    fireEvent.click(receiveBtn());
+    expect(await screen.findByText('Nothing was accepted, so there is no bill for Accounts to book.')).toBeInTheDocument();
+    expect(screen.queryByText(/Sent to accounts: a task/)).toBeNull();
+  });
+
+  it('UXP-08 a delivery challan with one damaged piece: the invoice match is for the accepted pieces only', async () => {
+    api.acceptGRN.mockResolvedValueOnce({ grn_status: 'ACCEPTED', units_added: 1, quarantined_units: 1, rejection_return_ids: ['VR-1'] });
+    renderAt();
+    fireEvent.click(await screen.findByRole('button', { name: /Delivery challan, invoice comes later/ }));
+    fireEvent.change(await screen.findByLabelText(/Supplier/), { target: { value: 'V-77' } });
+    await typeOneLine();
+    fireEvent.change(screen.getByLabelText('Challan no. *'), { target: { value: 'DC/26/10/4' } });
+    fireEvent.change(screen.getByLabelText('Challan date'), { target: { value: '2026-10-20' } });
+    await attachBill('');
+    await damageLine1('1');
+    fireEvent.click(receiveBtn());
+    expect(await screen.findByText(
+      "Accounts match the vendor's invoice to this challan when it arrives, for the accepted pieces only.",
+    )).toBeInTheDocument();
   });
 });
 

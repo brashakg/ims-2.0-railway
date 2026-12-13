@@ -18,7 +18,7 @@ import {
   Shield, Bot, Award, Sliders, RotateCcw, RefreshCw,
   Settings,
 } from 'lucide-react';
-import type { SettingsTab } from './settingsTypes';
+import { ROLE_LABEL, type SettingsTab } from './settingsTypes';
 
 // A row whose role list is exactly ['SUPERADMIN'] is enforced STRICTLY by
 // settingsRoutes (a SuperadminOnly wrapper): ProtectedRoute/hasRole alone would
@@ -103,3 +103,12 @@ export const SETTINGS_GROUPS: Array<{ id: GroupId; label: string }> = [
   { id: 'compliance', label: 'Compliance & Finance' },
   { id: 'system',     label: 'System & Admin' },
 ];
+
+// UXP-27: who a Find-a-setting hit is open to, read from the SAME role array
+// the rail and the route gate use (never a second copy of the rule). ADMIN
+// passes every non-Superadmin-only gate, and every such row lists ADMIN.
+export function openToLine(role: string[]): string {
+  if (role.includes('ALL')) return 'Open to: everyone (your own account)';
+  if (role.length === 1 && role[0] === 'SUPERADMIN') return 'Open to: Superadmin only';
+  return `Open to: ${role.map((r) => ROLE_LABEL[r] ?? r).join(', ')}`;
+}

@@ -532,7 +532,13 @@ async def complete_stock_count(
                             else "How much of the shelf this covered is "
                             "unknown (the opening scope could not be read). "
                         )
-                        + "Investigate and reconcile."
+                        + (
+                            "Zone count: pieces kept outside the zone show as "
+                            "short and nothing can be written off; recount the "
+                            "whole shop or category."
+                            if not write_off_allowed
+                            else "Investigate and reconcile."
+                        )
                     ),
                     priority=pri,
                     category="Inventory",

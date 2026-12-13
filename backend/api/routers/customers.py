@@ -2831,9 +2831,10 @@ def _task_credit_settled_without_record(row: Dict[str, Any]) -> None:
                 f"order {spec.get('order_id')} landed on the customer's balance after the counter could not "
                 f"confirm it, but the return itself was never recorded. Credit note {row.get('note_number') or '-'}. "
                 f"Lines: {lines or '-'}. Refund tenders: {tenders or '-'} (cash leg Rs {cash:.2f}). "
-                "Do this: complete the return record and put the goods back in stock; check whether the cash "
-                "leg was paid. Never redo the return - the credit already stands. Finish it with "
-                f"Returns > Needs completing ({spec.get('return_id')})."
+                f"Do this in Returns > Needs completing ({spec.get('return_id')}) - Accounts or the IMS admin: "
+                "complete the return record, then press Retry stock step if it is offered - IMS puts each piece "
+                "back once. Do not add the goods to stock by hand - IMS would count them twice. Check whether "
+                "the cash leg was paid. Never redo the return - the credit already stands."
             ),
             priority="P1",
             category="Accounts",

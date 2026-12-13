@@ -79,7 +79,7 @@ const REPORT_CARDS = [
   {
     id: 'customer-report',
     title: 'Customer Report',
-    description: 'New and returning customers for the period',
+    description: 'New customer records, repeat buyers and retention for the period',
     icon: Users,
     category: 'customers' as ReportSection,
     data: true,
@@ -170,17 +170,21 @@ export function ReportCardsGrid({ category }: { category: ReportSection }) {
         return {
           columns: [
             { key: 'period', label: 'Period' },
-            { key: 'new_customers', label: 'New customers' },
-            { key: 'returning_customers', label: 'Returning customers' },
-            { key: 'total_customers', label: 'Total customers' },
-            { key: 'retention_percent', label: 'Retention (%)' },
+            // UXP-31: each cohort says what it counts (same meaning as the
+            // tiles); the all-time total is last, apart from the period figures.
+            { key: 'new_customers', label: 'New customers (records created in period)' },
+            { key: 'returning_customers', label: 'Returning customers (more than one order in period)' },
+            { key: 'period_buyers', label: 'Buyers in period' },
+            { key: 'retention_percent', label: 'Retention (% of buyers in period)' },
+            { key: 'total_customers', label: 'All customer records (any date)' },
           ],
           rows: [{
             period: `${startDate} to ${endDate}`,
             new_customers: a.new_customers,
             returning_customers: a.returning_customers,
-            total_customers: a.total_customers,
+            period_buyers: a.period_buyers ?? '',
             retention_percent: a.retention_percent,
+            total_customers: a.total_customers,
           }],
         };
       }

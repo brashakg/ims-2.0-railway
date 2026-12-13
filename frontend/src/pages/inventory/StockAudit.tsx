@@ -224,7 +224,10 @@ export function StockAudit() {
   // completed. The shrinkage record used to be read by nothing, anywhere.
   const missingValue = audits.reduce((sum, a) => sum + (a.shrinkage_value || 0), 0);
   const missingUnits = audits.reduce((sum, a) => sum + (a.shrinkage_units || 0), 0);
-  const awaitingWriteOff = completedAudits.reduce((sum, a) => sum + (a.shrinkage_units || 0), 0);
+  // A zone count can never be written off, so it never awaits one.
+  const awaitingWriteOff = completedAudits
+    .filter((a) => !a.zone?.trim())
+    .reduce((sum, a) => sum + (a.shrinkage_units || 0), 0);
 
   // Group completed/idle sessions by zone (display-fixture system). The
   // count sheet "groups by fixture instead of by shelf range" per the v2
@@ -395,7 +398,9 @@ export function StockAudit() {
                       </div>
                       <span className={clsx('chip', statusChip(audit.status))}>
                         {getStatusIcon(audit.status)}
-                        {statusLabel(audit.status)}
+                        {audit.status === 'completed' && audit.zone?.trim()
+                          ? 'Counted — zone count, no write-off'
+                          : statusLabel(audit.status)}
                       </span>
                     </div>
 
@@ -477,7 +482,8 @@ export function StockAudit() {
                     className="input w-full"
                   />
                   <p className="text-xs mt-1" style={{ color: 'var(--ink-4)' }}>
-                    Scope the count to one display fixture for a focused count sheet.
+                    A label only. The count still expects the whole shop (or the chosen category), and a count
+                    with a zone can never be written off.
                   </p>
                 </div>
               </div>

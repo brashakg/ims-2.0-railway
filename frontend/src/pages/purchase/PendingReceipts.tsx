@@ -172,7 +172,7 @@ export function PendingReceipts({ storeId, refreshKey, highlight, onAccepted, on
       <p className="text-sm font-medium">
         {handoff.grnNumber}:{' '}
         {handoff.already
-          ? `already in stock (an earlier press finished it): ${handoff.units} accepted piece${handoff.units === 1 ? '' : 's'}`
+          ? `already in stock (the accept went through; nothing was added twice): ${handoff.units} accepted piece${handoff.units === 1 ? '' : 's'}`
           : `${handoff.units} accepted piece${handoff.units === 1 ? '' : 's'} added to stock by this press`}
         ; {handoff.quarantined} rejected piece{handoff.quarantined === 1 ? '' : 's'} in quarantine.
       </p>

@@ -3,7 +3,7 @@
 // ============================================================================
 // Every receipt is the same form: against an order, bought without a PO, or a
 // delivery challan whose invoice comes later. The manager only COUNTS -- no
-// price box (the accountant types the bill's prices on the Bills page; a
+// price box (the accountant types the bill's prices in Purchase Invoices; a
 // "Bought without PO" line takes a cost only from the cost roles). No paper,
 // no stock: the bill (or challan) photo goes in before the Receive button wakes.
 // A clean box against an open order goes through the express door (which
@@ -28,7 +28,7 @@ import { istDayString } from '../../utils/datetime';
 import { getErrorDetail, getErrorMessage } from '../../utils/errorHandler';
 import { AttachmentZone } from './AttachmentZone';
 import { SupplierFormModal } from './SupplierFormModal';
-import { ACCOUNTS_ACCEPTED_ONLY, acceptOrReadBack, heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
+import { acceptOrReadBack, accountsNextStep, heldLinesSummary, reportGrnAccept } from './grnAcceptToast';
 import { DraftReturnNote } from './DraftReturnNote';
 import {
   creditClosed,
@@ -528,12 +528,12 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
           held: acc?.grn_status === 'PARTIALLY_ACCEPTED' ? heldLinesSummary(acc.unresolved_lines).text : null,
           poStatus: (acc?.po_status as string | null) ?? null,
           match: null,
-          accounts:
-            kind === 'NO_PO'
-              ? 'Sent to accounts: a task to book this bill (GST credit only from a GST-registered dealer).'
-              : kind === 'DELIVERY_CHALLAN'
-                ? "Accounts match the vendor's invoice to this challan when it arrives."
-                : ACCOUNTS_ACCEPTED_ONLY,
+          accounts: accountsNextStep(
+            kind,
+            linesToSend(lines).some((l) => goodOf(l) > 0),
+            acc?.grn_status,
+            Number(acc?.quarantined_units ?? 0) > 0,
+          ),
           creditLines: creditLines(),
           returnIds: Array.isArray(acc?.rejection_return_ids) ? (acc?.rejection_return_ids as unknown[]).map(String) : [],
         },
@@ -588,7 +588,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
             </h3>
             <p className="text-sm" style={{ color: 'var(--ink-3)' }}>
               Goods receipt <span className="mono">{s.grnNumber}</span> · {s.units} piece{s.units === 1 ? '' : 's'} added to stock
-              {s.quarantined > 0 && ` · ${s.quarantined} to quarantine, with a draft debit note for accounts`}
+              {s.quarantined > 0 && ` · ${s.quarantined} to quarantine, on a draft supplier return`}
             </p>
             {s.held && <p className="text-sm" style={{ color: 'var(--warn)' }}>Held: {s.held}. They wait in "Receipts still waiting".</p>}
             {po && (
@@ -680,8 +680,8 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
         <div className="card-body space-y-4">
           <p className="text-sm" style={{ color: 'var(--ink-3)' }}>
             {kind === 'NO_PO' && canEnterPrice
-              ? "Count what arrived, and type each item's cost per unit (before GST) from the dealer's bill. A manager's receipt has no cost: accounts type it on the Bills page."
-              : 'You only count. Prices are never typed here: the accountant types them from the bill on the Bills page.'}
+              ? "Count what arrived, and type each item's cost per unit (before GST) from the dealer's bill. A manager's receipt has no cost: accounts type it in Purchase Invoices."
+              : 'You only count. Prices are never typed here: the accountant types them from the bill in Purchase Invoices.'}
           </p>
           <div className="flex flex-wrap gap-x-5 gap-y-2" role="radiogroup" aria-label="What kind of receipt">
             {kinds.map(([k, text]) => (
@@ -761,7 +761,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
             <AttachmentZone uploaded={upload} uploading={uploading} onSelect={handleFile} onRemove={() => setUpload(null)} />
             {kind === 'DELIVERY_CHALLAN' && (
               <p className="text-xs mt-1" style={{ color: 'var(--ink-4)' }}>
-                The vendor's bill is attached when it arrives, on the Bills page.
+                The vendor's bill is attached when it arrives, in Purchase Invoices.
               </p>
             )}
           </div>
@@ -987,7 +987,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
                             )}
                           </div>
                           <p className="text-xs mt-1" style={{ color: 'var(--ink-3)' }}>
-                            The piece goes to Quarantine with a red DO NOT SHELVE label (never on the shelf), and a draft debit note is made for accounts.
+                            The piece goes to Quarantine with a red DO NOT SHELVE label (never on the shelf), and a draft supplier return is made for accounts.
                           </p>
                         </td>
                       </tr>
@@ -1017,7 +1017,7 @@ export function ReceiveForm({ po, initialKind, storeId, ownStoreId, onClose, onS
               <li>{sums.onShelf} good piece{sums.onShelf === 1 ? '' : 's'} go into stock{lines.some((l) => l.shelf.trim()) ? ' at their shelf codes' : ''}.</li>
               {sums.rejected > 0 && (
                 <li>
-                  {sums.rejected} piece{sums.rejected === 1 ? '' : 's'} go to Quarantine with a red DO NOT SHELVE label; a draft debit note is made for accounts.
+                  {sums.rejected} piece{sums.rejected === 1 ? '' : 's'} go to Quarantine with a red DO NOT SHELVE label; a draft supplier return is made for accounts.
                   {sums.credited > 0 && ` ${sums.credited} credited: closed off the order.`}
                 </li>
               )}

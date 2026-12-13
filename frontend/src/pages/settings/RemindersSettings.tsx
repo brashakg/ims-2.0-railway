@@ -270,6 +270,11 @@ export function RemindersSettings() {
               Saving or enabling a rule changes <span className="font-medium">configuration only</span> —
               the outbound channel is currently off, so no message is sent live.
             </p>
+            {!isAdmin && (
+              <p className="text-sm text-gray-500 mt-1" data-testid="reminders-read-only">
+                You can view these rules. Adding or changing them on this screen is for Superadmin, Admin and Area Manager.
+              </p>
+            )}
           </div>
           {isAdmin && (
             <button type="button" onClick={openCreate} className="btn-primary shrink-0">
@@ -654,7 +659,10 @@ export function RemindersSettings() {
                 </label>
                 {showVoucher && (
                   <div className="grid grid-cols-3 gap-2 pl-6">
+                    <div>
+                    <label htmlFor="reminder-voucher-type" className="block text-sm font-medium text-gray-600 mb-1">Voucher type</label>
                     <select
+                      id="reminder-voucher-type"
                       className="input-field"
                       value={draft.voucher_template?.type || 'DISCOUNT'}
                       onChange={(e) =>
@@ -668,7 +676,11 @@ export function RemindersSettings() {
                       <option value="DISCOUNT">Discount</option>
                       <option value="GIFT_CARD">Gift card</option>
                     </select>
+                    </div>
+                    <div>
+                    <label htmlFor="reminder-voucher-amount" className="block text-sm font-medium text-gray-600 mb-1">Amount (Rs)</label>
                     <input
+                      id="reminder-voucher-amount"
                       type="number"
                       min={0}
                       className="input-field"
@@ -682,7 +694,11 @@ export function RemindersSettings() {
                         })
                       }
                     />
+                    </div>
+                    <div>
+                    <label htmlFor="reminder-voucher-validity" className="block text-sm font-medium text-gray-600 mb-1">Valid for (days)</label>
                     <input
+                      id="reminder-voucher-validity"
                       type="number"
                       min={1}
                       className="input-field"
@@ -696,6 +712,7 @@ export function RemindersSettings() {
                         })
                       }
                     />
+                    </div>
                   </div>
                 )}
                 <label className="flex items-center gap-2 cursor-pointer">

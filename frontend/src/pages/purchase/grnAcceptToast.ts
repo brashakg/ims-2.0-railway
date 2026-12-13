@@ -18,7 +18,27 @@ export const DRAFT_RETURN_NOT_CREDIT =
 
 /** UXP-08: the accepted-only bill step, named on every accept door. */
 export const ACCOUNTS_ACCEPTED_ONLY =
-  "Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.";
+  "Next, Accounts: book the vendor's bill against this receipt in Purchase Invoices (Create from GRN), for the accepted pieces only.";
+
+/** UXP-08: the Accounts line of the receive success card, built from what the
+ *  server did. A no-PO receipt raises the "book this bill" task only when it is
+ *  fully ACCEPTED and something was accepted (grn_accept
+ *  _send_no_po_bill_to_accounts); `anyGood` is the same accepted_qty > 0 test on
+ *  the lines sent (never units_added, which counts this attempt only). */
+export function accountsNextStep(
+  kind: string, anyGood: boolean, grnStatus: unknown, rejected: boolean,
+): string {
+  const only = rejected ? ', for the accepted pieces only' : '';
+  if (kind === 'NO_PO') {
+    if (!anyGood) return 'Nothing was accepted, so there is no bill for Accounts to book.';
+    if (grnStatus === 'ACCEPTED') {
+      return `Sent to accounts: a task to book this bill${only} (GST credit only from a GST-registered dealer).`;
+    }
+    return `Accounts get the task to book this bill${only} once the held lines are on the shelf.`;
+  }
+  if (kind === 'DELIVERY_CHALLAN') return `Accounts match the vendor's invoice to this challan when it arrives${only}.`;
+  return ACCOUNTS_ACCEPTED_ONLY;
+}
 
 export interface GrnAcceptResult {
   units_added?: number;
@@ -84,7 +104,7 @@ export function reportGrnAccept(
     ? ` · ${rejected} rejected unit(s) quarantined on a draft supplier return (not a posted credit)`
     : '';
   if (res?.already_accepted) {
-    toast.success(`GRN ${grnNumber} was already added to stock by an earlier press; nothing was added twice` + quarantineSummary);
+    toast.success(`GRN ${grnNumber} is already in stock (the accept went through; its reply did not arrive); nothing was added twice` + quarantineSummary);
     return;
   }
   if (res?.grn_status === 'PARTIALLY_ACCEPTED') {

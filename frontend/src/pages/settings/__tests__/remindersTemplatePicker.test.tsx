@@ -17,6 +17,7 @@ import { templatePickerOptions, NOTIFICATION_TEMPLATES } from '../../../constant
 
 const getNotificationTemplates = vi.fn();
 const listRules = vi.fn();
+const authRoles = vi.hoisted(() => ({ value: ['ADMIN'] as string[] }));
 
 vi.mock('../../../services/api', () => ({
   remindersApi: {
@@ -33,7 +34,7 @@ vi.mock('../../../services/api', () => ({
   },
 }));
 vi.mock('../../../context/AuthContext', () => ({
-  useAuth: () => ({ user: { id: 'u1', roles: ['ADMIN'], activeRole: 'ADMIN' } }),
+  useAuth: () => ({ user: { id: 'u1', roles: authRoles.value, activeRole: authRoles.value[0] } }),
 }));
 vi.mock('../../../context/ToastContext', () => {
   // One stable object: the screen lists `toast` in a hook dependency array.
@@ -213,5 +214,29 @@ describe('reminder rule drawer field labels', () => {
     expect(screen.getByLabelText('Store ID')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Scope'), { target: { value: 'ENTITY' } });
     expect(screen.getByLabelText('Entity ID')).toBeInTheDocument();
+    // The voucher fields that appear with "Attach a voucher" are named too.
+    fireEvent.click(screen.getByLabelText('Attach a voucher'));
+    expect(screen.getByLabelText('Voucher type')).toHaveValue('DISCOUNT');
+    expect(screen.getByLabelText('Amount (Rs)')).toHaveValue(200);
+    expect(screen.getByLabelText('Valid for (days)')).toHaveValue(30);
+  });
+});
+
+// UXP-27: a role that opens Reminders but has no add/change control on this
+// screen is told so in words, not left with silently missing buttons.
+describe('reminders read-only note', () => {
+  it('a store manager is told who can add or change rules; an admin is not', async () => {
+    getNotificationTemplates.mockResolvedValue({ templates: [], catalog: freshCatalog() });
+    authRoles.value = ['STORE_MANAGER'];
+    const view = render(<RemindersSettings />);
+    await waitFor(() => expect(listRules).toHaveBeenCalled());
+    expect(screen.getByTestId('reminders-read-only')).toHaveTextContent(
+      'You can view these rules. Adding or changing them on this screen is for Superadmin, Admin and Area Manager.');
+    expect(screen.queryByRole('button', { name: /new rule/i })).toBeNull();
+    view.unmount();
+    authRoles.value = ['ADMIN'];
+    render(<RemindersSettings />);
+    expect(await screen.findByRole('button', { name: /new rule/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('reminders-read-only')).toBeNull();
   });
 });

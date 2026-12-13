@@ -34,7 +34,7 @@ describe('Receipts still waiting: Add to stock with a rejected piece', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Add to stock/ }));
     const note = await screen.findByTestId('receipt-handoff');
     expect(note).toHaveTextContent('GRN-0500: 2 accepted pieces added to stock by this press; 1 rejected piece in quarantine.');
-    expect(note).toHaveTextContent("Next, Accounts: book the vendor's bill against this receipt on the Bills page, for the accepted pieces only.");
+    expect(note).toHaveTextContent("Next, Accounts: book the vendor's bill against this receipt in Purchase Invoices (Create from GRN), for the accepted pieces only.");
     expect(within(note).getByRole('link', { name: 'VR-GRN-G1-0' })).toHaveAttribute(
       'href', '/purchase/vendor-returns?return_id=VR-GRN-G1-0');
     expect(note).toHaveTextContent(/A draft return is not a posted credit and records no money/);
@@ -61,7 +61,7 @@ describe('Receipts still waiting: Add to stock with a rejected piece', () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: /Add to stock/ }));
     const note = await screen.findByTestId('receipt-handoff');
-    expect(note).toHaveTextContent('GRN-0500: already in stock (an earlier press finished it): 2 accepted pieces; 1 rejected piece in quarantine.');
+    expect(note).toHaveTextContent('GRN-0500: already in stock (the accept went through; nothing was added twice): 2 accepted pieces; 1 rejected piece in quarantine.');
     expect(note).toHaveTextContent(/for the accepted pieces only/);
     expect(within(note).getByRole('link', { name: 'VR-GRN-G1-0' })).toHaveAttribute(
       'href', '/purchase/vendor-returns?return_id=VR-GRN-G1-0');

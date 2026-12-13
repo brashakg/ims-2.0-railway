@@ -15,7 +15,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Building2, ChevronDown, ChevronRight, ExternalLink, Search } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import type { UserRole } from '../../types';
-import { SETTINGS_SECTIONS, SETTINGS_GROUPS, SETTINGS_GROUP_OF } from './settingsSections';
+import { SETTINGS_SECTIONS, SETTINGS_GROUPS, SETTINGS_GROUP_OF, openToLine } from './settingsSections';
 
 export function SettingsLayout() {
   const { user } = useAuth();
@@ -108,7 +108,14 @@ export function SettingsLayout() {
                     title={section.description}
                   >
                     <IconCmp className="s-nav-icon" />
-                    <span className="s-nav-label">{section.label}</span>
+                    <span className="s-nav-label">
+                      {section.label}
+                      {q && (
+                        <span style={{ display: 'block', fontSize: 11, color: 'var(--ink-4)' }}>
+                          {openToLine(section.role)}
+                        </span>
+                      )}
+                    </span>
                   </NavLink>
                 );
               })}

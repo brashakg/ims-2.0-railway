@@ -46,6 +46,7 @@ interface ResultLine {
   reserved_not_checked?: MissingPiece[];
   added_during_count?: Array<MissingPiece & { scanned?: boolean }>;
   typed_quantity?: number | null;
+  scanned_quantity?: number;
 }
 
 /** A style a whole-scope count found NOTHING of (owner ruling M6). */
@@ -138,7 +139,9 @@ export function StockCountResult() {
   const scope = doc.category && doc.category !== 'All' ? `category ${doc.category}` : 'whole shop';
   const floor: number | null = doc.none_found_min_coverage_pct ?? null;
   const belowFloor = floor != null && (doc.coverage_percentage == null || doc.coverage_percentage < floor);
-  const countedZero = lines.filter((l) => l.typed_quantity === 0).length;
+  // Counted as zero = nothing scanned AND 0 typed (a typed 0 beside scanned
+  // pieces only means no unlabelled ones).
+  const countedZero = lines.filter((l) => l.typed_quantity === 0 && !l.scanned_quantity).length;
 
   // UXP-10 / D162: the screen's values are the average cost when the count
   // finished; the write-off posts each piece at the average cost in force when
@@ -394,7 +397,8 @@ export function StockCountResult() {
                 {countedZero > 0 && ` (${countedZero} style${countedZero === 1 ? '' : 's'} counted as zero)`}.
               </li>
               <li>
-                Not counted: {doc.products_missed ?? 0} style{doc.products_missed === 1 ? '' : 's'}
+                {/* Unread expected set: every coverage figure is null, never a zero. */}
+                Not counted: {doc.products_missed == null ? 'unknown' : `${doc.products_missed} style${doc.products_missed === 1 ? '' : 's'}`}
                 {noneFoundPieces > 0 && `, ${noneFoundPieces} piece${noneFoundPieces === 1 ? '' : 's'} on our books with nothing found`}.
                 {noneFoundPieces > 0 && (belowFloor
                   ? ` This count covered ${doc.coverage_percentage ?? 'an unknown'}% of the styles, below the ${floor}% floor Superadmin sets: these cannot be written off from it.` +
@@ -404,7 +408,7 @@ export function StockCountResult() {
                   : ` Only an admin can write these off, with a second confirmation, and only because the count covered ${floor != null ? `at least ${floor}%` : 'enough'} of the styles (the floor Superadmin sets).`)}
               </li>
             </ul>
-            {!canWriteOff && (
+            {!canWriteOff && !zoneCount && missing.length + noneFoundPieces > 0 && (
               <p style={{ color: 'var(--ink-4)' }}>
                 Sending to the admin moves no stock: every piece stays as it is until the admin decides.
               </p>

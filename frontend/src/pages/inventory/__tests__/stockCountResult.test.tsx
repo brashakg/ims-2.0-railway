@@ -195,6 +195,38 @@ describe('review round 1', () => {
     expect(summary).not.toHaveTextContent('moves no stock');
   });
 
+  it('UXP-10: a store manager on a zone count is not told about a Send door it does not have', async () => {
+    auth.role = 'STORE_MANAGER';
+    box.doc = { ...DOC, zone: 'Wall A', category: 'FRAMES', write_off_allowed: false, coverage_percentage: 95.83 };
+    renderAt();
+    await screen.findByTestId('count-request-summary');
+    expect(screen.queryByText(/Sending to the admin/)).toBeNull();
+    expect(screen.queryByText(/to admin for write-off/)).toBeNull();
+  });
+
+  it('UXP-10: an unread expected set shows coverage AND not-counted as unknown, never 0', async () => {
+    auth.role = 'STORE_MANAGER';
+    box.doc = { ...DOC, coverage_percentage: null, products_expected: null, products_counted: null, products_missed: null };
+    renderAt();
+    const summary = await screen.findByTestId('count-request-summary');
+    expect(summary).toHaveTextContent('Coverage: unknown.');
+    expect(summary).toHaveTextContent('Not counted: unknown.');
+    expect(summary).not.toHaveTextContent('Not counted: 0');
+  });
+
+  it('UXP-10: a style with scanned pieces and a typed 0 is not "counted as zero"', async () => {
+    auth.role = 'STORE_MANAGER';
+    box.doc = {
+      ...DOC, coverage_percentage: 95.83,
+      variances: [...DOC.variances, { product_id: 'P2', product_name: 'Oakley', sku: 'OK1', typed_quantity: 0, scanned_quantity: 2,
+        missing_units: [{ unit_id: 'u2', barcode: 'BV00000OK001' }] }],
+    };
+    renderAt();
+    const summary = await screen.findByTestId('count-request-summary');
+    expect(summary).toHaveTextContent('Confirmed missing: 2 pieces of styles that were counted.');
+    expect(summary).not.toHaveTextContent(/counted as zero/);
+  });
+
   it('UXP-10: a 50% count explains the floor before include-none-found; the missing-only write-off stays', async () => {
     auth.role = 'ADMIN';
     box.doc = {

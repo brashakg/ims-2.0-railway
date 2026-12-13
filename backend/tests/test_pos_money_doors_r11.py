@@ -195,6 +195,9 @@ def test_a_settled_but_unrecorded_return_credit_raises_a_p1_task(till, monkeypat
     t = tasks[0]
     assert t["priority"] == "P1" and t["dedupe_ref"] == "return_credit_settled:RET-U:credit"
     assert "RET-U" in t["description"] and "TST01/C2627/0077" in t["description"] and "cash leg Rs 100.00" in t["description"]
+    # L2-RETURN-F03 sibling: the task points at Retry stock step and never asks for a hand stock entry.
+    assert "by hand" in t["description"] and "Retry stock step" in t["description"]
+    assert "put the goods back in stock" not in t["description"]
     # A second pass finds nothing to finish: no second task.
     cust_router.reconcile_pending_credits(_repo(till), ledger=_ledger(till))
     assert len(tasks) == 1

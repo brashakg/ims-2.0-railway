@@ -157,7 +157,7 @@ def handoff_rejected_units(db, grn_repo, stock_repo, grn, current_user,
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail=(
-            "Rejected-goods posting is incomplete. Retry this receipt from History; "
-            "already recorded pieces and drafts will not be duplicated."
+            'Rejected-goods posting is incomplete. Press "Add to stock" on this receipt in '
+            '"Receipts still waiting"; already recorded pieces and drafts will not be duplicated.'
         )) from exc
     return result

@@ -53,7 +53,7 @@ vi.mock('../reportsQueries', async (importOriginal) => ({
   }),
   useCustomerAcquisition: () =>
     acq.current ?? {
-      data: { new_customers: 21, returning_customers: 8, total_customers: 29, retention_percent: 27.6 },
+      data: { new_customers: 21, returning_customers: 8, total_customers: 29, retention_percent: 27.6, period_buyers: 29 },
     },
 }));
 
@@ -88,7 +88,7 @@ describe('A report whose read failed', () => {
 
   it('a failed refetch does not export the last good figures it left behind', () => {
     acq.current = {
-      data: { new_customers: 21, returning_customers: 8, total_customers: 29, retention_percent: 27.6 },
+      data: { new_customers: 21, returning_customers: 8, total_customers: 29, retention_percent: 27.6, period_buyers: 29 },
       isError: true,
     };
     renderSection('customers');
@@ -115,7 +115,16 @@ describe('Report card exports are the named report', () => {
     renderSection('customers');
     fireEvent.click(card('Customer Report').getByRole('button', { name: 'Export CSV' }));
     expect(exportToCSV.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ new_customers: 21, returning_customers: 8, total_customers: 29, retention_percent: 27.6 }),
+      expect.objectContaining({ new_customers: 21, returning_customers: 8, total_customers: 29, retention_percent: 27.6, period_buyers: 29 }),
+    ]);
+    // UXP-31: the file (and the print, which reads the same table) defines each cohort.
+    expect(exportToCSV.mock.calls[0][2].map((c: { label: string }) => c.label)).toEqual([
+      'Period',
+      'New customers (records created in period)',
+      'Returning customers (more than one order in period)',
+      'Buyers in period',
+      'Retention (% of buyers in period)',
+      'All customer records (any date)',
     ]);
   });
 
