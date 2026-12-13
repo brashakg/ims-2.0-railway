@@ -26,11 +26,13 @@ function parseLensPrice(raw: string | null): number | null {
 // refused read or an outage showed "No lens brands configured" over masters an
 // Admin had already saved, and offered Add buttons on top of it. Same split as
 // the Billing +Lens window: refused (401/403) vs unreachable (5xx/network).
+// The messages describe the READ only: this banner also shows when the re-read
+// after a successful save fails, so it must never say nothing was changed.
 export const LENS_SETTINGS_LOAD_MESSAGES = {
   denied:
     'Your sign-in is not allowed to read the lens masters. Lens Master and Lens Pricing are managed by an Admin or Superadmin.',
   unavailable:
-    'Could not load the lens masters just now (connection or server problem). Nothing has been changed; press Retry.',
+    'Could not load the lens masters just now (connection or server problem). Press Retry.',
 };
 
 export function lensSettingsLoadError(settled: PromiseSettledResult<unknown>[]): string | null {

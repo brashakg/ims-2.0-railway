@@ -70,6 +70,20 @@ describe('Settings > Lens Master load states', () => {
     expect(screen.queryByText(LENS_SETTINGS_LOAD_MESSAGES.unavailable)).not.toBeInTheDocument();
   });
 
+  it('a save that is stored but whose re-read fails is never reported as "nothing changed"', async () => {
+    get.mockImplementation(async (url: string) => ({ data: OK[url] }));
+    (api.post as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: { brand_id: 'LB-2' } });
+    vi.spyOn(window, 'prompt').mockReturnValue('Hoya');
+    render(<LensMasterSection />);
+    await screen.findByText('Zeiss');
+    failOn('/lens-masters/brands', () => httpError(503)); // the refresh after the save fails
+    fireEvent.click(screen.getByRole('button', { name: /Add Brand/ }));
+    const banner = await screen.findByRole('alert');
+    expect(api.post).toHaveBeenCalledWith('/admin/lens/brands', expect.objectContaining({ name: 'Hoya' }));
+    expect(banner).toHaveTextContent(/Could not load the lens masters/);
+    expect(banner).not.toHaveTextContent(/nothing (has been|was) changed|not (been )?saved/i);
+  });
+
   it('a readable empty master still says none configured', async () => {
     get.mockImplementation(async () => ({ data: {} }));
     render(<LensMasterSection />);
