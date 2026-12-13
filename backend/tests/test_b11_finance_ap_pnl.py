@@ -25,7 +25,7 @@ import pathlib
 import re
 import sys
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-unit-tests")
 os.environ.setdefault("ENVIRONMENT", "test")
@@ -658,12 +658,17 @@ def test_d162_f5_a_plain_piece_whose_undo_did_not_save_is_finished_by_pressing_q
     # sits in quarantine -- as a damage undone.
     (["DAMAGE", "UNDO_FAILS", "UNDO"], (500.0, 0.0, 0.0)),
 ])
-def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkeypatch, path, want):
+@pytest.mark.parametrize("known", [True, False])
+def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkeypatch, path, want, known):
     """Residual rr2. A customer-returned piece the return set aside: a DAMAGE
     gives its sale cost back on the loss row's day, and that damage undone
     (set aside again) charges it back on the undo day, so the same physical
     end state is the same COGS whatever path reached it -- a mistaken DAMAGE
-    reversed moves nothing, and DAMAGE -> undo -> RTV equals a straight RTV."""
+    reversed moves nothing, and DAMAGE -> undo -> RTV equals a straight RTV.
+    Residual p3f2 (known=False): a piece of unknown cost (no cost_at_sale,
+    no catalogue cost) -- the statement prices its sale at the 60% estimate
+    (571.43) and its loss row carries 0; the report doors cost its line at
+    0, so they take nothing off for it either (never a negative COGS)."""
     from api.routers import item_events as ie_router
     from database.repositories.product_repository import StockRepository
 
@@ -671,8 +676,18 @@ def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkey
     monkeypatch.setattr(ie_router, "_get_db", lambda: db)
     monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
     adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
-    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
-    db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    sale = 500.0
+    if known:
+        db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+        db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    else:
+        db.products.insert_one({"product_id": "P1"})
+        order = _order("O-X", created_at=datetime(2026, 11, 4, 5, 0))
+        order["items"][0].pop("cost_at_sale")
+        db.orders.insert_one(order)
+        sale = round(952.38 * 0.6, 2)  # the statement's 60% estimate
+        # Same paths, scaled: the sale cost is the estimate, the loss row 0.
+        want = (round((want[0] - want[1]) / 500.0 * sale, 2), 0.0, round(want[2] / 500.0 * sale, 2))
     db.returns.insert_one({**_ret("R-X", "2026-11-05T05:00:00+00:00", condition="DAMAGED", applied=False),
                            "order_id": "O-X", "quarantined_stock_ids": ["U-X"]})
     db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1",
@@ -688,20 +703,115 @@ def test_d162_rr2_a_set_aside_piece_is_one_cost_whatever_path_it_took(db, monkey
             asyncio.run(ie_router.quarantine_release("U-X", ie_router.QuarantineReleaseRequest(disposition=step),
                                                      adm))
     pnl = _pnl_range("2026-11-01", "2099-12-31")
-    assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == want
+    assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == pytest.approx(want, abs=0.01)
     # Residual p3f2: every cost-of-goods door carries the piece ONCE. The
     # statement and its breakdowns agree; the four report doors, which do
     # not net customer returns, keep the sale line's 500 whatever the path
-    # -- a damage never adds a second 500 on top of it.
+    # -- a damage never adds a second 500 on top of it (nor, at unknown
+    # cost, takes off an estimate they never added).
     books, reports = _cost_doors(db, monkeypatch)
-    assert books == (want[0],) * 3
-    assert reports == (500.0, {"S1": 500.0}, {"Other": 500.0}, 0.0)
+    assert books == pytest.approx((want[0],) * 3, abs=0.01)
+    line = 500.0 if known else 0.0
+    assert reports == (line, {"S1": line}, {"Other": line}, 0.0)
     for step in path:  # an undo pressed again, or a retry, adds nothing
         if step == "UNDO":
             writeoff_itc.undo_writeoff(db, db.stock_units.find_one({"stock_id": "U-X"}))
     if path[-1:] == ["DAMAGE"]:  # pressed again
         asyncio.run(ie_router.quarantine_release("U-X", ie_router.QuarantineReleaseRequest(disposition="DAMAGE"),
                                                  adm))
+    assert _pnl_range("2026-11-01", "2099-12-31") == pnl
+
+
+@pytest.mark.parametrize("door, fault", [
+    ("restock", "lost-ack"), ("restock", "no-row"), ("restock", "no-row-twice"),
+    ("lift", "lost-ack"), ("lift", "no-row"),
+])
+def test_p3f2_a_set_aside_piece_released_without_its_row_gives_its_sale_cost_back_once(
+        db, monkeypatch, door, fault):
+    """Residual p3f2-r2. A customer-returned piece set aside (the return's
+    quarantine.in row on record) is put back on sale -- RESTOCK on the item
+    door, or a lift -- and the release's status write lands without its
+    acknowledgement or its ledger row. Its sale cost comes back on that row
+    (customer_return_adjustments), so the press (or the press its 500 names)
+    restores it: COGS 0, 500 given back once, every door agreeing. Pressing
+    again adds nothing. Before: a 409 / silent 200, no row, COGS 500."""
+    from fastapi import HTTPException
+
+    from api.routers import inventory as inv
+    from api.routers import item_events as ie_router
+    from api.services import item_events as ie
+    from database.repositories.product_repository import StockRepository
+
+    repo = StockRepository(db.stock_units)
+    monkeypatch.setattr(ie_router, "_get_db", lambda: db)
+    monkeypatch.setattr(ie_router, "get_stock_repository", lambda: repo)
+    monkeypatch.setattr(inv, "_get_db", lambda: db)
+    monkeypatch.setattr(inv, "get_stock_repository", lambda: repo)
+    adm = {"user_id": "adm", "roles": ["ADMIN"], "store_ids": [], "active_store_id": None}
+    db.products.insert_one({"product_id": "P1", "cost_price": 500.0})
+    db.orders.insert_one(_order("O-X", created_at=datetime(2026, 11, 4, 5, 0)))
+    db.returns.insert_one({**_ret("R-X", "2026-11-05T05:00:00+00:00", condition="DAMAGED", applied=False),
+                           "order_id": "O-X", "quarantined_stock_ids": ["U-X"]})
+    db.stock_units.insert_one({"stock_id": "U-X", "product_id": "P1", "store_id": "S1",
+                               "status": "QUARANTINED", "barcode": "BC-U-X", "quantity": 1})
+    ie.record_post_write_event(db, event_type=ie.ItemEventType.QUARANTINE_IN, actor_id="return",
+                               stock_id="U-X", from_state="SOLD", to_state="QUARANTINED", store_id="S1",
+                               product_id="P1", source_type="RETURN", source_id="R-X",
+                               at=datetime(2026, 11, 5, 5, 0, tzinfo=timezone.utc))
+    if door == "restock":
+        def press():
+            return asyncio.run(ie_router.quarantine_release(
+                "U-X", ie_router.QuarantineReleaseRequest(disposition="RESTOCK"), adm))
+    else:
+        def press():
+            return asyncio.run(inv.lift_quarantine_stock_unit(
+                "U-X", inv.LiftQuarantineRequest(lift_reason="put back by mistake"), adm))
+    coll = type(db.stock_units)
+    real_move, real_row, real_upd, fired = coll.find_one_and_update, coll.insert_one, coll.update_one, []
+    misses = 2 if fault == "no-row-twice" else 1
+
+    def move(self, flt, upd, *a, **k):
+        out = real_move(self, flt, upd, *a, **k)
+        if fault == "lost-ack" and self.name == "stock_units" and not fired                 and (upd.get("$set") or {}).get("status") == "AVAILABLE":
+            fired.append(1)
+            raise RuntimeError("AutoReconnect: acknowledgement lost")
+        return out
+
+    def upd_one(self, flt, upd, *a, **k):  # the lift's own status write
+        out = real_upd(self, flt, upd, *a, **k)
+        if fault == "lost-ack" and self.name == "stock_units" and not fired                 and (upd.get("$set") or {}).get("status") == "AVAILABLE":
+            fired.append(1)
+            raise RuntimeError("AutoReconnect: acknowledgement lost")
+        return out
+
+    def row(self, doc, *a, **k):
+        if fault != "lost-ack" and self.name == "item_events" and doc.get("event_type") == "quarantine.out"                 and len(fired) < misses:
+            fired.append(1)
+            raise RuntimeError("ledger insert failed")
+        return real_row(self, doc, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(coll, "find_one_and_update", move)
+        m.setattr(coll, "update_one", upd_one)
+        m.setattr(coll, "insert_one", row)
+        for _ in range(3):  # the press, then the press its 500 names, as needed
+            try:
+                out = press()
+                break
+            except (HTTPException, RuntimeError) as exc:
+                assert not isinstance(exc, HTTPException) or exc.status_code == 500, exc
+        else:
+            raise AssertionError("never finished")
+    assert fired and db.stock_units.find_one({"stock_id": "U-X"})["status"] == "AVAILABLE"
+    assert out["message"] in ("Quarantine released (RESTOCK)", "Quarantine lifted")
+    assert db.item_events.count_documents({"stock_id": "U-X", "event_type": "quarantine.out"}) == 1
+    pnl = _pnl_range("2026-11-01", "2099-12-31")
+    assert (pnl["cogs"], pnl["stock_loss"], pnl["returns_cogs_reversal"]) == (0.0, 0.0, 500.0)
+    books, _reports = _cost_doors(db, monkeypatch)
+    assert books == (0.0, 0.0, 0.0)
+    with pytest.raises(HTTPException) as again:
+        press()
+    assert again.value.status_code == 409
     assert _pnl_range("2026-11-01", "2099-12-31") == pnl
 
 

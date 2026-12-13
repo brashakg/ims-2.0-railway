@@ -1176,8 +1176,16 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
             reversal: Dict[str, float] = {}
             loss_reversal: Dict[str, float] = {}  # the part a D162 loss row answers
 
-            def _give_back(it, qty=1.0, reversal=reversal, _key=_key, _piece_cost=_piece_cost):
-                reversal[_key(it)] = reversal.get(_key(it), 0.0) + _piece_cost(it) * qty
+            def _door_cost(it, _line=_line) -> float:
+                # The loss part is taken off by the report doors, which cost
+                # the sale line at its own cost or 0 (never the 60% estimate):
+                # priced as they priced it, so it never exceeds what they
+                # added -- an unknown-cost piece is 0 there, not negative.
+                line = _line(it)
+                return (_item_cost(line, cost_by_product) or 0.0) if line is not None else 0.0
+
+            def _give_back(it, qty=1.0, reversal=reversal, _key=_key, cost=_piece_cost):
+                reversal[_key(it)] = reversal.get(_key(it), 0.0) + cost(it) * qty
 
             if orders[ret["order_id"]].get("historical"):
                 # Decision D42(c): IMS never held an imported Shopify order's
@@ -1318,7 +1326,7 @@ def customer_return_adjustments(db, cost_by_product: dict, store_ids=None, from_
                     for m_at, sign, loss_sign in (hm if hm and hm[0][0] == at else [(at, 1.0, 0.0)]):
                         if _in_range(m_at):
                             _give_back(it, sign)
-                            _give_back(it, loss_sign, loss_reversal)
+                            _give_back(it, loss_sign, loss_reversal, cost=_door_cost)
             if not noted and not reversal and not loss_reversal:
                 continue
             shares = [(ret.get("store_id"), 1.0)]
@@ -1358,7 +1366,9 @@ def returned_loss_cost(db, cost_by_product: dict, store_ids=None, from_date=None
     /by-store, /analytics/enterprise-kpis): they keep the sale line's cost
     AND add the Stock loss line, so a returned piece written off as damaged
     would be costed twice; they take this off beside the stock loss they
-    add. {} without a database."""
+    add, priced as they price the sale line (its own cost, else 0 -- never
+    the statement's 60% estimate, which they never added). {} without a
+    database."""
     if db is None:
         return {}
     rows = customer_return_adjustments(db, cost_by_product, store_ids, from_date, to_date)

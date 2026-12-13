@@ -328,12 +328,16 @@ def _release_press(db, unit: dict, req: QuarantineReleaseRequest, current_user: 
     if not ok:
         now = db.get_collection("stock_units").find_one(
             {"stock_id": unit.get("stock_id")}, {"status": 1, "last_event_seq": 1}) or {}
-        damaged = ie.canonical_state(now.get("status")) == ie.StockState.DAMAGED
-        # A DAMAGE whose move saved and only its acknowledgement was lost
-        # (the piece now DAMAGED under a ledger stamp newer than the one this
-        # press read under its claim) is a write-off like any other: its
-        # tail below restores its ledger row and books its loss.
-        if not (disp == "DAMAGE" and damaged and now.get("last_event_seq") not in (None, stamp)):
+        state, seq = ie.canonical_state(now.get("status")), now.get("last_event_seq")
+        damaged = state == ie.StockState.DAMAGED
+        # A move whose status write saved and only its acknowledgement was
+        # lost (the piece now in `target` under a ledger stamp newer than the
+        # one this press read under its claim) -- or, a RESTOCK / RTV pressed
+        # again, such a move whose row never saved (_left_unrecorded) -- is a
+        # release like any other: its tail below restores its ledger row once
+        # (the row a set-aside piece's sale cost comes back on) and finishes.
+        if not (state == target and seq is not None and (
+                seq != stamp or (disp != "DAMAGE" and _left_unrecorded(db, stock_id, seq)))):
             # Drop only a row this request wrote for a move that never
             # happened: a concurrent DAMAGE that won the move owns the same row.
             if disp == "DAMAGE" and not had_row and not damaged:
@@ -352,7 +356,36 @@ def _release_press(db, unit: dict, req: QuarantineReleaseRequest, current_user: 
         out["event"] = _finish_damage(db, stock_id, current_user) or ev
     else:
         writeoff_itc.undo_writeoff(db, unit)
+        out["event"] = _finish_release(db, stock_id, target, disp, current_user) or ev
     return out
+
+
+def _left_unrecorded(db, stock_id, seq) -> bool:
+    """The piece left quarantine without its ledger row: its stamp has no
+    row and the ledger still ends in QUARANTINED. Read off what is stored."""
+    rows = list(db.get_collection("item_events").find({"stock_id": stock_id}))
+    if any(r.get("event_seq") == seq for r in rows):
+        return False
+    last = max(rows, key=lambda r: r.get("event_seq") or 0, default=None)
+    return bool(last) and last.get("to_state") == ie.StockState.QUARANTINED.value
+
+
+def _finish_release(db, stock_id, target, disp, current_user) -> Optional[dict]:
+    """A RESTOCK / RTV's ledger row, restored once when it never saved
+    (_restore_move_row): a failure is a 500 that names the press that
+    finishes it, never a silent 200 with the piece's history short."""
+    unit = db.get_collection("stock_units").find_one({"stock_id": stock_id}) or {}
+    if ie.canonical_state(unit.get("status")) != target:
+        return None  # moved on since: the next move's row is not this one's
+    try:
+        return _restore_move_row(db, unit, target, disp, current_user.get("user_id"))
+    except Exception:  # noqa: BLE001
+        logger.error("[QUARANTINE] %s released (%s), ledger row not saved", stock_id, disp, exc_info=True)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Released ({disp}), but its stock-history row did not save. "
+                   f"Press {disp.title()} again to finish it.",
+        )
 
 
 def _finish_damage(db, stock_id, current_user) -> Optional[dict]:
@@ -382,45 +415,66 @@ def _reverse_damaged(db, unit, current_user, *, when) -> dict:
     )
 
 
-def _damage_event(db, unit: dict, current_user) -> Optional[dict]:
-    """The ledger row of a DAMAGED piece's damage, read off what is stored.
-    The ledger door stamps the unit's last_event_seq in the SAME write as
-    its status and inserts the row after it (services/item_events.
-    record_event: a failed insert is only logged, and a status write whose
-    acknowledgement is lost answers None), so a DAMAGED unit whose stamp
-    has no row is a damage whose row never saved -- nothing else writes
-    DAMAGED. That row is restored here ONCE, keyed by the stamp (a further
-    press finds it), dated and attributed by the piece's GST reversal row
-    (written just ahead of the move by the admin who pressed DAMAGE) else
-    now and this press's admin; a restore that cannot be written raises.
-    A piece damaged before the ledger carries no stamp, or one whose row
-    exists: the latest damage row on record, if any, as before."""
+def _restore_move_row(db, unit: dict, to_state, disp: str, presser, *, actor=None, fallback_at=None) -> Optional[dict]:
+    """The ledger row of the move out of quarantine that last stamped the
+    unit. The ledger door stamps last_event_seq (and last_event_at) in the
+    SAME write as the status and inserts the row after it (services/
+    item_events.record_event: a failed insert is only logged, and a status
+    write whose acknowledgement is lost answers None), so a stamp with no
+    row is a move whose row never saved. That row is restored here ONCE,
+    keyed by the stamp (a further press finds it), dated when the move
+    happened -- its last_event_at, else `fallback_at`, else now -- and
+    attributed to `actor`, else this press's admin; a restore that cannot
+    be written raises. None: no stamp."""
     sid, seq = unit.get("stock_id"), unit.get("last_event_seq")
+    if seq is None:
+        return None
     events = db.get_collection("item_events")
-    rows = list(events.find({"stock_id": sid}))
-    if seq is not None and not any(r.get("event_seq") == seq for r in rows):
-        from ..services.writeoff_itc import COLLECTION
+    row = events.find_one({"stock_id": sid, "event_seq": seq}, {"_id": 0})
+    if row:
+        return row
+    import datetime as _dt  # the class itself: a test clock may stand in for this module's name
 
-        reversal = db.get_collection(COLLECTION).find_one({"_id": str(sid)}) or {}
-        at, presser = reversal.get("recorded_at"), current_user.get("user_id")
-        if isinstance(at, datetime) and at.tzinfo is None:
-            at = at.replace(tzinfo=timezone.utc)  # stored naive UTC; the ledger's `at` is aware
-        if not ie.record_once(
-            db,
-            event_type=ie.ItemEventType.QUARANTINE_OUT,
-            actor_id=reversal.get("recorded_by") or presser,
-            stock_id=sid,
-            from_state=ie.StockState.QUARANTINED,
-            to_state=ie.StockState.DAMAGED,
-            store_id=unit.get("store_id"),
-            product_id=unit.get("product_id"),
-            source_type="MANUAL",
-            source_id=f"damage-seq:{seq}",
-            payload={"disposition": "DAMAGE", "recovered": True, "recovered_by": presser},
-            at=at if isinstance(at, datetime) else None,
-        ):
-            raise RuntimeError(f"{sid}: the ledger row of its DAMAGE move could not be restored")
-        rows = list(events.find({"stock_id": sid}))
+    key = f"{disp.lower()}-seq:{seq}"
+    at = unit.get("last_event_at") or fallback_at
+    at = at if isinstance(at, _dt.datetime) else None
+    if at is not None and at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)  # stored naive UTC; the ledger's `at` is aware
+    if not ie.record_once(
+        db,
+        event_type=ie.ItemEventType.QUARANTINE_OUT,
+        actor_id=actor or presser,
+        stock_id=sid,
+        from_state=ie.StockState.QUARANTINED,
+        to_state=to_state,
+        store_id=unit.get("store_id"),
+        product_id=unit.get("product_id"),
+        source_type="MANUAL",
+        source_id=key,
+        payload={"disposition": disp, "recovered": True, "recovered_by": presser},
+        at=at,
+    ):
+        raise RuntimeError(f"{sid}: the ledger row of its {disp} move could not be restored")
+    return events.find_one({"stock_id": sid, "event_type": ie.ItemEventType.QUARANTINE_OUT.value,
+                            "source_id": key}, {"_id": 0})
+
+
+def _damage_event(db, unit: dict, current_user) -> Optional[dict]:
+    """The ledger row of a DAMAGED piece's damage, read off what is stored:
+    a stamp with no row is restored once (_restore_move_row; nothing else
+    writes DAMAGED), dated when the move happened, else -- a unit stamped
+    before the stamp carried its instant -- by the piece's GST reversal row
+    (written just ahead of the move by the admin who pressed DAMAGE, and
+    attributed to that admin). A piece damaged before the ledger carries no
+    stamp, or one whose row exists: the latest damage row on record, if
+    any, as before."""
+    from ..services.writeoff_itc import COLLECTION
+
+    sid = unit.get("stock_id")
+    reversal = db.get_collection(COLLECTION).find_one({"_id": str(sid)}) or {}
+    _restore_move_row(db, unit, ie.StockState.DAMAGED, "DAMAGE", current_user.get("user_id"),
+                      actor=reversal.get("recorded_by"), fallback_at=reversal.get("recorded_at"))
+    rows = list(db.get_collection("item_events").find({"stock_id": sid}))
     return max((r for r in rows if r.get("to_state") == ie.StockState.DAMAGED.value),
                key=lambda e: e.get("event_seq") or 0, default=None)  # the latest damage
 

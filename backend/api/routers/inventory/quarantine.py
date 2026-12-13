@@ -415,6 +415,16 @@ def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user
     held = release_refusal(_get_db(), unit)
     if held:
         raise HTTPException(status_code=409, detail=held)
+    if current_status == "AVAILABLE" and _lift_unrecorded(_get_db(), unit):
+        # Pressed again after a lift whose status write saved but whose
+        # ledger row did not (the 500 says so): finish it, once.
+        from ...services.writeoff_itc import undo_writeoff
+
+        undo_writeoff(_get_db(), unit)
+        _lift_row(_get_db(), unit, current_user.get("user_id"), unit.get("quarantine_lift_reason"),
+                  unit.get("quarantine_lifted_at"))
+        updated = stock_repo.find_by_id(stock_id) or unit
+        return mask_cost({"stock_unit": updated, "message": "Quarantine lifted"}, current_user, "product")
     if current_status != STOCK_STATUS_QUARANTINED:
         raise HTTPException(
             status_code=409,
@@ -454,30 +464,71 @@ def _lift_press(stock_repo, unit: Dict, req: LiftQuarantineRequest, current_user
     )
 
     # E3w: ledger the QUARANTINED -> AVAILABLE release (additive, no CAS) so the
-    # two divergent QUARANTINED write-paths both land in item_events. Fail-soft.
-    try:
-        from ...services import item_events as ie
-
-        db_le = _get_db()
-        if db_le is not None:
-            ie.record_post_write_event(
-                db_le,
-                event_type=ie.ItemEventType.QUARANTINE_OUT,
-                actor_id=actor,
-                stock_id=stock_id,
-                from_state=ie.StockState.QUARANTINED,
-                to_state=ie.StockState.AVAILABLE,
-                store_id=store_id,
-                product_id=unit.get("product_id"),
-                source_type="F21",
-                payload={"disposition": "RESTOCK",
-                         "lift_reason": req.lift_reason},
-            )
-    except Exception as e:  # noqa: BLE001
-        logger.warning("[INVENTORY] lift-quarantine ledger emit failed: %s", e)
+    # two divergent QUARANTINED write-paths both land in item_events. Not
+    # fail-soft: a set-aside customer-returned piece's sale cost comes back
+    # on this row (finance customer_return_adjustments), so a row that did
+    # not save is a 500 naming the press that finishes it.
+    _lift_row(_get_db(), unit, actor, req.lift_reason, now)
 
     updated = stock_repo.find_by_id(stock_id) or {**unit, **update}
     return mask_cost({"stock_unit": updated, "message": "Quarantine lifted"}, current_user, "product")
+
+
+def _lift_key(unit: Dict) -> str:
+    """A lift's ledger row, keyed by the quarantine cycle it ended (neither
+    field moves at the lift; the next quarantine moves one of them)."""
+    return f"lift:{unit.get('quarantine_generation')}:{unit.get('last_event_seq')}"
+
+
+def _lift_row(db, unit: Dict, actor, lift_reason, at) -> None:
+    """The lift's QUARANTINED -> AVAILABLE ledger row, written once
+    (item_events.record_once, keyed by _lift_key); raises a 500 that names
+    the press that finishes it when it cannot be written."""
+    if db is None:
+        return
+    import datetime as _dt  # the class itself: a test clock may stand in for the module's name
+    from ...services import item_events as ie
+
+    at = at if isinstance(at, _dt.datetime) else None
+    if at is not None and at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)  # stored naive UTC
+    if not ie.record_once(
+        db,
+        event_type=ie.ItemEventType.QUARANTINE_OUT,
+        actor_id=actor,
+        stock_id=unit.get("stock_id"),
+        from_state=ie.StockState.QUARANTINED,
+        to_state=ie.StockState.AVAILABLE,
+        store_id=unit.get("store_id"),
+        product_id=unit.get("product_id"),
+        source_type="F21",
+        source_id=_lift_key(unit),
+        payload={"disposition": "RESTOCK", "lift_reason": lift_reason},
+        at=at,
+    ):
+        logger.error("[INVENTORY] %s lifted, ledger row not saved", unit.get("stock_id"))
+        raise HTTPException(
+            status_code=500,
+            detail="Quarantine lifted, but its stock-history row did not save. Press Lift again to finish it.",
+        )
+
+
+def _lift_unrecorded(db, unit: Dict) -> bool:
+    """A lift that saved without its ledger row: the piece was lifted this
+    cycle (lifted at or after it was quarantined) and the ledger still ends
+    in QUARANTINED. Read off what is stored."""
+    if db is None or not unit.get("quarantine_lifted_at"):
+        return False
+    q_at, l_at = unit.get("quarantine_at"), unit.get("quarantine_lifted_at")
+    try:
+        if q_at is not None and l_at < q_at:
+            return False
+    except TypeError:
+        return False
+    from ...services import item_events as ie
+
+    last = ie.unit_history(db, unit.get("stock_id"))[-1:]
+    return bool(last) and last[0].get("to_state") == ie.StockState.QUARANTINED.value
 
 
 @router.get("/stock/quarantined")

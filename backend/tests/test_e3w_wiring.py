@@ -162,6 +162,59 @@ def test_lift_quarantine_unchanged_behavior_and_ledger_row(inv_env):
     assert rows[0]["to_state"] == "AVAILABLE"
 
 
+@pytest.mark.parametrize("fault", ["lost-ack", "no-row"])
+def test_a_lift_whose_row_did_not_save_is_a_500_the_lift_again_finishes_once(inv_env, monkeypatch, fault):
+    """Residual p3f2-r2. The lift's QUARANTINED -> AVAILABLE row is the one a
+    set-aside customer-returned piece's sale cost comes back on, so it is no
+    longer fail-soft: a lift whose status write lost its acknowledgement, or
+    whose row did not save, fails loudly (no-row: a 500 naming the press),
+    and Lift pressed again restores the row ONCE, dated when the piece was
+    lifted. A further press is the plain 409."""
+    from fastapi import HTTPException
+    from api.routers.inventory import (
+        quarantine_stock_unit, lift_quarantine_stock_unit,
+        QuarantineRequest, LiftQuarantineRequest,
+    )
+    from api.services import item_events as ie
+
+    db, repo = inv_env["db"], inv_env["stock_repo"]
+    inv_env["add_unit"]("Q-LIFT")
+    _run(quarantine_stock_unit("Q-LIFT", QuarantineRequest(reason="DEFECTIVE"), _MANAGER))
+    lift = LiftQuarantineRequest(lift_reason="mis-quarantine correction")
+    fired = []
+    with monkeypatch.context() as m:
+        if fault == "lost-ack":
+            real = repo.update_if
+
+            def lost_ack(*a, **k):
+                real(*a, **k)
+                fired.append(1)
+                raise RuntimeError("AutoReconnect: acknowledgement lost")
+            m.setattr(repo, "update_if", lost_ack)
+        else:
+            def no_row(*a, **k):
+                fired.append(1)
+                return None
+            m.setattr(ie, "record_post_write_event", no_row)
+        with pytest.raises((HTTPException, RuntimeError)) as exc:
+            _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
+    if fault == "no-row":
+        assert exc.value.status_code == 500 and "Press Lift again" in exc.value.detail
+
+    def outs():
+        return _events(db, "Q-LIFT", "quarantine.out")
+    assert fired and repo.find_by_id("Q-LIFT")["status"] == "AVAILABLE" and outs() == []
+    out = _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
+    assert out["message"] == "Quarantine lifted"
+    (row,) = outs()
+    unit = repo.find_by_id("Q-LIFT")
+    assert (row["from_state"], row["to_state"], row["source_type"]) == ("QUARANTINED", "AVAILABLE", "F21")
+    assert row["at"] == unit["quarantine_lifted_at"]  # dated when lifted
+    with pytest.raises(HTTPException) as again:
+        _run(lift_quarantine_stock_unit("Q-LIFT", lift, _MANAGER))
+    assert again.value.status_code == 409 and len(outs()) == 1
+
+
 def test_quarantine_legacy_lowercase_status_canonicalised(inv_env):
     """A unit minted with legacy lowercase 'available' still quarantines and the
     ledger row carries the canonical AVAILABLE (never a raw lowercase string)."""

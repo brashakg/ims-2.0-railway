@@ -579,13 +579,13 @@ def _damage_books(env, sid):
             product_cost.stock_loss_by(db, "store_id"))
 
 
-def _fail_damage_rows(env, monkeypatch, times):
-    """The ledger insert of a '-> DAMAGED' row fails `times` times."""
+def _fail_damage_rows(env, monkeypatch, times, to_state="DAMAGED"):
+    """The ledger insert of a '-> DAMAGED' (or `to_state`) row fails `times` times."""
     events = env["db"].get_collection("item_events")
     real, fired = events.insert_one, []
 
     def insert_one(doc, *a, **k):
-        if doc.get("to_state") == "DAMAGED" and len(fired) < times:
+        if doc.get("to_state") == to_state and len(fired) < times:
             fired.append(1)
             raise RuntimeError("ledger insert failed")
         return real(doc, *a, **k)
@@ -690,6 +690,80 @@ def test_a_damage_whose_ledger_row_cannot_be_restored_is_a_500_the_press_again_f
     assert _damage_books(env, "U-TWICE") == _ONE_LOSS
     _run(quarantine_release("U-TWICE", damage, _ADMIN))
     assert _damage_books(env, "U-TWICE") == _ONE_LOSS
+
+
+@pytest.mark.parametrize("fault", ["lost-ack", "no-row", "no-row-twice"])
+@pytest.mark.parametrize("disp, target", [("RESTOCK", "AVAILABLE"), ("RTV", "RTV")])
+def test_a_release_whose_move_saved_without_its_row_or_acknowledgement_is_recorded_once(
+        env, monkeypatch, disp, target, fault):
+    """Residual p3f2-r2, the DAMAGE door's sibling: a RESTOCK / RTV whose
+    status write lands but loses its acknowledgement, or whose ledger row
+    does not save (a set-aside customer-returned piece's sale cost comes
+    back on that row). The press answers the release -- never 'not
+    quarantined' over a piece it moved, never a silent 200 with no row --
+    with ONE quarantine.out row restored, keyed by the stamp and dated when
+    the move happened. no-row-twice: the row fails to save AND to be
+    restored: a 500 that names the press, which finishes it. Pressing again
+    after that is a plain 409 that adds nothing."""
+    from fastapi import HTTPException
+    from api.routers.item_events import quarantine_release, QuarantineReleaseRequest
+
+    _quarantined(env, "U-REL")
+    units = env["db"].get_collection("stock_units")
+    req = QuarantineReleaseRequest(disposition=disp)
+    if fault == "lost-ack":
+        real, fired = units.find_one_and_update, []
+
+        def lost_ack(filter, update, **kw):
+            out = real(filter, update, **kw)
+            if (update.get("$set") or {}).get("status") == target and not fired:
+                fired.append(1)
+                raise RuntimeError("AutoReconnect: acknowledgement lost")
+            return out
+        monkeypatch.setattr(units, "find_one_and_update", lost_ack)
+    else:
+        fired = _fail_damage_rows(env, monkeypatch, 2 if fault == "no-row-twice" else 1, to_state=target)
+
+    def outs():
+        return [e for e in _events(env, "U-REL") if e.get("event_type") == "quarantine.out"]
+    if fault == "no-row-twice":
+        with pytest.raises(HTTPException) as exc:
+            _run(quarantine_release("U-REL", req, _MANAGER))
+        assert exc.value.status_code == 500 and f"Press {disp.title()} again" in exc.value.detail
+        assert units.find_one({"stock_id": "U-REL"})["status"] == target and outs() == []
+    out = _run(quarantine_release("U-REL", req, _MANAGER))
+    assert fired and out["message"] == f"Quarantine released ({disp})"
+    unit = units.find_one({"stock_id": "U-REL"})
+    assert unit["status"] == target and unit.get("quarantine_press") is None
+    (row,) = outs()
+    assert (row["from_state"], row["to_state"], row["source_id"], row["payload"]["recovered"]) == (
+        "QUARANTINED", target, f"{disp.lower()}-seq:{unit['last_event_seq']}", True)
+    assert out["event"]["event_id"] == row["event_id"]
+    assert row["at"] == unit["last_event_at"]  # dated when the move happened, not when restored
+    for _ in range(2):  # pressed again: a plain 409, nothing added
+        with pytest.raises(HTTPException) as again:
+            _run(quarantine_release("U-REL", req, _MANAGER))
+        assert again.value.status_code == 409
+    assert len(outs()) == 1
+
+
+def test_a_released_piece_whose_row_is_on_record_is_never_given_a_second(env):
+    """Control: a RESTOCK that saved normally, pressed again, is a plain 409
+    (its stamp has its row); a piece AVAILABLE whose stamp has no row but
+    whose ledger does not end in QUARANTINED (it never left quarantine
+    unrecorded) gets no quarantine.out row either."""
+    from fastapi import HTTPException
+    from api.routers.item_events import quarantine_release, QuarantineReleaseRequest
+
+    req = QuarantineReleaseRequest(disposition="RESTOCK")
+    _quarantined(env, "U-OK")
+    _run(quarantine_release("U-OK", req, _MANAGER))
+    env["add_unit"]("U-LOOSE", last_event_seq=999)
+    for sid in ("U-OK", "U-LOOSE"):
+        rows = len(_events(env, sid))
+        with pytest.raises(HTTPException) as again:
+            _run(quarantine_release(sid, req, _MANAGER))
+        assert again.value.status_code == 409 and len(_events(env, sid)) == rows
 
 
 @pytest.mark.parametrize("stamped", [False, True])

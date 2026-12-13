@@ -415,6 +415,7 @@ def record_event(
     seq = _allocate_seq(db)
     if seq is None:
         return None
+    at = _now()
 
     # 1. CAS the stock_units projection FIRST (when this event owns a unit
     #    status change). Guard on the expected from_state so a racing writer or
@@ -442,7 +443,9 @@ def record_event(
                     cas_filter.update(status_match(frm_state))
                 else:
                     cas_filter["status"] = frm
-            set_block: dict = {"status": to, "last_event_seq": seq}
+            # The stamp's instant rides the SAME write: a move whose row never
+            # saved is restored dated when it happened, not when it was found.
+            set_block: dict = {"status": to, "last_event_seq": seq, "last_event_at": at}
             if serial is not None:
                 set_block["serial"] = serial
             if isinstance(payload, dict):
@@ -492,7 +495,7 @@ def record_event(
         "source_type": source_type,
         "source_id": source_id,
         "payload": payload or {},
-        "at": _now(),
+        "at": at,
     }
     try:
         db.get_collection("item_events").insert_one(dict(doc))

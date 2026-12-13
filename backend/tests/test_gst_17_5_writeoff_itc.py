@@ -1201,6 +1201,58 @@ def test_a_damage_cut_off_at_its_move_is_one_reversal_and_one_loss(world, octobe
     assert again["message"] == "Already written off as damaged" and books() == want
 
 
+@pytest.mark.parametrize("billed", [True, False])
+def test_a_damage_finished_by_a_later_press_is_dated_on_its_damage_day(world, october, monkeypatch, billed):
+    """Residual p3f2-r2. The DAMAGE move saves without its ledger row and the
+    restore fails too (a 500 naming the press); the press that finishes it
+    comes on a later IST day AND month. The restored row -- and with it the
+    D162 loss -- is dated when the piece was damaged (the move's own stamp,
+    written with its status), never the finishing press's day: for a billed
+    piece (it has a GST reversal row) and an unbilled one (none)."""
+    from fastapi import HTTPException
+
+    from api.services import product_cost
+
+    db = world["db"]
+    _stocked(db, "GRN-WO-P3H")
+    if billed:
+        _line_bill("GRN-WO-P3H", "TAX-WO-P3H")
+    sid = "SU-GRN-WO-P3H-0"
+    _press("item", sid)  # into quarantine through the ledger door
+
+    def clock(at):
+        class _At(datetime):
+            @classmethod
+            def utcnow(cls):
+                return at
+        monkeypatch.setattr(iev, "datetime", _At)
+        monkeypatch.setattr(iev.ie, "_now", lambda: at.replace(tzinfo=timezone.utc))
+    coll, fired = type(db.stock_units), []
+    real_row = coll.insert_one
+
+    def row(self, doc, *a, **k):
+        if self.name == "item_events" and doc.get("to_state") == "DAMAGED" and len(fired) < 2:
+            fired.append(1)
+            raise RuntimeError("ledger insert failed")
+        return real_row(self, doc, *a, **k)
+    monkeypatch.setattr(coll, "insert_one", row)
+    damage = iev.QuarantineReleaseRequest(disposition="DAMAGE")
+    clock(datetime(2026, 10, 31, 17, 0))  # 22:30 IST, 31 October
+    with pytest.raises(HTTPException) as exc:
+        _run(iev.quarantine_release(sid, damage, current_user=ADMIN))
+    assert exc.value.status_code == 500 and len(fired) == 2
+    clock(datetime(2026, 11, 1, 0, 30))  # 06:00 IST, 1 November: the finishing press
+    again = _run(iev.quarantine_release(sid, damage, current_user=ADMIN))
+    assert again["message"] == "Already written off as damaged"
+    (restored,) = [e for e in db.item_events.find({"stock_id": sid}) if e.get("to_state") == "DAMAGED"]
+    assert restored["payload"]["recovered"] is True
+    assert restored["at"].replace(tzinfo=None) == datetime(2026, 10, 31, 17, 0)
+    assert db.itc_writeoff_reversals.count_documents({"_id": sid}) == (1 if billed else 0)
+    october_loss = product_cost.stock_loss_by(db, from_day="2026-10-01", to_day="2026-10-31").get(None, 0.0)
+    november_loss = product_cost.stock_loss_by(db, from_day="2026-11-01", to_day="2026-11-30").get(None, 0.0)
+    assert october_loss == product_cost.stock_loss_by(db).get(None) > 0 and november_loss == 0.0
+
+
 @pytest.mark.parametrize("door", ["restock", "lift"])
 def test_a_quarantined_piece_put_back_on_sale_keeps_no_reversal(world, october, door):
     """A reversal left on a quarantined piece (a damage cut off after its
