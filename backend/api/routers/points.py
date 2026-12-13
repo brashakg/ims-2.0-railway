@@ -441,7 +441,7 @@ def _build_row(
         raise HTTPException(status_code=422, detail=str(exc))
     except scorecard_engine.WalkoutsUnreadableError as exc:
         # A failed walkout read is not "zero walkouts": refuse before any
-        # write (503 = this API's deliberate "nothing was saved" stop).
+        # write (503 = this API's deliberate "not saved" stop).
         raise HTTPException(status_code=503, detail=str(exc))
     row["date"] = datetime.combine(payload.date, datetime.min.time())
     row["staff_name"] = _resolve_staff_name(payload.staff_id)

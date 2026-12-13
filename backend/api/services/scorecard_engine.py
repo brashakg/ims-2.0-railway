@@ -84,7 +84,7 @@ class WalkoutsUnreadableError(Exception):
     not "zero walkouts": scoring it as zero hands out the full 20 conversion
     points (or drops the 90-day retro credit) and that row feeds eligibility
     and payout rupees. Same refusal pattern as FootfallMissingError: the HTTP
-    layer turns it into a 503 "nothing was saved"; an explicit numeric
+    layer turns it into a 503 "this entry was not saved"; an explicit numeric
     conversion value never reaches the read (manager override).
     """
 
@@ -92,8 +92,8 @@ class WalkoutsUnreadableError(Exception):
         self.date_str = date_str
         super().__init__(
             f"Walkouts could not be read for {date_str}, so the conversion "
-            f"score was not filled in. Nothing was saved. Try again, or "
-            f"supply an explicit conversion score."
+            f"score could not be filled in and this entry was not saved. "
+            f"Try again, or supply an explicit conversion score."
         )
 
 

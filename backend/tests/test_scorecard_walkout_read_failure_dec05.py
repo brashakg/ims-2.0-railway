@@ -9,8 +9,8 @@ read ERROR was swallowed twice (repository -> [] and engine -> []), so:
   * failed today-read  -> scored as zero walkouts -> full 20 points, row saved
   * failed 90-day read -> retro credit dropped    -> under-scored, row saved
 
-Required: either failed read REFUSES the save (503, "could not be read,
-nothing was saved") and NO row is written; a healthy read scores exactly as
+Required: either failed read REFUSES the save (503, "could not be read ...
+this entry was not saved") and NO row is written; a healthy read scores exactly as
 before; a genuinely empty day still scores 20; the manager override (explicit
 conversion) and the role / store boundaries are unchanged.
 
@@ -184,7 +184,7 @@ def test_failed_walkout_read_refuses_save_and_writes_no_row(
     assert resp.status_code == 503, resp.text
     detail = resp.json()["detail"]
     assert "could not be read" in detail.lower()
-    assert "nothing was saved" in detail.lower()
+    assert "this entry was not saved" in detail.lower()
     assert "footfall" not in detail.lower()  # not the wrong-screen 422 text
     assert broken.find_calls >= 1  # the refusal came from the read itself
     assert _points_rows(patched) == []
@@ -250,6 +250,7 @@ def test_bulk_save_reports_the_refusal_per_row_and_saves_the_rest(
     failure = body["failures"][0]
     assert failure["staff_id"] == "S1" and failure["status_code"] == 503
     assert "could not be read" in failure["detail"].lower()
+    assert "this entry was not saved" in failure["detail"].lower()
     rows = _points_rows(patched)
     assert [r["staff_id"] for r in rows] == ["S2"]
     assert rows[0]["conversion"] == 12
