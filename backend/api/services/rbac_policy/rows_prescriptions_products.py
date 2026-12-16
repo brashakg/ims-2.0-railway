@@ -212,6 +212,19 @@ ROWS: List[Dict[str, object]] = [
         "path": "/api/v1/products",
         "allowed": ["ADMIN", "CATALOG_MANAGER"],
     },
+    # The IMPORT door (the TechCherry catalogue migration) and its Approve:
+    # the same catalogue write roles as the create door above, so the
+    # products:write grant union is unchanged; SUPERADMIN auto-passes.
+    {
+        "method": "POST",
+        "path": "/api/v1/products/import",
+        "allowed": ["ADMIN", "CATALOG_MANAGER"],
+    },
+    {
+        "method": "POST",
+        "path": "/api/v1/products/{product_id}/approve-import",
+        "allowed": ["ADMIN", "CATALOG_MANAGER"],
+    },
     {
         "method": "GET",
         "path": "/api/v1/products/brands/list",

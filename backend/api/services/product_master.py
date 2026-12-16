@@ -2619,6 +2619,7 @@ def normalise_payload(
     as_draft: bool = False,
     force_draft: bool = False,
     provisional: bool = False,
+    import_pending: bool = False,
     extra_fields: Optional[Dict[str, Any]] = None,
     product_repo=None,
     db=None,
@@ -2879,6 +2880,14 @@ def normalise_payload(
     # active-only /products search POS sells from.
     if provisional:
         doc["provisional"] = True
+        doc["is_active"] = False
+    # import_pending (the IMPORT door, POST /products/import): a product a
+    # migration tool brought in waits for a person's approval. Inactive, so it
+    # is off the active-only search POS sells from and off the website
+    # (shopify_push.listing._not_ready); in Needs review until approve_import
+    # switches it on. Never cleared by a save -- only the approve door.
+    if import_pending:
+        doc["import_pending"] = True
         doc["is_active"] = False
     return doc
 
@@ -3562,6 +3571,7 @@ def build_canonical_product(
         created_by_name=p.get("created_by_name") or p.get("actor_name"),
         as_draft=bool(p.get("as_draft", False)),
         provisional=bool(p.get("provisional", False)),
+        import_pending=bool(p.get("import_pending", False)),
         extra_fields=extra_fields,
         product_repo=product_repo,
         db=db,
@@ -3645,6 +3655,7 @@ def create_via_door(
         as_draft=bool(p.get("as_draft", False)),
         force_draft=force_draft,
         provisional=bool(p.get("provisional", False)),
+        import_pending=bool(p.get("import_pending", False)),
         variant_of=p.get("variant_of"),
         family_opt_out=bool(p.get("family_opt_out", False)),
         # The size-variant runbook (scripts/create_large_variants.py, the
@@ -3808,6 +3819,7 @@ def create_product(
     as_draft: bool = False,
     force_draft: bool = False,
     provisional: bool = False,
+    import_pending: bool = False,
     variant_of: Optional[str] = None,
     family_opt_out: bool = False,
     live_lead_rows: bool = False,
@@ -3876,6 +3888,7 @@ def create_product(
         as_draft=as_draft,
         force_draft=force_draft,
         provisional=provisional,
+        import_pending=import_pending,
         extra_fields=extra_fields,
         product_repo=product_repo,
         db=db,
@@ -5627,6 +5640,15 @@ def update_product(
 
     clean: Dict[str, Any] = {k: v for k, v in (patch or {}).items() if v is not None}
 
+    # An import waiting for approval goes on sale through approve_import only
+    # -- whichever door edits it (PUT /products, PUT /products/master).
+    if clean.get("is_active") is True and is_import_pending(current):
+        raise ProductMasterError(
+            "This product is an import waiting for approval. Approve it in Needs review to switch it on.",
+            status=409,
+            field="is_active",
+        )
+
     # Merge price fields against the current doc for the both-directions check.
     new_mrp = clean.get("mrp", current.get("mrp"))
     new_offer = clean.get("offer_price", current.get("offer_price"))
@@ -6054,6 +6076,17 @@ def is_ordered_draft(spine: Optional[Dict[str, Any]]) -> bool:
     )
 
 
+def is_import_pending(spine: Optional[Dict[str, Any]]) -> bool:
+    """THE answer to 'did a migration tool bring this product in, still
+    waiting for a person to approve it' (the IMPORT door, POST
+    /products/import): marked at that door (`import_pending`) and neither
+    deleted nor archived since. Unlike an ordered draft, finishing the
+    catalogue does NOT end it -- only approve_import does, so nothing an
+    import tool sends goes on sale or online without a human press."""
+    s = spine or {}
+    return bool(s.get("import_pending")) and not s.get("deleted_at") and not _is_archived(s)
+
+
 def stamp_ordered_drafts(copies: List[Dict[str, Any]], products_coll) -> List[Dict[str, Any]]:
     """Stamp each catalogue copy with `ordered_draft` -- is_ordered_draft of
     the product it copies -- and, on one, that product's id
@@ -6063,34 +6096,129 @@ def stamp_ordered_drafts(copies: List[Dict[str, Any]], products_coll) -> List[Di
     pim_product_id (a door-made copy's id) or its sku. Mutates and returns
     `copies`; a read error raises (no queue answers from half the data)."""
     drafts: Dict[str, str] = {}
+    # Products the IMPORT door brought in, still awaiting approval
+    # (is_import_pending) -- stamped `import_pending` the same way.
+    imports: Dict[str, str] = {}
     if products_coll is not None:
-        for spine in products_coll.find({"provisional": True}):
-            if is_ordered_draft(spine):
-                for key in (spine.get("product_id"), spine.get("pim_product_id"), spine.get("sku")):
-                    if key:
-                        drafts[str(key)] = spine.get("product_id")
-    for doc in copies:
-        spine_id = next(
+        for flag, rule, into in (
+            ("provisional", is_ordered_draft, drafts),
+            ("import_pending", is_import_pending, imports),
+        ):
+            for spine in products_coll.find({flag: True}):
+                if rule(spine):
+                    for key in (spine.get("product_id"), spine.get("pim_product_id"), spine.get("sku")):
+                        if key:
+                            into[str(key)] = spine.get("product_id")
+
+    def _match(doc: Dict[str, Any], found: Dict[str, str]) -> Optional[str]:
+        return next(
             (
-                drafts[str(k)]
+                found[str(k)]
                 for k in (doc.get("spine_product_id"), doc.get("id"), doc.get("sku"))
-                if k and str(k) in drafts
+                if k and str(k) in found
             ),
             None,
         )
+
+    for doc in copies:
+        spine_id = _match(doc, drafts)
+        import_id = None if spine_id else _match(doc, imports)
         doc["ordered_draft"] = spine_id is not None
-        if spine_id:
-            doc["spine_product_id"] = spine_id
+        doc["import_pending"] = import_id is not None
+        if spine_id or import_id:
+            doc["spine_product_id"] = spine_id or import_id
     return copies
 
 
 def in_needs_review(doc: Dict[str, Any]) -> bool:
     """The Needs-review queue (its list, count and badge) over a stamped copy
-    (stamp_ordered_drafts): an ordered draft, or an import awaiting review. A
-    copy still marked for review whose product is finished is in neither."""
-    return bool(doc.get("ordered_draft")) or (
-        bool(doc.get("needs_review")) and not doc.get("spine_product_id")
+    (stamp_ordered_drafts): an ordered draft, a product the IMPORT door brought
+    in that nobody has approved yet, or an imported catalogue copy awaiting
+    review. A copy still marked for review whose product is finished is in
+    none."""
+    return (
+        bool(doc.get("ordered_draft"))
+        or bool(doc.get("import_pending"))
+        or (bool(doc.get("needs_review")) and not doc.get("spine_product_id"))
     )
+
+
+def approve_import(
+    *,
+    product_id: str,
+    actor: str,
+    actor_name: Optional[str] = None,
+    product_repo=None,
+    audit_repo=None,
+    db=None,
+) -> Dict[str, Any]:
+    """THE human press that ends an import's hold (is_import_pending): the
+    product leaves Needs review and is switched on -- sellable at POS, and
+    eligible for the website by the usual rules (brand default, photo).
+
+    Refused (409) when the product is not an import awaiting approval; (403)
+    when the person pressing is the one whose login imported it -- an import
+    tool never approves its own rows; (422) while a catalogue field other than
+    the cost is still missing (gaps_before_cost: cost arrives with the
+    supplier bill, as for every product). The reviewer notes the import
+    carried are cleared; who approved and when are stamped. Returns the
+    updated spine."""
+    if product_repo is None:
+        raise ProductMasterError("No product repository.", status=500)
+    current = product_repo.find_by_id(product_id)
+    if current is None:
+        raise ProductMasterError("Product not found.", status=404)
+    if not is_import_pending(current):
+        raise ProductMasterError(
+            "This product is not an import waiting for approval.", status=409
+        )
+    if actor and actor == current.get("imported_by"):
+        raise ProductMasterError(
+            "An import is approved by someone other than the login that imported it.",
+            status=403,
+        )
+    missing = gaps_before_cost(current)
+    if missing:
+        labels = ", ".join(field_label(k) for k in missing)
+        raise ProductMasterError(
+            f"Finish the product before approving it -- still missing: {labels}.",
+            status=422,
+            field=missing[0],
+        )
+    status, gaps = compute_catalog_status(current)
+    patch: Dict[str, Any] = {
+        "import_pending": False,
+        "is_active": True,
+        "review_notes": [],
+        "catalog_status": status,
+        "done_gaps": gaps,
+        "import_approved_by": actor,
+        "import_approved_by_name": actor_name or resolve_actor_name(actor, db=db),
+        "import_approved_at": utc_now_iso(),
+    }
+    product_repo.update(product_id, patch)
+    updated = product_repo.find_by_id(product_id) or {**current, **patch}
+    mirror_update_to_catalog_twin(
+        product_id=product_id, current=updated, patch={"is_active": True}, db=db,
+    )
+    if audit_repo is not None:
+        try:
+            audit_repo.create(
+                {
+                    "action": "product.import_approved",
+                    "actor": actor,
+                    "user_id": actor,
+                    "entity_type": "product",
+                    "entity_id": product_id,
+                    "timestamp": datetime.now(),
+                    "ts": utc_now_iso(),
+                    "before": {"import_pending": True, "is_active": current.get("is_active")},
+                    "after": {"import_pending": False, "is_active": True, "catalog_status": status},
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[PM] audit write failed for %s: %s", product_id, exc)
+    return updated
 
 
 def assert_draft_floor(doc: Dict[str, Any]) -> None:

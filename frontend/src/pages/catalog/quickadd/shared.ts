@@ -45,11 +45,35 @@ import type { ProductFlag } from '../../../services/api/catalog';
 // orderedDraft: a spine item ordered on a PO before it was catalogued and not
 // finished yet (the server's `ordered_draft`) -- nothing of it is on the shelf
 // or sold, so its category can still be put right in the editor.
+// importPending: a spine product the import door (POST /products/import)
+// brought in, waiting for a person's Approve (the server's `import_pending`);
+// its category can still be put right, and the import tool's notes show.
+export type ImportReviewNote = {
+  code: string;
+  message: string;
+  severity?: 'info' | 'warning' | 'problem';
+  field?: string;
+  suggestion?: string;
+};
+
+export type ImportSourceInfo = {
+  system?: string;
+  key?: string;
+  label?: string;
+  group?: string;
+  barcodes?: string[];
+  urls?: string[];
+  batch?: string;
+};
+
 export type EditMode = {
   kind: 'spine' | 'catalog';
   id: string;
   sku: string;
   orderedDraft?: boolean;
+  importPending?: boolean;
+  reviewNotes?: ImportReviewNote[];
+  importSource?: ImportSourceInfo;
   /** G1: the model's lead when the product is a colour/size of a model --
    *  its model-level fields are edited on the model. */
   variantOf?: string;

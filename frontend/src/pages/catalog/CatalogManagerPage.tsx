@@ -90,6 +90,7 @@ import {
   docImages,
   docMrp,
   docOffer,
+  isImportPending,
   isOrderedDraft,
   type CatalogDrawerItem,
 } from './CatalogProductDrawer';
@@ -474,7 +475,9 @@ export function CatalogManagerPage({
           docs.map((doc) =>
             // A manager's typed-in draft (audit C1) already HAS its billing
             // row: it opens in the product editor, never the import approve.
-            isOrderedDraft(doc)
+            // So does a product the import door brought in (its own Approve
+            // is in the editor).
+            isOrderedDraft(doc) || isImportPending(doc)
               ? { kind: 'spine' as const, doc: { ...doc, product_id: doc.spine_product_id } }
               : { kind: 'imported' as const, doc }
           ),
@@ -723,7 +726,8 @@ export function CatalogManagerPage({
   // In Needs review a tick is for the bulk approve: never an archived row,
   // nor an ordered draft (finished in the product editor, never approved).
   const canTick = (it: CatalogDrawerItem) =>
-    segment !== 'review' || (!it.doc.deleted_at && !isOrderedDraft(it.doc));
+    segment !== 'review' ||
+    (!it.doc.deleted_at && !isOrderedDraft(it.doc) && !isImportPending(it.doc));
   const tickable = items.filter(canTick);
   // G1: a model row stands for ALL its colours/sizes -- ticking it ticks
   // every one of them (the bar and the dialogs count items, not rows).
@@ -1142,7 +1146,8 @@ export function CatalogManagerPage({
                   const offer = docOffer(doc);
                   const hasDiscount = mrp !== null && offer !== null && offer < mrp;
                   const orderedDraft = isOrderedDraft(doc);
-                  const inactive = doc.is_active === false && !orderedDraft;
+                  const importPending = isImportPending(doc);
+                  const inactive = doc.is_active === false && !orderedDraft && !importPending;
                   const needsReview = it.kind === 'imported' && Boolean(doc.needs_review);
                   const hasPhoto = doc.has_photo as boolean | undefined;
                   const online = doc.online as OnlineState | undefined;
@@ -1227,6 +1232,10 @@ export function CatalogManagerPage({
                             ) : orderedDraft ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700">
                                 <AlertTriangle className="h-3 w-3" /> Ordered — finish it
+                              </span>
+                            ) : importPending ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                                <AlertTriangle className="h-3 w-3" /> Imported — review &amp; approve
                               </span>
                             ) : doc.deleted_at ? (
                               <span className="inline-flex items-center rounded-full bg-gray-200 px-2 py-0.5 text-[10px] font-medium text-gray-700">

@@ -50,7 +50,8 @@ export function IdentitySection({ form }: { form: QuickAddForm }) {
   // "Auto-fill with AI" (description) round-trip in flight.
   const [generatingDesc, setGeneratingDesc] = useState(false);
   // A finished product's category is locked in the editor; an ordered draft's is not.
-  const categoryLocked = editMode?.kind === 'spine' && !editMode.orderedDraft;
+  const categoryLocked =
+    editMode?.kind === 'spine' && !editMode.orderedDraft && !editMode.importPending;
 
   // Field list with required flags from the canonical registry (registryReady
   // is a render dependency so the markers update when the registry arrives).
