@@ -258,6 +258,7 @@ export function EmployeeSelfService() {
       <h1>${esc(payslip.employee_name) || 'Payslip'}</h1>
       <div class="sub">${monthLabel}${payslip.employee_id ? ' &middot; ' + esc(payslip.employee_id) : ''}${payslipStatus ? ' &middot; ' + payslipStatus : ''}</div>
       <table>
+        ${bd.incentive != null ? `<tr><td>Incentive (included in gross)</td><td class="r">${rupee(bd.incentive)}</td></tr>` : ''}
         <tr><td>Gross Salary</td><td class="r">${rupee(bd.gross_salary)}</td></tr>
         <tr><td>Total Deductions</td><td class="r">${rupee(bd.total_deductions)}</td></tr>
         <tr class="net"><td>Net Pay</td><td class="r">${rupee(bd.net_pay)}</td></tr>
@@ -384,6 +385,9 @@ export function EmployeeSelfService() {
                 <div className="bg-gray-50 rounded-lg p-3">
                   <p className="text-xs text-gray-500 mb-0.5">Gross</p>
                   <p className="font-semibold text-gray-900">{rupee(payslipBd.gross_salary)}</p>
+                  {payslipBd.incentive > 0 && (
+                    <p className="text-xs text-gray-500 mt-0.5">incl. incentive {rupee(payslipBd.incentive)}</p>
+                  )}
                 </div>
                 <div className="bg-gray-50 rounded-lg p-3">
                   <p className="text-xs text-gray-500 mb-0.5">Deductions</p>

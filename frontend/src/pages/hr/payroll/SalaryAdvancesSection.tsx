@@ -6,11 +6,12 @@
 import { useEffect } from 'react';
 import { Loader2, Plus, Check, Clock, X } from 'lucide-react';
 import { PayrollAccessNotice } from '../../../components/hr/PayrollAccessNotice';
+import { SettingsLoadError } from '../../../components/settings/SettingsLoadError';
 import { usePayrollContext } from './payrollShared';
 
 export function SalaryAdvancesSection() {
   const {
-    selectedEmployee, setSelectedEmployee, salarySheet, advances, isLoading, noAccess,
+    selectedEmployee, setSelectedEmployee, salarySheet, advances, advancesLoading, advancesError, noAccess,
     showAdvanceForm, setShowAdvanceForm, advanceForm, setAdvanceForm,
     loadAdvances, handleRecordAdvance,
   } = usePayrollContext();
@@ -88,12 +89,14 @@ export function SalaryAdvancesSection() {
 
       {/* Advances list */}
       {selectedEmployee && (
-        isLoading ? (
-          <div className="flex justify-center py-8">
+        advancesLoading ? (
+          <div role="status" aria-label="Loading advances" className="flex justify-center py-8">
             <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
           </div>
         ) : noAccess ? (
           <PayrollAccessNotice message={noAccess} what="salary advances" />
+        ) : advancesError ? (
+          <SettingsLoadError message={advancesError} onRetry={() => loadAdvances(selectedEmployee)} />
         ) : advances.length === 0 ? (
           <div className="text-center py-8 text-gray-500">No advances recorded</div>
         ) : (

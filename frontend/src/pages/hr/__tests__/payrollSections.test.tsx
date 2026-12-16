@@ -186,6 +186,10 @@ describe('each payroll section renders at its own URL inside the HR module', () 
     ).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Payroll Run' })).toHaveAttribute('href', '/hr/payroll-run');
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    // A successful empty read is not a failure: no error, no Retry.
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export/ })).toBeEnabled();
   });
 
   it('advances: the employee picker is fed by the layout load; picking one loads their advances', async () => {
@@ -230,6 +234,485 @@ describe('each payroll section renders at its own URL inside the HR module', () 
     fireEvent.change(picker, { target: { value: 'EMP-1' } });
     expect(await screen.findByText('EARNINGS')).toBeInTheDocument();
     expect(screen.getByText(label)).toBeInTheDocument();
+  });
+});
+
+// DEC05 HQ-PAY12: the Admin payslip lists the incentive, and the earnings
+// rows add up to the gross the server sends (gross now includes incentive).
+describe('payslips: the incentive is an earnings line and the gross includes it', () => {
+  it('Codex fixture: 15,000 + 5,000 + incentive 100 = gross 20,100; - 100 = net 20,000', async () => {
+    const DEC = {
+      payslip: {
+        ...PAYSLIP.payslip, status: 'PAID',
+        breakdown: {
+          ...PAYSLIP.payslip.breakdown, basic: 15000, hra: 5000, special_allowance: 0, incentive: 100,
+          gross_salary: 20100, pf_employee: 0, professional_tax: 0, tds: 100, advance_deduction: 0,
+          total_deductions: 100, net_pay: 20000,
+        },
+      },
+    };
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: DEC };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    const row = (label: string) => (screen.getByText(label).parentElement as HTMLElement).textContent;
+    expect(await screen.findByText('Incentive')).toBeInTheDocument();
+    expect(row('Incentive')).toBe('Incentive₹100');
+    expect(row('Gross Salary')).toBe('Gross Salary₹20,100');
+    expect(row('Net Pay')).toBe('Net Pay₹20,000');
+    // No other allowances on this slip: no empty row for them.
+    expect(screen.queryByText('Other Allowances')).not.toBeInTheDocument();
+  });
+
+  // DEC05 residual (r3): special 2,000 AND other 500 are both earnings; the
+  // other 500 used to be dropped, so the rows fell 500 short of gross.
+  it('special 2,000 and other allowances 500 are separate rows that add up to gross', async () => {
+    const OTH = {
+      payslip: {
+        ...PAYSLIP.payslip, status: 'PAID',
+        breakdown: {
+          ...PAYSLIP.payslip.breakdown, basic: 15000, hra: 5000, conveyance: 0, medical: 0,
+          special_allowance: 2000, other_allowances: 500, incentive: 0,
+          gross_salary: 22500, pf_employee: 0, professional_tax: 0, tds: 0, advance_deduction: 0,
+          total_deductions: 0, net_pay: 22500,
+        },
+      },
+    };
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: OTH };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    const row = (label: string) => (screen.getByText(label).parentElement as HTMLElement).textContent;
+    expect(await screen.findByText('Other Allowances')).toBeInTheDocument();
+    expect(row('Special Allowance')).toBe('Special Allowance₹2,000');
+    expect(row('Other Allowances')).toBe('Other Allowances₹500');
+    expect(row('Gross Salary')).toBe('Gross Salary₹22,500');
+  });
+});
+
+// DEC05 HQ-UX11: a payslip read that FAILS is not "no payslip". The old slip
+// still comes off the screen, the section says the read failed and offers
+// Retry; a genuine empty answer keeps saying "No payslip found".
+describe('payslips: a failed read says so, with Retry, never "No payslip found"', () => {
+  const TWO = {
+    salaries: [SHEET.salaries[0], { ...SHEET.salaries[0], salary_record_id: 'SR-2', employee_id: 'EMP-2', employee_name: 'ZZ Ravi Second' }],
+  };
+  const slip = (employee_id: string, net_pay: number) => ({
+    payslip: { ...PAYSLIP.payslip, employee_id, breakdown: { ...PAYSLIP.payslip.breakdown, net_pay } },
+  });
+
+  it('employee 1 shown, employee 2 read fails -> error + Retry; Retry after recovery shows employee 2', async () => {
+    let down = true;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: TWO };
+      if (url.startsWith('/payroll/payslip/EMP-1/')) return { data: slip('EMP-1', 27000) };
+      if (url.startsWith('/payroll/payslip/EMP-2/')) {
+        if (down) throw Object.assign(new Error('503'), { response: { status: 503 } });
+        return { data: slip('EMP-2', 25500) };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Ravi Second' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('₹27,000')).toBeInTheDocument();
+
+    fireEvent.change(picker, { target: { value: 'EMP-2' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not be loaded/);
+    expect(screen.queryByText('No payslip found for selected month')).not.toBeInTheDocument();
+    expect(screen.queryByText('₹27,000')).not.toBeInTheDocument();
+    expect(screen.queryByText('EARNINGS')).not.toBeInTheDocument();
+
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('₹25,500')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(get).toHaveBeenLastCalledWith(expect.stringMatching(/^\/payroll\/payslip\/EMP-2\/\d+\/\d+$/));
+  });
+
+  it('a 403 shows the access notice, not the read-failed alert, no Retry, no "No payslip found"', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) {
+        throw Object.assign(new Error('403'), {
+          response: { status: 403, data: { detail: "Another employee's payslip is restricted to administrators." } },
+        });
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('You do not have access to payroll data')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No payslip found for selected month')).not.toBeInTheDocument();
+  });
+
+  it('a genuine empty answer stays "No payslip found", with no error and no Retry', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/payslip/')) return { data: { payslip: null } };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('No payslip found for selected month')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+});
+
+// DEC05 HQ-UX11 siblings (the same layout's two other reads). A failed
+// salary-sheet read used to show a banner beside "No payroll run is saved",
+// with no Retry, and the next advances or payslip load wiped the banner, so a
+// paid month could read as "no payroll run" with no error at all. The sheet
+// also feeds the Advances and Payslips employee pickers, so its failure is
+// shown above all three sections.
+const serverDown = () => Object.assign(new Error('503'), { response: { status: 503 } });
+const SHEET_ABSENT = /No payroll run is saved/;
+const sheetParams = { params: { month: expect.any(Number), year: expect.any(Number), store_id: 'ZZ-STORE' } };
+
+describe('salary sheet: a failed read says so, with Retry, never "No payroll run is saved"', () => {
+  it('sheet read fails -> error + Retry, no absence text, Export off; Retry sends ONE read and shows the rows', async () => {
+    let down = true;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') {
+        if (down) throw serverDown();
+        return { data: SHEET };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll', ['ADMIN']);
+    expect(await screen.findByRole('alert', undefined, FIND)).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Payroll Run' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    // An export now would be a header-only file: a "nobody was paid" sheet.
+    expect(screen.getByRole('button', { name: /Export/ })).toBeDisabled();
+
+    down = false;
+    const readsBefore = get.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('ZZ Priya Sheet')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export/ })).toBeEnabled();
+    expect(get.mock.calls.slice(readsBefore)).toEqual([['/payroll/salary-sheet', sheetParams]]);
+  });
+
+  it.each([
+    ['/hr/payroll/advances', 'Select employee for advances'],
+    ['/hr/payroll/payslips', 'Select employee for payslip'],
+  ])('%s: the empty employee picker sits under the sheet error; Retry refills it', async (path, pickerTitle) => {
+    let down = true;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') {
+        if (down) throw serverDown();
+        return { data: SHEET };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute(path, ['ADMIN']);
+    expect(await screen.findByRole('alert', undefined, FIND)).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(await screen.findByTitle(pickerTitle, undefined, FIND)).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'ZZ Priya Sheet' })).not.toBeInTheDocument();
+
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('the error survives an advances load and a payslip load: sheet fails, open Advances then Payslips with an employee picked, back on the sheet it still says failed', async () => {
+    const thisMonth = new Date().getMonth() + 1;
+    const failingMonth = thisMonth === 1 ? 2 : 1;
+    let down = true;
+    get.mockImplementation(async (url: string, config?: { params?: { month?: number } }) => {
+      if (url === '/payroll/salary-sheet') {
+        if (config?.params?.month === failingMonth && down) throw serverDown();
+        return { data: SHEET };
+      }
+      if (url.startsWith('/payroll/advances/')) return { data: ADVANCES };
+      if (url.startsWith('/payroll/payslip/')) return { data: PAYSLIP };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('EARNINGS')).toBeInTheDocument();
+
+    // The month changes with the employee still picked; that month's sheet read fails.
+    fireEvent.change(screen.getByTitle('Select payslip month'), { target: { value: String(failingMonth) } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+
+    // Advances loads the picked employee's list on opening - the load that used to wipe the banner.
+    fireEvent.click(navButton('Advances')!);
+    await screen.findByTitle('Select employee for advances', undefined, FIND);
+    expect(await screen.findByText('Pending')).toBeInTheDocument();
+    expect(get).toHaveBeenCalledWith('/payroll/advances/EMP-1');
+    expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+
+    fireEvent.click(navButton('Salary Sheet')!);
+    expect(await screen.findByTitle('Select payroll month', undefined, FIND)).toHaveValue(String(failingMonth));
+    expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+
+    // Payslips loads the picked employee's payslip on opening - the other load that used to wipe it.
+    const payslipReads = () => get.mock.calls.filter(([url]) => String(url).startsWith('/payroll/payslip/')).length;
+    const payslipReadsBefore = payslipReads();
+    fireEvent.click(navButton('Payslips')!);
+    expect(await screen.findByText('EARNINGS', undefined, FIND)).toBeInTheDocument();
+    expect(payslipReads()).toBe(payslipReadsBefore + 1);
+    expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+
+    fireEvent.click(navButton('Salary Sheet')!);
+    expect(await screen.findByTitle('Select payroll month', undefined, FIND)).toHaveValue(String(failingMonth));
+    expect(screen.getByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+
+    down = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(screen.getByText('ZZ Priya Sheet')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  // The real client retries a failed GET for about 7 seconds before it gives
+  // up, so "still in flight" is a window a person can act in. The salary-sheet
+  // and advances reads used to share ONE loading flag: whichever answered
+  // first ended the other's spinner, and the read still in flight showed as
+  // "No payroll run is saved" / "No advances recorded".
+  it('a sheet read still in flight is a spinner, never "No payroll run is saved", after an advances load finishes', async () => {
+    const thisMonth = new Date().getMonth() + 1;
+    const slowMonth = thisMonth === 1 ? 2 : 1;
+    let failSlowMonth: () => void = () => {};
+    get.mockImplementation(async (url: string, config?: { params?: { month?: number } }) => {
+      if (url === '/payroll/salary-sheet') {
+        if (config?.params?.month === slowMonth) {
+          return new Promise((_resolve, reject) => { failSlowMonth = () => reject(serverDown()); });
+        }
+        return { data: SHEET };
+      }
+      if (url.startsWith('/payroll/advances/')) return { data: ADVANCES };
+      if (url.startsWith('/payroll/payslip/')) return { data: PAYSLIP };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('EARNINGS')).toBeInTheDocument();
+
+    // That month's sheet read starts and does not answer yet.
+    fireEvent.change(screen.getByTitle('Select payslip month'), { target: { value: String(slowMonth) } });
+    // The advances load starts and FINISHES while the sheet read is still out.
+    fireEvent.click(navButton('Advances')!);
+    await screen.findByTitle('Select employee for advances', undefined, FIND);
+    expect(await screen.findByText('Pending')).toBeInTheDocument();
+
+    fireEvent.click(navButton('Salary Sheet')!);
+    expect(await screen.findByTitle('Select payroll month', undefined, FIND)).toHaveValue(String(slowMonth));
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Payroll Run' })).not.toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Loading the salary sheet' })).toBeInTheDocument();
+    // An export now would be the same header-only "nobody was paid" file.
+    expect(screen.getByRole('button', { name: /Export/ })).toBeDisabled();
+
+    await act(async () => { failSlowMonth(); });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/salary sheet could not be loaded/);
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading the salary sheet' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export/ })).toBeDisabled();
+  });
+
+  it('an advances read still in flight is a spinner, never "No advances recorded", after a sheet load finishes', async () => {
+    const thisMonth = new Date().getMonth() + 1;
+    const slowMonth = thisMonth === 1 ? 2 : 1;
+    let releaseSheet: () => void = () => {};
+    let releaseAdvances: () => void = () => {};
+    get.mockImplementation(async (url: string, config?: { params?: { month?: number } }) => {
+      if (url === '/payroll/salary-sheet') {
+        if (config?.params?.month === slowMonth) {
+          return new Promise((resolve) => { releaseSheet = () => resolve({ data: SHEET }); });
+        }
+        return { data: SHEET };
+      }
+      if (url.startsWith('/payroll/advances/')) {
+        return new Promise((resolve) => { releaseAdvances = () => resolve({ data: ADVANCES }); });
+      }
+      if (url.startsWith('/payroll/payslip/')) return { data: PAYSLIP };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll/payslips', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for payslip', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('EARNINGS')).toBeInTheDocument();
+
+    // The month changes (sheet read out), then Advances opens (advances read out).
+    fireEvent.change(screen.getByTitle('Select payslip month'), { target: { value: String(slowMonth) } });
+    fireEvent.click(navButton('Advances')!);
+    await screen.findByTitle('Select employee for advances', undefined, FIND);
+    expect(get).toHaveBeenCalledWith('/payroll/advances/EMP-1');
+
+    // The sheet answers first: the employee list is back, the advances read is still out.
+    await act(async () => { releaseSheet(); });
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    expect(screen.queryByText('No advances recorded')).not.toBeInTheDocument();
+    expect(screen.getByRole('status', { name: 'Loading advances' })).toBeInTheDocument();
+
+    await act(async () => { releaseAdvances(); });
+    expect(await screen.findByText('Pending')).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: 'Loading advances' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No advances recorded')).not.toBeInTheDocument();
+  });
+
+  it('changing the month after a failed read clears the error when the new month answers', async () => {
+    const thisMonth = new Date().getMonth() + 1;
+    const otherMonth = thisMonth === 1 ? 2 : 1;
+    get.mockImplementation(async (url: string, config?: { params?: { month?: number } }) => {
+      if (url === '/payroll/salary-sheet') {
+        if (config?.params?.month === thisMonth) throw serverDown();
+        return { data: { salaries: [], total: 0 } };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll', ['ADMIN']);
+    expect(await screen.findByRole('alert', undefined, FIND)).toHaveTextContent(/salary sheet could not be loaded/);
+    fireEvent.change(screen.getByTitle('Select payroll month'), { target: { value: String(otherMonth) } });
+    // The other month genuinely has no payroll run: the absence text, and no error.
+    expect(await screen.findByText(SHEET_ABSENT)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('a 403 shows the access notice, not the read-failed alert, no Retry, no "No payroll run is saved"', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') {
+        throw Object.assign(new Error('403'), {
+          response: { status: 403, data: { detail: 'The salary sheet is restricted to administrators.' } },
+        });
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    renderRoute('/hr/payroll', ['ADMIN']);
+    expect(await screen.findByText('You do not have access to payroll data', undefined, FIND)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByText(SHEET_ABSENT)).not.toBeInTheDocument();
+  });
+});
+
+describe('advances: a failed read says so, with Retry, never "No advances recorded"', () => {
+  const TWO = {
+    salaries: [SHEET.salaries[0], { ...SHEET.salaries[0], salary_record_id: 'SR-2', employee_id: 'EMP-2', employee_name: 'ZZ Ravi Second' }],
+  };
+  const RAVI = {
+    advances: [{
+      advance_id: 'ADV-7', employee_id: 'EMP-2', employee_name: 'ZZ Ravi Second',
+      amount: 7300, date_requested: '2026-09-07', status: 'approved',
+    }],
+  };
+
+  async function openAdvances() {
+    renderRoute('/hr/payroll/advances', ['ADMIN']);
+    const picker = await screen.findByTitle('Select employee for advances', undefined, FIND);
+    expect(await screen.findByRole('option', { name: 'ZZ Priya Sheet' })).toBeInTheDocument();
+    return picker;
+  }
+
+  it('employee 1 shown, employee 2 read fails -> error + Retry; Retry sends ONE read and shows employee 2', async () => {
+    let down = true;
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: TWO };
+      if (url === '/payroll/advances/EMP-1') return { data: ADVANCES };
+      if (url === '/payroll/advances/EMP-2') {
+        if (down) throw serverDown();
+        return { data: RAVI };
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    const picker = await openAdvances();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('₹1,000')).toBeInTheDocument();
+
+    fireEvent.change(picker, { target: { value: 'EMP-2' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/advances could not be loaded/);
+    expect(screen.queryByText('No advances recorded')).not.toBeInTheDocument();
+    expect(screen.queryByText('Failed to load advances')).not.toBeInTheDocument();
+    expect(screen.queryByText('₹1,000')).not.toBeInTheDocument();
+    expect(screen.queryByText('Pending')).not.toBeInTheDocument();
+
+    down = false;
+    const readsBefore = get.mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('₹7,300')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(get.mock.calls.slice(readsBefore)).toEqual([['/payroll/advances/EMP-2']]);
+  });
+
+  it('picking another employee takes the failed read off the screen', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: TWO };
+      if (url === '/payroll/advances/EMP-1') return { data: ADVANCES };
+      if (url === '/payroll/advances/EMP-2') throw serverDown();
+      throw new Error(`unexpected GET ${url}`);
+    });
+    const picker = await openAdvances();
+    fireEvent.change(picker, { target: { value: 'EMP-2' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/advances could not be loaded/);
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('₹1,000')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('a 403 shows the access notice, not the read-failed alert, no Retry, no "No advances recorded"', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/advances/')) {
+        throw Object.assign(new Error('403'), {
+          response: { status: 403, data: { detail: "Another employee's salary advances are restricted to administrators." } },
+        });
+      }
+      throw new Error(`unexpected GET ${url}`);
+    });
+    const picker = await openAdvances();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('You do not have access to payroll data')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(screen.queryByText('No advances recorded')).not.toBeInTheDocument();
+  });
+
+  it('a genuine empty answer stays "No advances recorded", with no error and no Retry', async () => {
+    get.mockImplementation(async (url: string) => {
+      if (url === '/payroll/salary-sheet') return { data: SHEET };
+      if (url.startsWith('/payroll/advances/')) return { data: { advances: [] } };
+      throw new Error(`unexpected GET ${url}`);
+    });
+    const picker = await openAdvances();
+    fireEvent.change(picker, { target: { value: 'EMP-1' } });
+    expect(await screen.findByText('No advances recorded')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   });
 });
 
@@ -536,7 +1019,8 @@ describe('salary sheet: the list and the pickers it feeds belong to the selected
   it("an older month's failure arriving last neither empties the list nor shows an error", async () => {
     await pickWhileOldMonthIsHeld('error');
     expect(screen.getByRole('option', { name: 'ZZ Picked Month' })).toBeInTheDocument();
-    expect(screen.queryByText('Failed to load salary sheet')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded|Failed to load/)).not.toBeInTheDocument();
   });
 
   it("changing the month takes the old month's list off the screen before the new one answers", async () => {

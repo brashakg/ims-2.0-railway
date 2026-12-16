@@ -498,6 +498,9 @@ export function PayrollRunPage() {
                 <Line label="Conveyance" value={payslip.breakdown.earnings.conveyance} />
                 <Line label="Medical" value={payslip.breakdown.earnings.medical} />
                 <Line label="Special" value={payslip.breakdown.earnings.special_allowance} />
+                {!!payslip.breakdown.earnings.other_allowances && (
+                  <Line label="Other allowances" value={payslip.breakdown.earnings.other_allowances} />
+                )}
                 <Line label="Incentive" value={payslip.breakdown.earnings.incentive} />
                 <Line label="Total" value={payslip.breakdown.earnings.total_earnings} bold />
               </div>

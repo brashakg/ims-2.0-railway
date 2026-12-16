@@ -193,6 +193,10 @@ def build_payslip_html(
             erow("Conveyance", earn.get("conveyance")),
             erow("Medical", earn.get("medical")),
             erow("Special Allowance", earn.get("special_allowance")),
+            # Part of gross; shown only when present so other prints are unchanged.
+            erow("Other Allowances", earn.get("other_allowances"))
+            if earn.get("other_allowances")
+            else "",
             erow("Incentive", earn.get("incentive")),
         ]
     )

@@ -98,3 +98,15 @@ def test_payslip_html_renders_key_fields():
     assert "Net Pay" in html
     assert "Optometrist" in html
     assert "<!DOCTYPE html>" in html
+
+
+def test_payslip_html_lists_other_allowances_so_earnings_add_to_gross():
+    """DEC05 residual (r3): other allowances count toward gross, so the
+    printed earnings must show them; a print without them is unchanged."""
+    cfg = {"employee_id": "EMP-O", "basic": 15000, "hra": 5000,
+           "special_allowance": 2000,
+           "other_allowances": [{"name": "Shift", "amount": 500}]}
+    html = build_payslip_html(_row(cfg), {"name": "BV"}, {"full_name": "O"})
+    assert "Other Allowances" in html
+    assert "Rs. 500<" in html
+    assert "Other Allowances" not in build_payslip_html(ROWS[0], {"name": "BV"}, {})

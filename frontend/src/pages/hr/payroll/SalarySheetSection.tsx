@@ -10,7 +10,7 @@ import { MONTHS, usePayrollContext } from './payrollShared';
 export function SalarySheetSection() {
   const {
     currentYear, selectedMonth, setSelectedMonth, selectedYear, setSelectedYear,
-    salarySheet, isLoading, noAccess, exportSalarySheet,
+    salarySheet, sheetLoading, sheetError, noAccess, exportSalarySheet,
   } = usePayrollContext();
 
   return (
@@ -48,6 +48,9 @@ export function SalarySheetSection() {
         </div>
         <button
           onClick={exportSalarySheet}
+          // A failed read, or one still out, has no rows: the file would be a
+          // header-only "nobody was paid" sheet.
+          disabled={sheetLoading || !!sheetError}
           className="btn-outline text-sm flex items-center gap-2"
         >
           <DownloadCloud className="w-4 h-4" />
@@ -56,12 +59,16 @@ export function SalarySheetSection() {
       </div>
 
       {/* Table */}
-      {isLoading ? (
-        <div className="flex justify-center items-center py-8">
+      {sheetLoading ? (
+        <div role="status" aria-label="Loading the salary sheet" className="flex justify-center items-center py-8">
           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
         </div>
       ) : noAccess ? (
         <PayrollAccessNotice message={noAccess} what="the salary sheet" />
+      ) : sheetError ? (
+        // The read failed: PayrollLayout shows the error with Retry above this
+        // section. Never "No payroll run is saved" for a month that may be paid.
+        null
       ) : salarySheet.length === 0 ? (
         // Owner ruling 2026-11-11 (audit L3-16): this sheet shows the payroll
         // run and nothing else, so an empty month says exactly that.
@@ -79,6 +86,7 @@ export function SalarySheetSection() {
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">Basic</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">HRA</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">Allow.</th>
+                <th className="text-right px-4 py-2 text-gray-500 font-medium">Incentive</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">Gross</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">PF</th>
                 <th className="text-right px-4 py-2 text-gray-500 font-medium">ESI</th>
@@ -107,6 +115,7 @@ export function SalarySheetSection() {
                     <td className="text-right px-4 py-2 text-gray-600">₹{(salary.basic ?? 0).toLocaleString()}</td>
                     <td className="text-right px-4 py-2 text-gray-600">₹{(salary.hra ?? 0).toLocaleString()}</td>
                     <td className="text-right px-4 py-2 text-gray-600">₹{(salary.allowances ?? 0).toLocaleString()}</td>
+                    <td className="text-right px-4 py-2 text-gray-600">₹{(salary.incentive ?? 0).toLocaleString()}</td>
                     <td className="text-right px-4 py-2 text-green-600 font-medium">
                       ₹{(salary.gross_salary ?? 0).toLocaleString()}
                     </td>
