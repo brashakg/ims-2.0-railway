@@ -1642,6 +1642,17 @@ def _refuse_ordered_draft(doc: Optional[Dict]) -> None:
     nothing stamped here is ever saved."""
     probe = dict(doc or {})
     _pm.stamp_ordered_drafts([probe], _products_coll())
+    if probe["import_pending"]:
+        # A product the IMPORT door brought in has its billing row too: it is
+        # reviewed in the product editor and switched on by its Approve.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This product was imported and is waiting for approval. Review "
+                "it in the product editor (Catalogue > Needs review > open it) "
+                "and approve it there."
+            ),
+        )
     if probe["ordered_draft"]:
         raise HTTPException(
             status_code=409,

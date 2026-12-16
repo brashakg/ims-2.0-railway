@@ -465,6 +465,8 @@ def _not_ready(pm, spine: Dict[str, Any], twin: Optional[Dict[str, Any]]) -> Opt
     catalogue review's approval is the human press), or None."""
     if pm._is_archived(spine):
         return "archived"
+    if pm.is_import_pending(spine):
+        return "an import waiting for approval in Needs review"
     if spine.get("is_active") is False:
         return "switched off"
     if pm.is_ordered_draft(spine):

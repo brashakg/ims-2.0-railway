@@ -10,7 +10,7 @@ import io
 from fastapi import APIRouter, HTTPException, Depends, Query, Request, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 from datetime import datetime, timedelta
 from api.utils.event_time import utc_now_naive
 import logging
@@ -430,6 +430,7 @@ def _create_via_canonical_door(
     source: str,
     as_draft: bool = False,
     distinct_from: Optional[list] = None,
+    import_fields: Optional[dict] = None,
 ) -> dict:
     """Delegate a FORM/BULK create to the ONE canonical product_master door.
 
@@ -437,7 +438,10 @@ def _create_via_canonical_door(
     (422 validation / 400 MRP-or-SKU). Returns the created canonical spine doc
     (with product_id + sku). Assumes the repo is available (caller checked).
 
-    `as_draft` (Hub Phase 0) lets an incomplete product persist as a DRAFT."""
+    `as_draft` (Hub Phase 0) lets an incomplete product persist as a DRAFT.
+    `import_fields` (the IMPORT door only) are the import's own columns --
+    where it came from, its reviewer notes, who imported it; with them the
+    product is born DRAFT and held for approval (import_pending)."""
     from ..dependencies import (
         get_audit_repository as _get_audit_repository,
         get_db as _get_db_dep,
@@ -462,10 +466,14 @@ def _create_via_canonical_door(
     extra = _form_extra_fields(product)
     if distinct_from:
         extra["distinct_from"] = distinct_from
+    payload = _canonical_door_payload(product, as_draft=as_draft)
+    if import_fields:
+        extra.update(import_fields)
+        payload["import_pending"] = True
 
     try:
         return _pm.create_via_door(
-            _canonical_door_payload(product, as_draft=as_draft),
+            payload,
             source=source,
             actor=current_user.get("user_id"),
             # Cataloguer attribution: the JWT already carries the username, so
@@ -475,6 +483,8 @@ def _create_via_canonical_door(
             product_repo=get_product_repository(),
             variant_repo=variant_repo,
             audit_repo=_get_audit_repository(),
+            # An import is born DRAFT whatever it carries: a person approves it.
+            force_draft=bool(import_fields),
             db=db,
         )
     except _pm.ProductMasterError as err:
@@ -669,6 +679,43 @@ class ProductCreate(BaseModel):
     # 2026-09-29, D6); a stale client that still sends one is ignored.
 
 
+class ReviewNote(BaseModel):
+    """One thing an import tool noticed about a product, for the person who
+    reviews it (e.g. 'brand spelled BRUBERRY in TechCherry'). Stored on the
+    product row only -- never on the catalogue copy, never sent to Shopify."""
+
+    code: str = Field(..., min_length=1, max_length=60)
+    message: str = Field(..., min_length=1, max_length=500)
+    severity: Literal["info", "warning", "problem"] = "warning"
+    # The product field the note is about, and what the tool suggests for it.
+    field: Optional[str] = Field(None, max_length=60)
+    suggestion: Optional[str] = Field(None, max_length=200)
+
+
+class ImportSource(BaseModel):
+    """Where an imported product came from. `system` + `key` name the legacy
+    item for good: the same pair imported again is refused (409
+    ALREADY_IMPORTED), so a migration run can be repeated safely."""
+
+    system: str = Field(..., min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
+    key: str = Field(..., min_length=1, max_length=300)
+    # The legacy item as it was written there, its group, its old barcodes,
+    # the pages the details came from, and the run that brought it in.
+    label: Optional[str] = Field(None, max_length=300)
+    group: Optional[str] = Field(None, max_length=200)
+    barcodes: Optional[List[str]] = Field(None, max_length=50)
+    urls: Optional[List[str]] = Field(None, max_length=10)
+    batch: Optional[str] = Field(None, max_length=80)
+
+
+class ProductImport(ProductCreate):
+    """POST /products/import: a product plus where it came from and what the
+    import tool wants a person to look at."""
+
+    import_source: ImportSource
+    review_notes: List[ReviewNote] = Field(default_factory=list, max_length=50)
+
+
 class ProductUpdate(BaseModel):
     # An explicit rename. The display name is minted at create and never
     # re-derived on edit; this is the one door that moves it, and the mirror
@@ -728,6 +775,9 @@ class ProductUpdate(BaseModel):
     # create form's top-level field.
     description: Optional[str] = None
     weight: Optional[float] = Field(None, ge=0)
+    # The import tool's notes on an imported product (ProductImport): the
+    # reviewer dismisses them by saving the list without them ([] = all).
+    review_notes: Optional[List[ReviewNote]] = Field(None, max_length=50)
     # Product images (replaces the whole array; same validation as create).
     images: Optional[List[str]] = None
 
@@ -952,7 +1002,7 @@ async def list_products(
     access to."""
     from ..services.cache import cache
     from ..services.online_catalog import stamp_online_state
-    from ..services.product_master import is_ordered_draft, resolve_category
+    from ..services.product_master import is_import_pending, is_ordered_draft, resolve_category
 
     # Direct-call safety: several unit suites invoke this handler as a plain
     # function WITHOUT the newer kwargs, so `created_by` arrives as its
@@ -1043,6 +1093,7 @@ async def list_products(
         # raw mark (a row finished before the mark was cleared is finished).
         for p in result.get("products") or []:
             p["ordered_draft"] = is_ordered_draft(p)
+            p["import_pending"] = is_import_pending(p)
         return result
 
     # Cataloguer-attribution posture (panel finding 4): attribution is a
@@ -1295,32 +1346,12 @@ def _refuse_near_duplicate(repo, spine: dict, me: Optional[dict] = None) -> None
         raise HTTPException(status_code=409, detail=_pm_error_detail(err))
 
 
-@router.post("", status_code=201)
-async def create_product(
-    product: ProductCreate,
-    current_user: dict = Depends(require_roles(*_CATALOG_ROLES)),
-    as_draft: bool = False,
-):
-    """Create a new product.
-
-    Unification step-9: delegates the validate + create CORE to the ONE
-    canonical product-create door (product_master.create_via_door, source=FORM)
-    so this door enforces the SAME registry rulebook as /products/bulk-create
-    and /catalog/products. Category, MRP>=offer, and category->GST/HSN are still
-    enforced; STRICT now adds the registry's category-conditional required-field
-    gate (e.g. a FRAME without colour_code is rejected at entry). Auth/RBAC are
-    unchanged; the response shape is {product_id, sku} PLUS the additive
-    `sync_status` (nothing renamed) so a catalog-mirror failure -- notably
-    FAILED_SKU_CONFLICT, which leaves the product unpushable online -- is
-    visible to the caller instead of only to the Railway log.
-
-    Hub Phase 0: `?as_draft=true` lets an incomplete product persist as
-    catalog_status=DRAFT (still above the brand+model+category floor) instead of
-    422'ing on a missing required attribute. cost_price is part of the catalog-
-    done rule but NOT a create-blocker: a STRICT create without it succeeds and
-    lands DRAFT (not purchasable until cost is filled). The persisted row always
-    carries catalog_status + done_gaps so the Buy Desk can name what is missing.
-    """
+def _checked_create_body(product: "ProductCreate", current_user: dict, *, as_draft: bool) -> dict:
+    """The create doors' (POST /products, POST /products/import) checks on a
+    body, before anything is read or written: cost is the accounts roles' to
+    set, a real category, an HSN, offer <= MRP within the cap, a known
+    modality, and the registry gate. Normalises category + HSN on `product`
+    and returns the canonical probe the duplicate checks read."""
     # What we pay is the accounts roles' to SET as well as to see (FU-23).
     refuse_cost_write(current_user, product.cost_price)
     # Block save when category is blank/null/missing (server-side guard for the
@@ -1350,13 +1381,42 @@ async def create_product(
     # via the same core; this is the early loud 422 with the offending field.
     # With as_draft the gate relaxes to the DRAFT floor (brand+model+category).
     try:
-        probe = _pm.build_canonical_product(
+        return _pm.build_canonical_product(
             _canonical_door_payload(product, as_draft=as_draft), source="FORM"
         )
     except _pm.ProductMasterError as err:
         raise HTTPException(
             status_code=err.status, detail=_pm_error_detail(err)
         ) from err
+
+
+@router.post("", status_code=201)
+async def create_product(
+    product: ProductCreate,
+    current_user: dict = Depends(require_roles(*_CATALOG_ROLES)),
+    as_draft: bool = False,
+):
+    """Create a new product.
+
+    Unification step-9: delegates the validate + create CORE to the ONE
+    canonical product-create door (product_master.create_via_door, source=FORM)
+    so this door enforces the SAME registry rulebook as /products/bulk-create
+    and /catalog/products. Category, MRP>=offer, and category->GST/HSN are still
+    enforced; STRICT now adds the registry's category-conditional required-field
+    gate (e.g. a FRAME without colour_code is rejected at entry). Auth/RBAC are
+    unchanged; the response shape is {product_id, sku} PLUS the additive
+    `sync_status` (nothing renamed) so a catalog-mirror failure -- notably
+    FAILED_SKU_CONFLICT, which leaves the product unpushable online -- is
+    visible to the caller instead of only to the Railway log.
+
+    Hub Phase 0: `?as_draft=true` lets an incomplete product persist as
+    catalog_status=DRAFT (still above the brand+model+category floor) instead of
+    422'ing on a missing required attribute. cost_price is part of the catalog-
+    done rule but NOT a create-blocker: a STRICT create without it succeeds and
+    lands DRAFT (not purchasable until cost is filled). The persisted row always
+    carries catalog_status + done_gaps so the Buy Desk can name what is missing.
+    """
+    probe = _checked_create_body(product, current_user, as_draft=as_draft)
 
     repo = get_product_repository()
 
@@ -1405,6 +1465,113 @@ async def create_product(
     # path -- a consumer that reads it must not see it silently absent in
     # mock/dev mode and conclude the mirror succeeded.
     return {"product_id": str(uuid.uuid4()), "sku": stub_sku, "sync_status": None}
+
+
+def _import_key(source: ImportSource) -> str:
+    """The one key a legacy item is imported under (ImportSource): the same
+    system + key never makes a second product."""
+    return f"{source.system.upper()}:{source.key.strip()}"
+
+
+@router.post("/import", status_code=201)
+async def import_product(
+    body: ProductImport,
+    current_user: dict = Depends(require_roles(*_CATALOG_ROLES)),
+):
+    """The IMPORT door: a migration tool (the TechCherry catalogue import)
+    brings one product in for a person to review.
+
+    Every check POST /products runs (_checked_create_body, in draft mode), and
+    the same duplicate rule (409 DUPLICATE_PRODUCT naming the product that
+    already exists). On top: the legacy item is imported once only (409
+    ALREADY_IMPORTED), and the product is born DRAFT, switched off and held
+    for approval (product_master.is_import_pending) -- off the till, off the
+    website, waiting in Needs review with the tool's notes until someone other
+    than the importing login presses Approve (POST /{id}/approve-import).
+    The import's source and notes stay on the product row: never on the
+    catalogue copy, never sent to Shopify."""
+    probe = _checked_create_body(body, current_user, as_draft=True)
+    repo = get_product_repository()
+    if repo is None:
+        raise HTTPException(
+            status_code=503, detail="The product store is unavailable; nothing was imported."
+        )
+    key = _import_key(body.import_source)
+    coll = getattr(repo, "collection", None)
+    found = coll.find_one({"import_key": key}) if coll is not None else None
+    if found is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "This item was imported already.",
+                "code": "ALREADY_IMPORTED",
+                "existing": _pm.existing_product_summary(found),
+            },
+        )
+    distinct = _stamped_distinct_from(body.distinct_from, repo, current_user, me=probe)
+    source = body.import_source.model_dump(exclude_none=True)
+    source["system"] = body.import_source.system.upper()
+    created = _create_via_canonical_door(
+        body,
+        current_user,
+        source="IMPORT",
+        as_draft=True,
+        distinct_from=distinct,
+        import_fields={
+            "import_key": key,
+            "import_source": source,
+            "review_notes": [n.model_dump(exclude_none=True) for n in body.review_notes],
+            "imported_by": current_user.get("user_id"),
+            "imported_by_name": current_user.get("username"),
+            "imported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        },
+    )
+    from ..services.cache import invalidate_product_lists
+
+    invalidate_product_lists()
+    return {
+        "product_id": created["product_id"],
+        "sku": created["sku"],
+        "catalog_status": created.get("catalog_status"),
+        "done_gaps": created.get("done_gaps") or [],
+        "import_pending": True,
+        "sync_status": created.get("sync_status"),
+    }
+
+
+@router.post("/{product_id}/approve-import")
+async def approve_imported_product(
+    product_id: str,
+    current_user: dict = Depends(require_roles(*_CATALOG_ROLES)),
+):
+    """Needs review's Approve on an imported product: it is switched on --
+    sellable, and online by the usual rules (product_master.approve_import:
+    refused while a field other than the cost is missing, and refused to the
+    login that imported it)."""
+    from ..dependencies import get_audit_repository as _audit_repo, get_db as _get_db_dep
+    from ..services.cache import invalidate_product_lists
+
+    repo = get_product_repository()
+    if repo is None:
+        raise HTTPException(status_code=503, detail="The product store is unavailable.")
+    try:
+        updated = _pm.approve_import(
+            product_id=product_id,
+            actor=current_user.get("user_id"),
+            actor_name=current_user.get("username"),
+            product_repo=repo,
+            audit_repo=_audit_repo(),
+            db=_get_db_dep(),
+        )
+    except _pm.ProductMasterError as err:
+        raise HTTPException(status_code=err.status, detail=_pm_error_detail(err)) from err
+    invalidate_product_lists()
+    return {
+        "product_id": product_id,
+        "sku": updated.get("sku"),
+        "is_active": updated.get("is_active"),
+        "catalog_status": updated.get("catalog_status"),
+    }
 
 
 # ============================================================================
@@ -3824,8 +3991,10 @@ async def get_product(product_id: str, current_user: dict = Depends(get_current_
             if first:
                 product["image_url"] = first
             # As list_products: the drawer's 'Ordered - finish it' reads the
-            # one rule (product_master.is_ordered_draft).
+            # one rule (product_master.is_ordered_draft); 'Imported - review
+            # & approve' its own (product_master.is_import_pending).
             product["ordered_draft"] = _pm.is_ordered_draft(product)
+            product["import_pending"] = _pm.is_import_pending(product)
             _strip_attribution([product], current_user)
             return mask_cost(product, current_user, "product")
         raise HTTPException(status_code=404, detail="Product not found")
@@ -3996,9 +4165,11 @@ async def update_product(
             if update_data["category"] != (
                 _pm.resolve_category(existing.get("category")) or existing.get("category")
             ):
-                # Match the editor: only an unfinished ordered product may
-                # change category. Check before rekey, twin or audit writes.
-                if not _pm.is_ordered_draft(existing):
+                # Match the editor: only an unfinished ordered product -- or an
+                # import nobody has approved yet -- may change category (nothing
+                # of either is on the shelf or sold). Check before rekey, twin or
+                # audit writes.
+                if not (_pm.is_ordered_draft(existing) or _pm.is_import_pending(existing)):
                     raise HTTPException(
                         status_code=409,
                         detail="Product category can only be changed on an unfinished ordered product.",
@@ -4006,6 +4177,12 @@ async def update_product(
                 update_data.setdefault("hsn_code", hsn_for_category(update_data["category"]))
         if _catalog_list.switches_on_archived(existing, update_data.get("is_active")):
             raise HTTPException(status_code=409, detail=_catalog_list.USE_RESTORE)
+        if update_data.get("is_active") is True and _pm.is_import_pending(existing):
+            # An import goes on sale through its approval only (approve_import).
+            raise HTTPException(
+                status_code=409,
+                detail="This product is an import waiting for approval. Approve it in Needs review to switch it on.",
+            )
         # Pre-write snapshot for the take-down / republish rule below: read
         # BEFORE repo.update (an in-memory repo hands back the live dict).
         _was_active = existing.get("is_active", True)

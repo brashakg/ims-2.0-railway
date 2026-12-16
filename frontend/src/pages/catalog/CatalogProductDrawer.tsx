@@ -171,6 +171,14 @@ export function isOrderedDraft(doc: Record<string, unknown>): boolean {
   return doc.ordered_draft === true;
 }
 
+/** A product a migration tool brought in (POST /products/import), waiting for
+ *  a person's approval -- the server's `import_pending` stamp
+ *  (product_master.is_import_pending). Like an ordered draft it already has
+ *  its billing row and is reviewed in the product editor. */
+export function isImportPending(doc: Record<string, unknown>): boolean {
+  return doc.import_pending === true;
+}
+
 // ---------------------------------------------------------------------------
 // Small presentational bits (module level — never nested components).
 // ---------------------------------------------------------------------------
@@ -336,6 +344,7 @@ export function CatalogProductDrawer({
   const needsReview = Boolean(doc.needs_review);
   const inactive = doc.is_active === false;
   const orderedDraft = isOrderedDraft(doc);
+  const importPending = isImportPending(doc);
   // Archived (deleted): only THE restore door brings it back -- as it was
   // before the archive, never re-published. Switched off with no archive
   // ("Not for POS") is an ordinary switch.
@@ -585,6 +594,10 @@ export function CatalogProductDrawer({
               ) : orderedDraft ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700">
                   <AlertTriangle className="h-3 w-3" /> Ordered — finish it
+                </span>
+              ) : importPending ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-700">
+                  <AlertTriangle className="h-3 w-3" /> Imported — review &amp; approve
                 </span>
               ) : inactive ? (
                 <span className="inline-flex items-center rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-500">
@@ -1069,7 +1082,7 @@ export function CatalogProductDrawer({
             )}
             {/* An unfinished draft is neither cloned (its gaps would copy) nor
                 ordered again (the Buy Desk cannot buy it): finish it first. */}
-            {canEdit && !orderedDraft && (
+            {canEdit && !orderedDraft && !importPending && (
               <button
                 type="button"
                 onClick={() => navigate(`/catalog/add?clone=${encodeURIComponent(id)}`)}
@@ -1079,7 +1092,7 @@ export function CatalogProductDrawer({
                 <CopyPlus className="w-3.5 h-3.5" /> Clone
               </button>
             )}
-            {!orderedDraft && canOrder && (
+            {!orderedDraft && !importPending && canOrder && (
               <button
                 type="button"
                 onClick={() => navigate(`/purchase/orders?new=1&product=${encodeURIComponent(id)}`)}

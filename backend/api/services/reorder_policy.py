@@ -39,6 +39,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # asks for all of these, or the rule judges a doc missing half its facts.
 DISCONTINUED_FIELDS = (
     "is_active", "provisional", "bought_before_catalogued", "switched_on_at", "deleted_at",
+    "import_pending",
 )
 
 
@@ -61,6 +62,10 @@ def discontinued(product: Any) -> bool:
     merely re-sent still reads new (nothing tells that write from an edit
     that left the toggle alone); deleting it is what retires it."""
     if not isinstance(product, dict) or product.get("is_active") is not False:
+        return False
+    # An import waiting for approval (the IMPORT door) is new, not retired:
+    # approving it is what switches it on.
+    if product.get("import_pending") and not product.get("deleted_at"):
         return False
     # A PO-door buy: `provisional` while it is an ordered draft, and
     # `bought_before_catalogued` once finishing it has cleared `provisional`

@@ -293,6 +293,10 @@ class DatabaseConnection:
         # sparse: products without an identity_key (e.g. SERVICES) are exempt; _idx
         # is fail-soft so any residual dup can't abort startup.
         _idx("products", "identity_key", unique=True, sparse=True, background=True)
+        # The IMPORT door's legacy-item key (system:key): one product per legacy
+        # item -- the race-safe arm behind its ALREADY_IMPORTED pre-check.
+        # sparse: products not brought in by an import carry none.
+        _idx("products", "import_key", unique=True, sparse=True, background=True)
         _idx("products", "is_active", background=True)
         _idx("products", [("store_id", 1), ("category", 1)], background=True)
         # Search indexes for the searchable fields (brand, model, sku, variant).

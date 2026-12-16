@@ -25,6 +25,7 @@
 import { AlertTriangle, CheckCircle2, CopyPlus, Pencil, X } from 'lucide-react';
 import { DuplicateProductModal } from './DuplicateProductModal';
 import { IdentitySection } from './quickadd/IdentitySection';
+import { ImportReviewPanel } from './quickadd/ImportReviewPanel';
 import { InventorySection } from './quickadd/InventorySection';
 import { OnlineStrip } from './quickadd/OnlineStrip';
 import { PricingSection } from './quickadd/PricingSection';
@@ -148,6 +149,12 @@ export function QuickAddPage() {
               ordered before it was catalogued. If it was ordered under the wrong category, pick the
               right one — saving updates this product, it will NOT create a new SKU.
             </p>
+          ) : editMode.importPending ? (
+            <p className="text-sm text-blue-900 flex-1 min-w-[200px]">
+              You're reviewing <span className="font-semibold">{editMode.sku || 'this product'}</span>,
+              brought in by an import. If its category is wrong, pick the right one — saving updates
+              this product, it will NOT create a new SKU.
+            </p>
           ) : (
             <p className="text-sm text-blue-900 flex-1 min-w-[200px]">
               You're editing <span className="font-semibold">{editMode.sku || 'this product'}</span>.
@@ -164,6 +171,19 @@ export function QuickAddPage() {
             Cancel
           </button>
         </div>
+      )}
+
+      {/* An import waiting for approval: where it came from, the import
+          tool's notes, and the Approve that switches it on. */}
+      {editMode?.kind === 'spine' && editMode.importPending && (
+        <ImportReviewPanel
+          key={`import-${editMode.id}`}
+          productId={editMode.id}
+          initialNotes={editMode.reviewNotes ?? []}
+          source={editMode.importSource}
+          dirty={form.editDirty}
+          onApproved={() => navigate('/catalog/review')}
+        />
       )}
 
       {/* Open catalogue flags on this product: fix, then Mark fixed. */}

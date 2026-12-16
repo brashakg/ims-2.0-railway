@@ -342,6 +342,15 @@ export interface UpdateProductPayload {
   images?: string[];
   // Scan-to-sell barcode persisted on the product master.
   barcode?: string;
+  // An imported product's notes from the import tool: the reviewer saves the
+  // list without the ones dismissed ([] dismisses all).
+  review_notes?: Array<{
+    code: string;
+    message: string;
+    severity?: 'info' | 'warning' | 'problem';
+    field?: string;
+    suggestion?: string;
+  }>;
   // Per-product reorder configuration (Reorder dashboard). The reorder LEVEL
   // is per shop: reorderApi.setShopLevel (owner ruling D12).
   reorder_quantity?: number;
@@ -778,6 +787,19 @@ export const productApi = {
   updateProduct: async (productId: string, data: UpdateProductPayload) => {
     const response = await api.put(`/products/${productId}`, data);
     return response.data;
+  },
+
+  // Approve a product the import door brought in (POST /products/{id}/
+  // approve-import): it is switched on. The server refuses it to the login
+  // that imported it, and while a field other than the cost is missing.
+  approveImport: async (productId: string) => {
+    const response = await api.post(`/products/${encodeURIComponent(productId)}/approve-import`);
+    return response.data as {
+      product_id: string;
+      sku?: string;
+      is_active?: boolean;
+      catalog_status?: string;
+    };
   },
 
 

@@ -70,7 +70,14 @@ import {
 } from '../reviewQueue';
 import { IDENTITY_DEBOUNCE_MS, answerStillHolds, typedAttributes } from '../identityAnswer';
 import { useSimilarProducts } from '../useSimilarProducts';
-import { existingProductPath, sectionOfError, type EditMode, type SectionId } from './shared';
+import {
+  existingProductPath,
+  sectionOfError,
+  type EditMode,
+  type ImportReviewNote,
+  type ImportSourceInfo,
+  type SectionId,
+} from './shared';
 import { useProductImages } from './useProductImages';
 import { ApiError } from '../../../services/api/client';
 import { copyableSpecs, softWarnings as buildSoftWarnings } from './formHelpers';
@@ -1049,7 +1056,7 @@ export function useQuickAddForm() {
           // (Review mode never reaches handleSubmit — it has its own fork.)
           const payload = buildProductPayload(values);
           const updated = await productApi.updateProduct(editMode.id, {
-            ...(editMode.orderedDraft ? { category: payload.category } : {}),
+            ...(editMode.orderedDraft || editMode.importPending ? { category: payload.category } : {}),
             brand: payload.brand,
             // A category with no model (Optical Lens) leaves the stored one alone.
             model: payload.model || undefined,
@@ -1092,8 +1099,11 @@ export function useQuickAddForm() {
               (released ? ` ${released} held unit(s) are now on the shelf.` : '')
           );
           // Save & next: the next product of the list it came from; plain
-          // Save: back to that list (its filters), this product in view.
+          // Save: back to that list (its filters), this product in view --
+          // except an import waiting for approval, which stays: its Approve
+          // is on this page (the form as saved is the new baseline).
           if (thenNext) await advanceEdit(true);
+          else if (editMode.importPending) setEditBaseline(null);
           else navigate(editListAddress(readReviewQueue(EDIT_QUEUE_KEY), editMode.id));
           return;
         }
@@ -1760,6 +1770,12 @@ export function useQuickAddForm() {
             id: editId,
             sku: String(product.sku || ''),
             orderedDraft: Boolean((product as { ordered_draft?: boolean }).ordered_draft),
+            importPending: Boolean((product as { import_pending?: boolean }).import_pending),
+            reviewNotes: Array.isArray((product as { review_notes?: unknown }).review_notes)
+              ? (product as { review_notes: ImportReviewNote[] }).review_notes
+              : [],
+            importSource:
+              (product as { import_source?: ImportSourceInfo }).import_source || undefined,
             variantOf: String((product as { variant_of?: string }).variant_of || '') || undefined,
             flags: Array.isArray((product as { flags?: unknown }).flags)
               ? (product as { flags: ProductFlag[] }).flags
