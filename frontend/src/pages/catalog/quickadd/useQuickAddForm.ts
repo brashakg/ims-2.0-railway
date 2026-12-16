@@ -1027,11 +1027,13 @@ export function useQuickAddForm() {
       }
       // THIS shop's level, written on its own (never inside the product).
       // Fail-soft: a failed level write must not fail the product save.
-      const saveShopLevel = async (productId: string) => {
+      const saveShopLevel = async (productId: string): Promise<boolean> => {
         try {
           await reorderApi.setShopLevel(productId, reorderShop, typedLevel(reorderLevel));
+          return true;
         } catch {
           toast.warning('Product saved, but the reorder level could not be saved.');
+          return false;
         }
       };
 
@@ -1092,7 +1094,11 @@ export function useQuickAddForm() {
           // could clear an unset level or overwrite a newer save by someone else).
           const loadedLevel = typedLevel(levelText(editLevels?.[reorderShop]));
           if (canSetReorderLevel && typedLevel(reorderLevel) !== loadedLevel) {
-            await saveShopLevel(editMode.id);
+            // Saved: it is the loaded level now (an import stays on this page,
+            // and the unsaved-changes check compares against it).
+            if (await saveShopLevel(editMode.id)) {
+              setEditLevels((prev) => ({ ...(prev || {}), [reorderShop]: typedLevel(reorderLevel) }));
+            }
           }
           toast.success(
             (editMode.sku ? `Updated ${editMode.sku} — same SKU, no new product.` : 'Product updated.') +

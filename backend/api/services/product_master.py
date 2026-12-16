@@ -5640,6 +5640,15 @@ def update_product(
 
     clean: Dict[str, Any] = {k: v for k, v in (patch or {}).items() if v is not None}
 
+    # An import waiting for approval goes on sale through approve_import only
+    # -- whichever door edits it (PUT /products, PUT /products/master).
+    if clean.get("is_active") is True and is_import_pending(current):
+        raise ProductMasterError(
+            "This product is an import waiting for approval. Approve it in Needs review to switch it on.",
+            status=409,
+            field="is_active",
+        )
+
     # Merge price fields against the current doc for the both-directions check.
     new_mrp = clean.get("mrp", current.get("mrp"))
     new_offer = clean.get("offer_price", current.get("offer_price"))

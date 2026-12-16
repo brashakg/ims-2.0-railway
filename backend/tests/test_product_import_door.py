@@ -192,6 +192,22 @@ def test_a_save_cannot_switch_it_on(env):
     assert s["is_active"] is False and s["import_pending"] is True
 
 
+def test_the_master_update_door_cannot_switch_it_on_either(env, monkeypatch):
+    from api import dependencies as deps
+    from api.routers import product_master as master_router
+
+    for name in ("get_product_repository", "get_audit_repository", "get_db"):
+        monkeypatch.setattr(master_router, name, getattr(deps, name), raising=False)
+    pid = do_import()["product_id"]
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(master_router.update_master_product(
+            pid, master_router.ProductMasterUpdate(is_active=True), current_user=BOT,
+        ))
+    assert exc.value.status_code == 409
+    s = spine(env, pid)
+    assert s["is_active"] is False and s["import_pending"] is True
+
+
 def test_a_complete_save_keeps_it_held(env):
     pid = do_import()["product_id"]
     edit(pid, attributes={"shape": "Pilot"})
