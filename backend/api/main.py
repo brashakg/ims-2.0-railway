@@ -632,6 +632,19 @@ def _sanitize_cors_origin(origin: str) -> str:
     return ""
 
 
+# Add any custom origins from environment. DEC05-INFRA-01: these were logged
+# but never consulted by _is_allowed_origin, so a configured CORS_ORIGINS host
+# got a 405 preflight. Exact-match only; "*" is dropped by _sanitize_cors_origin.
+env_origins = os.getenv("CORS_ORIGINS", "")
+if env_origins:
+    custom_origins = [_sanitize_cors_origin(o) for o in env_origins.split(",")]
+    # Filter out empty strings and duplicates
+    custom_origins = [o for o in custom_origins if o and o not in DEFAULT_CORS_ORIGINS]
+    CORS_ORIGINS = DEFAULT_CORS_ORIGINS + custom_origins
+else:
+    CORS_ORIGINS = DEFAULT_CORS_ORIGINS
+
+
 # Vercel PREVIEW deployments for THIS project deploy under the owner's Vercel
 # team scope (...-<team-slug>.vercel.app). SEC-CORS-WILDCARD (BUG-114): the old
 # check used a SUBSTRING test (".vercel.app" in origin / ".up.railway.app" in
@@ -661,8 +674,9 @@ def _is_allowed_origin(origin: str) -> bool:
     if not origin:
         return False
 
-    # Exact match: all real prod hosts, the Railway backend, and localhost dev.
-    if origin in DEFAULT_CORS_ORIGINS:
+    # Exact match: all real prod hosts, the Railway backend, localhost dev, and
+    # any operator-configured CORS_ORIGINS host.
+    if origin in CORS_ORIGINS:
         return True
 
     if origin.startswith("https://"):
@@ -678,16 +692,6 @@ def _is_allowed_origin(origin: str) -> bool:
 
     return False
 
-
-# Add any custom origins from environment
-env_origins = os.getenv("CORS_ORIGINS", "")
-if env_origins:
-    custom_origins = [_sanitize_cors_origin(o) for o in env_origins.split(",")]
-    # Filter out empty strings and duplicates
-    custom_origins = [o for o in custom_origins if o and o not in DEFAULT_CORS_ORIGINS]
-    CORS_ORIGINS = DEFAULT_CORS_ORIGINS + custom_origins
-else:
-    CORS_ORIGINS = DEFAULT_CORS_ORIGINS
 
 logger.info(f"CORS Origins configured: {CORS_ORIGINS}")
 logger.info(
