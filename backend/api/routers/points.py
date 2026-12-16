@@ -439,6 +439,10 @@ def _build_row(
         )
     except scorecard_engine.FootfallMissingError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+    except scorecard_engine.WalkoutsUnreadableError as exc:
+        # A failed walkout read is not "zero walkouts": refuse before any
+        # write (503 = this API's deliberate "not saved" stop).
+        raise HTTPException(status_code=503, detail=str(exc))
     row["date"] = datetime.combine(payload.date, datetime.min.time())
     row["staff_name"] = _resolve_staff_name(payload.staff_id)
     row["created_by"] = user_id

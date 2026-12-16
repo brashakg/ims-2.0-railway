@@ -286,7 +286,7 @@ def test_sc_t2_conversion_auto_calc():
     from api.services import scorecard_engine as eng
 
     class _WalkoutRepo:
-        def list_walkouts(self, store_id, date_from, date_to, limit):
+        def list_walkouts(self, store_id, date_from, date_to, limit, strict=False):
             if date_from == date_to:  # "today" window
                 return [
                     {"sales_person_id": "S1", "result": "PENDING"},

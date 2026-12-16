@@ -70,6 +70,8 @@ interface StaffRow {
   visufitUsage?: number;
   saved?: PointsLog;
   log_id?: string;
+  date: string;                   // the day this row was built for
+  storeId?: string;               // the store this row was built for
 }
 
 export function DailyScorecardPage() {
@@ -77,6 +79,7 @@ export function DailyScorecardPage() {
   const toast = useToast();
 
   const userId = (user as any)?.id || (user as any)?.user_id || '';
+  const storeId = (user as any)?.activeStoreId as string | undefined;
   const userRoles = (user as any)?.roles as string[] | undefined;
   const activeRole = (user as any)?.activeRole as string | undefined;
   const canEditAny = (userRoles || []).some(r => ELEVATED_ROLES.has(r))
@@ -166,10 +169,17 @@ export function DailyScorecardPage() {
   useEffect(() => { loadStaff(); }, [loadStaff]);
   useEffect(() => { loadDay(); }, [loadDay]);
 
-  // Hydrate `rows` from staffList + savedByStaff every change
+  // Hydrate `rows` from staffList + savedByStaff every change. A row that is
+  // still unsaved for the same day AND store keeps what the manager typed (a
+  // store switch must not carry scores typed for one shop into the other's
+  // save -- the server files a row under the token's store): after a
+  // refused save (walkouts unreadable, footfall missing) the reload must not
+  // reset it to zeros, or the "Try again" press would save a zero row.
   useEffect(() => {
-    setRows(staffList.map(s => {
+    setRows(prev => staffList.map(s => {
       const saved = savedByStaff[s.user_id];
+      const typed = saved ? undefined : prev.find(r => r.staff_id === s.user_id && r.date === date && r.storeId === storeId && !r.saved);
+      if (typed) return { ...typed, staff_name: s.name };
       const scores: DailyScores = saved
         ? { ...emptyScores(), ...saved, conversion: saved.conversion }
         : emptyScores();
@@ -177,10 +187,10 @@ export function DailyScorecardPage() {
         staff_id: s.user_id, staff_name: s.name, scores,
         conversionAuto: !saved && isToday,
         visufitUsage: saved?.visufit_usage_pct_mtd ?? undefined,
-        saved, log_id: saved?.log_id,
+        saved, log_id: saved?.log_id, date, storeId,
       };
     }));
-  }, [staffList, savedByStaff, isToday]);
+  }, [staffList, savedByStaff, isToday, date, storeId]);
 
   const updateRow = (idx: number, patch: Partial<StaffRow>) => {
     setRows(prev => prev.map((r, i) => i === idx ? { ...r, ...patch } : r));
@@ -218,7 +228,11 @@ export function DailyScorecardPage() {
     try {
       const resp = await incentiveApi.createBulk({ rows: payloadRows });
       if (resp.failed_count > 0) {
-        toast.warning(`${resp.saved_count} saved, ${resp.failed_count} failed (likely duplicates).`);
+        // Say WHY: a refusal that is not a duplicate (walkouts unreadable,
+        // footfall missing) carries its own sentence from the server. A mixed
+        // batch shows each distinct reason once.
+        const why = [...new Set(resp.failures.filter(f => f.status_code !== 409).map(f => f.detail).filter(Boolean))].join(' ');
+        toast.warning(`${resp.saved_count} saved, ${resp.failed_count} failed${why ? `: ${why}` : ' (likely duplicates).'}`);
       } else {
         toast.success(`${resp.saved_count} row${resp.saved_count === 1 ? '' : 's'} saved`);
       }
