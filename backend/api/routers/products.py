@@ -1523,7 +1523,7 @@ async def import_product(
             "review_notes": [n.model_dump(exclude_none=True) for n in body.review_notes],
             "imported_by": current_user.get("user_id"),
             "imported_by_name": current_user.get("username"),
-            "imported_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "imported_at": utc_now_iso(),
         },
     )
     from ..services.cache import invalidate_product_lists
