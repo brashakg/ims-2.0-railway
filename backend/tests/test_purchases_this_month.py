@@ -1177,6 +1177,8 @@ def test_r4_the_shops_add_up_in_the_base_world_with_nothing_unplaced(world):
 
 from datetime import datetime, timezone  # noqa: E402
 
+from tests.ist_business_day import business_day  # noqa: E402
+
 V_HOLD = "V-HOLD"  # PO-H: 1 x P-CAT (catalogued) + 2 x P-NEW (not yet), 1000 + 12%
 
 
@@ -1636,3 +1638,129 @@ def test_r6_a_re_accept_after_a_move_keeps_septembers_received(moving):
     assert again["grn_status"] == "ACCEPTED", again
     got = (_received_of(world, V_HOLD, "2026-09"), _received_of(world, V_HOLD, "2026-10"))
     _open(got == (1120.0, 2240.0), f"F56: after a move and a re-accept Received is Sep/Oct {got}, want 1120 / 2240")
+
+
+# ============================================================================
+# DEC05-MONEY-01-SIB1: a piece REJECTED at receiving is the supplier's (it sits
+# in quarantine until it goes back), never a purchase put into stock. The
+# report reads the receiving engine's own rule (receipt_origin.NOT_REJECTED),
+# so Received leaves it out -- it is not merely capped at the line's accepted
+# quantity
+# ============================================================================
+
+V_REJ = "V-REJ"  # PO-J: 10 x P-REJ at 500 + 5%; GRN-J accepts 8, rejects 2
+
+
+def _seed_rejects(db) -> None:
+    db["vendors"].insert_one({"vendor_id": V_REJ, "legal_name": "Reject Frames", "trade_name": "Reject Frames"})
+    db["purchase_orders"].insert_one({
+        "po_id": "PO-J", "po_number": "PO-J", "vendor_id": V_REJ, "delivery_store_id": DHN,
+        "status": "SENT", "total_amount": 5250.0, "sent_at": "2026-09-02T10:00:00",
+        "created_at": "2026-09-02T08:00:00",
+        "items": [{"product_id": "P-REJ", "quantity": 10, "unit_price": 500.0, "tax_rate": 5.0}],
+    })
+    db["grns"].insert_one({
+        "_id": "GRN-J", "grn_id": "GRN-J", "grn_number": "RCPT/BV-DHN-01/2627/0031", "vendor_id": V_REJ,
+        "store_id": DHN, "po_id": "PO-J", "status": "PENDING", "created_at": "2026-09-25T05:00:00",
+        "items": [{
+            "product_id": "P-REJ", "received_qty": 10, "accepted_qty": 8, "rejected_qty": 2,
+            "rejection_reason": "Scratched lenses", "rejection_disposition": "credit_note", "tallied": True,
+        }],
+    })
+
+
+@pytest.fixture
+def rejects(monkeypatch):
+    """The real accept engine and its rejected-goods handoff (grn_rejections)
+    over one Mongo. P-REJ is NOT on the catalogue spine until the test adds it."""
+    from database.repositories.product_repository import StockRepository
+
+    gen = _fresh_db(_seed_rejects)
+    db = next(gen)
+    world = _make_world(db, monkeypatch)
+    spine = _Spine()
+    monkeypatch.setenv("PM_MIRROR_ENABLED", "")
+    monkeypatch.setattr(vendors_pkg, "get_stock_repository", lambda: StockRepository(db["stock_units"]))
+    monkeypatch.setattr(vendors_pkg, "get_product_repository", lambda: spine)
+    _freeze_receiving_clock(monkeypatch)
+    # The rejected-goods handoff stamps its pieces from its own clock binding.
+    from api.routers.vendors import grn_rejections
+
+    monkeypatch.setattr(grn_rejections, "datetime", _Clock)
+    _today(monkeypatch, "2026-10-05")
+    yield world, db, spine
+    next(gen, None)
+
+
+def _rej_received(world) -> tuple:
+    return (_received_of(world, V_REJ, "2026-09"), _received_of(world, V_REJ, "2026-10"))
+
+
+def _rej_pieces(db) -> tuple:
+    """(accepted pieces in stock, rejected pieces in custody) of GRN-J, as stored."""
+    units = list(db["stock_units"].find({"grn_id": "GRN-J"}))
+    rejected = [u for u in units if u.get("receipt_disposition") == "REJECTED"]
+    return len(units) - len(rejected), len(rejected)
+
+
+def test_sib1_rejected_pieces_of_a_held_line_are_not_received(rejects):
+    """GRN-J is accepted on 25 Sep with P-REJ not yet catalogued: its 8
+    accepted frames are HELD (nothing on the shelf) and its 2 rejected frames
+    go into quarantine custody anyway. September read Received Rs 1,050 (2 x
+    500 x 1.05) for 2 frames that are going back. On 2 Oct the product is
+    catalogued and the 8 go into stock: October read Rs 3,150 (6 frames --
+    the 2 earlier rejected pieces used up 2 of the line's 8) instead of
+    Rs 4,200, and September kept its Rs 1,050."""
+    world, db, spine = rejects
+    first = _accept_receipt("GRN-J", datetime(2026, 9, 25, 6, 0, 0))  # 11:30 IST, 25 Sep
+    assert (first["grn_status"], first["units_added"], first["quarantined_units"]) == (
+        "PARTIALLY_ACCEPTED", 0, 2), first
+    assert [(h["product_id"], h["reason"]) for h in first["unresolved_lines"]] == [("P-REJ", "not_catalogued")]
+    assert _rej_pieces(db) == (0, 2)
+    # Both rejected pieces went into custody on 25 Sep (the month under test).
+    assert {business_day(u["created_at"]) for u in db["stock_units"].find({"grn_id": "GRN-J"})} == {"2026-09-25"}
+    _open(
+        _rej_received(world) == (0.0, 0.0),
+        f"DEC05-MONEY-01-SIB1: Received Sep/Oct {_rej_received(world)} with 8 frames held and 2 rejected "
+        "(nothing was put into stock: want 0 / 0)",
+    )
+
+    spine.products["P-REJ"] = _catalogued("P-REJ")  # 'Catalog now'
+    again = _accept_receipt("GRN-J", datetime(2026, 10, 2, 6, 0, 0))
+    assert (again["grn_status"], again["units_added"]) == ("ACCEPTED", 8), again
+    assert _rej_pieces(db) == (8, 2)
+    _open(
+        _rej_received(world) == (0.0, 4200.0),
+        f"DEC05-MONEY-01-SIB1: after the 8 went into stock on 2 Oct Received is Sep/Oct {_rej_received(world)} "
+        "(want 0 / 4200 = 8 x 500 x 1.05)",
+    )
+    assert _received_of(world, V_REJ, "2026-10", store_id=DHN) == pytest.approx(4200.0)
+    assert _received_of(world, V_REJ, "2026-10", store_id=PUN) == 0.0
+
+    # A repeat accept is refused and adds nothing: no piece, no rupee, in either month.
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as refused:
+        _accept_receipt("GRN-J", datetime(2026, 10, 3, 6, 0, 0))
+    assert refused.value.status_code == 400
+    assert _rej_pieces(db) == (8, 2)
+    assert _rej_received(world) == (0.0, 4200.0)
+
+
+def test_sib1_accepted_and_rejected_minted_together_count_the_accepted(rejects):
+    """The control: P-REJ is catalogued before the accept, so the 8 accepted
+    frames and the 2 rejected ones are minted in the same accept. Received is
+    the 8 (Rs 4,200) in September, with or without the rule. The accepted
+    pieces carry no receipt_disposition at all -- as every piece minted before
+    the field existed -- and still count."""
+    world, db, spine = rejects
+    spine.products["P-REJ"] = _catalogued("P-REJ")
+    first = _accept_receipt("GRN-J", datetime(2026, 9, 25, 6, 0, 0))
+    assert (first["grn_status"], first["units_added"], first["quarantined_units"]) == ("ACCEPTED", 8, 2), first
+    assert _rej_pieces(db) == (8, 2)
+    assert db["stock_units"].count_documents({"grn_id": "GRN-J", "receipt_disposition": {"$exists": True}}) == 2
+    assert _rej_received(world) == (4200.0, 0.0)
+    # An accepted frame quarantined LATER is still a purchase we received.
+    db["stock_units"].update_one(
+        {"grn_id": "GRN-J", "receipt_disposition": {"$exists": False}}, {"$set": {"status": "QUARANTINED"}})
+    assert _rej_received(world) == (4200.0, 0.0)
