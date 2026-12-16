@@ -34,6 +34,7 @@ import { tasksApi } from '../../services/api';
 // Direct module import, not the barrel (TS2614 trap noted in project memory).
 import { adminStoreApi } from '../../services/api/stores';
 import type { SopChecklist } from '../../services/api/hr';
+import { toDate } from '../../utils/datetime';
 
 /** Backend canonical priority. The whole module speaks P0-P4 now; the legacy
  *  URGENT/HIGH/MEDIUM/LOW ladder that sat on top of it is deleted. */
@@ -72,7 +73,7 @@ export interface Task {
   /** Minutes until due. Negative = overdue. Computed at map time. */
   dueInMin: number;
   dueDate: string;
-  createdDate: string;
+  createdAt: string;
   completedDate?: string;
   storeId: string;
   category: string;
@@ -130,8 +131,10 @@ function pCodeFor(raw: unknown): PCode {
 
 function minutesUntil(iso?: string): number {
   if (!iso) return Number.POSITIVE_INFINITY;
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return Number.POSITIVE_INFINITY;
+  // due_at is saved as UTC with no zone mark: the ONE shared reader, never
+  // `new Date(iso)` (which reads it as local time, 5h30 early in India).
+  const d = toDate(iso);
+  if (!d) return Number.POSITIVE_INFINITY;
   return Math.round((d.getTime() - Date.now()) / 60000);
 }
 
@@ -152,8 +155,12 @@ export function normaliseTask(t: Record<string, any>): Task {
     sopId: t.sop_id || t.source?.sop_id,
     dueInMin: minutesUntil(t.due_at || t.due_date),
     dueDate: t.due_at ? String(t.due_at).split('T')[0] : '',
-    createdDate: t.created_at ? String(t.created_at).split('T')[0] : '',
-    completedDate: t.completed_at ? String(t.completed_at).split('T')[0] : undefined,
+    // The saved INSTANT (naive UTC), not its date: a date alone renders as
+    // 05:30 am IST (DEC05 STORE-B4-03).
+    createdAt: t.created_at ? String(t.created_at) : '',
+    // Same rule: keep the instant; cutting it to its UTC date showed the
+    // previous India day for anything completed before 05:30 am IST.
+    completedDate: t.completed_at ? String(t.completed_at) : undefined,
     storeId: t.store_id || '',
     category: t.category || 'ADHOC',
     completionNotes: t.completion_notes,
@@ -213,7 +220,7 @@ export interface TaskPage {
  *  ruling 2026-10-12, backend services/task_visibility.py), so the cache key
  *  names the viewer. Without it the next person on a shared tablet is served
  *  the last person's cached list, colleagues' tasks included. */
-function useViewer(): string {
+export function useViewer(): string {
   const { user } = useAuth();
   return `${user?.id ?? ''}@${user?.activeStoreId ?? ''}`;
 }
@@ -238,6 +245,20 @@ export function useTaskList(params: TaskListParams, enabled = true) {
       if (last.tasks.length < PAGE_SIZE || loaded >= last.total) return undefined;
       return loaded;
     },
+  });
+}
+
+/** ONE task read back from the server, keyed under ['tasks'] so every
+ *  reload()/invalidate and focus refetch re-reads it with the list (UXP-22:
+ *  a held task must never outlive the save that held it). */
+export const taskKey = (viewer: string, id: string | null) => ['tasks', 'one', viewer, id] as const;
+export const readTask = async (id: string): Promise<Task> => normaliseTask(await tasksApi.getTask(id));
+export function useTask(id: string | null) {
+  const viewer = useViewer();
+  return useQuery({
+    queryKey: taskKey(viewer, id),
+    enabled: !!id,
+    queryFn: () => readTask(id as string),
   });
 }
 

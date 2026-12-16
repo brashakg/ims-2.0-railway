@@ -205,15 +205,13 @@ export function FollowUpDashboard() {
     }
   };
 
+  // scheduled_date is an IST business DATE: count whole IST calendar days
+  // (HQ-UX09). The server's Overdue count uses the same rule; its due_today
+  // is "today or earlier", so the Due Today card below takes the overdue ones
+  // out and each card equals its rows.
   const getDaysUntilDue = (scheduledDate: string): number => {
-    const today = new Date();
-    const due = new Date(scheduledDate);
-    const diff = due.getTime() - today.getTime();
-    return Math.floor(diff / (1000 * 60 * 60 * 24));
-  };
-
-  const isOverdue = (scheduledDate: string): boolean => {
-    return getDaysUntilDue(scheduledDate) < 0;
+    const today = istDayString(new Date()) ?? '';
+    return Math.round((Date.parse(scheduledDate.slice(0, 10)) - Date.parse(today)) / 86_400_000);
   };
 
   const formatDate = (dateStr: string): string => {
@@ -250,7 +248,7 @@ export function FollowUpDashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-red-700 text-sm font-medium">Due Today</p>
-              <p className="text-2xl font-bold text-gray-900 mt-1">{summaryError ? '—' : summary.due_today}</p>
+              <p className="text-2xl font-bold text-gray-900 mt-1">{summaryError ? '—' : Math.max(0, summary.due_today - summary.overdue)}</p>
             </div>
             <AlertCircle className="w-8 h-8 text-red-500" />
           </div>
@@ -363,10 +361,13 @@ export function FollowUpDashboard() {
                     <td className="px-4 py-3 text-gray-600">
                       <div className="flex items-center gap-1">
                         <span>{formatDate(fu.scheduled_date)}</span>
-                        {isOverdue(fu.scheduled_date) && fu.status === 'pending' && (
+                        {fu.status === 'pending' && getDaysUntilDue(fu.scheduled_date) < 0 && (
                           <span className="text-red-600 text-xs ml-1">
-                            ({getDaysUntilDue(fu.scheduled_date)} days overdue)
+                            ({-getDaysUntilDue(fu.scheduled_date)} {getDaysUntilDue(fu.scheduled_date) === -1 ? 'day' : 'days'} overdue)
                           </span>
+                        )}
+                        {fu.status === 'pending' && getDaysUntilDue(fu.scheduled_date) === 0 && (
+                          <span className="text-amber-600 text-xs ml-1">(due today)</span>
                         )}
                       </div>
                     </td>

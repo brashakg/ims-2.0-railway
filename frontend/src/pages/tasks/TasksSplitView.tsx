@@ -32,14 +32,18 @@ import {
   PRIORITY_META,
   STATUS_LABEL,
   flattenTasks,
+  readTask,
+  taskKey,
+  useTask,
   useTaskList,
+  useViewer,
   type PCode,
   type Task,
   type TaskStatus,
 } from './tasksQueries';
 import { canSeeTeamTasks } from './taskRoles';
 import { getErrorMessage } from '../../utils/errorHandler';
-import { formatDateTimeIST } from '../../utils/datetime';
+import { formatDateTimeIST, formatDayTimeIST } from '../../utils/datetime';
 
 const PRI_VAR: Record<PCode, string> = {
   P0: 'var(--p0)',
@@ -71,6 +75,14 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
   // automatic pick (most urgent row) fills the side panel on a wide screen
   // but must never hide the list on a phone or tablet.
   const [opened, setOpened] = useState(false);
+  // UXP-22: the task a save was just made on stays on screen even when the
+  // re-read list no longer holds it (an Open filter after Start/Complete, a
+  // manager's Mine after Reassign). Only the id is held; the task itself is
+  // re-read from the server with every list re-read (useTask), so it never
+  // shows a state the server no longer has.
+  const [pinnedId, setPinnedId] = useState<string | null>(null);
+  const pinned = useTask(pinnedId).data ?? null;
+  const viewer = useViewer();
 
   // THE FIX: the assignee filter is a SERVER filter. The old pages fetched the
   // store's first 50 tasks and narrowed them in the browser, so past 50 tasks
@@ -111,7 +123,13 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
       )
     : tasks;
 
-  const selected = visible.find((t) => t.id === selectedId) ?? null;
+  const selected =
+    visible.find((t) => t.id === selectedId) ??
+    (pinned && pinned.id === selectedId ? pinned : null);
+  // A deliberate change of filter, search or tab - or of the viewer (user or
+  // active store, both in the list's query key) - is respected: the kept task
+  // goes and the list decides again.
+  useEffect(() => setPinnedId(null), [status, priority, needle, scope, user?.id, user?.activeStoreId]);
   useEffect(() => {
     if (selected) return;
     // Land on the most urgent open row so the detail panel is never blank
@@ -138,6 +156,19 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
   const escalated = visible.filter((t) => t.status === 'ESCALATED').length;
 
   const reload = () => queryClient.invalidateQueries({ queryKey: ['tasks'] });
+  // THE one way a save on the panel keeps its task selected (UXP-22): read
+  // that task back, hold its id, then re-read the list. If the single read
+  // fails the task as last seen is held, never a different task.
+  const keepSelected = async (task: Task) => {
+    const key = taskKey(viewer, task.id);
+    try {
+      await queryClient.fetchQuery({ queryKey: key, queryFn: () => readTask(task.id), staleTime: 0 });
+    } catch {
+      queryClient.setQueryData(key, task);
+    }
+    setPinnedId(task.id);
+    reload();
+  };
 
   return (
     <>
@@ -230,6 +261,7 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
                 task={t}
                 selected={selectedId === t.id}
                 onSelect={() => {
+                  setPinnedId(null);
                   setSelectedId(t.id);
                   setOpened(true);
                 }}
@@ -264,10 +296,12 @@ export function TasksSplitView({ scope, emptyLine }: TasksSplitViewProps) {
             <TaskDetailPanel
               task={selected}
               onClose={() => {
+                setPinnedId(null);
                 setSelectedId(null);
                 setOpened(false);
               }}
               onChanged={reload}
+              onSaved={keepSelected}
             />
           ) : (
             <div className="d-body">
@@ -370,10 +404,14 @@ function TaskDetailPanel({
   task,
   onClose,
   onChanged,
+  onSaved,
 }: {
   task: Task;
   onClose: () => void;
   onChanged: () => void;
+  /** A save that keeps this task on screen (note, start, reassign, and a
+   *  completion whose answer was lost). */
+  onSaved: (task: Task) => void;
 }) {
   const toast = useToast();
   const { user } = useAuth();
@@ -396,6 +434,10 @@ function TaskDetailPanel({
       onClose();
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to complete task'));
+      // An unconfirmed completion may have landed (TASK-COMPLETE-ACK): re-read
+      // THIS task so its stored state shows whatever the status filter, never
+      // another open task with a live Complete button.
+      onSaved(task);
     }
   };
 
@@ -405,9 +447,10 @@ function TaskDetailPanel({
     try {
       await tasksApi.updateTask(task.id, { notes: note.trim() });
       toast.success('Note added');
-      onChanged();
+      onSaved(task);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to add note'));
+      onSaved(task); // may have landed (TASK-COMPLETE-ACK): show the stored task
     }
   };
 
@@ -415,10 +458,10 @@ function TaskDetailPanel({
     try {
       await tasksApi.updateTask(task.id, { status: 'IN_PROGRESS' });
       toast.success('Task marked in progress');
-      onChanged();
-      onClose();
+      onSaved(task);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to update task'));
+      onSaved(task); // may have landed (TASK-COMPLETE-ACK): show the stored task
     }
   };
 
@@ -429,10 +472,10 @@ function TaskDetailPanel({
     try {
       await tasksApi.reassignTask(task.id, newAssignee.trim(), reason);
       toast.success('Task reassigned');
-      onChanged();
-      onClose();
+      onSaved(task);
     } catch (e) {
       toast.error(getErrorMessage(e, 'Failed to reassign task'));
+      onSaved(task); // may have landed (TASK-COMPLETE-ACK): show the stored task
     }
   };
 
@@ -451,14 +494,7 @@ function TaskDetailPanel({
   const minLeft = dueSane ? Math.max(0, task.dueInMin) : 0;
   const minLeftLabel = dueSane ? humanizeMinutes(minLeft) : '-';
   const showTimer = task.pCode === 'P0' || task.pCode === 'P1';
-  const created = task.createdDate
-    ? new Date(task.createdDate).toLocaleString('en-IN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        day: '2-digit',
-        month: 'short',
-      })
-    : '-';
+  const created = formatDayTimeIST(task.createdAt, '-');
 
   return (
     <>
@@ -565,7 +601,7 @@ function TaskDetailPanel({
             </p>
             {task.completedDate && (
               <div style={{ fontSize: 11, color: 'var(--ink-4)', marginTop: 4 }}>
-                Completed {task.completedDate}
+                Completed {formatDayTimeIST(task.completedDate, '-')}
               </div>
             )}
           </div>

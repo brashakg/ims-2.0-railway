@@ -17,6 +17,7 @@ import { HandoffUploadModal } from '../../components/handoffs/HandoffUploadModal
 import ClinicalHandoverCard from '../../components/handoffs/ClinicalHandoverCard';
 import { NewTaskModal } from '../../components/tasks/NewTaskModal';
 import { canSeeTeamTasks } from '../tasks/taskRoles';
+import { toDate } from '../../utils/datetime';
 import DashboardNotifications from '../../components/notifications/DashboardNotifications';
 import OwnerDigestCard from '../../components/dashboard/OwnerDigestCard';
 import TickerCard from '../../components/hub/TickerCard';
@@ -69,8 +70,10 @@ function humanDate(d: Date = new Date()): string {
 // chip is simply hidden rather than showing a nonsense countdown.
 function dueLabel(dueAt?: string | null): { text: string; overdue: boolean } | null {
   if (!dueAt) return null;
-  const due = new Date(dueAt).getTime();
-  if (Number.isNaN(due)) return null;
+  // Saved as UTC with no zone mark: the shared reader, not `new Date`.
+  const d = toDate(dueAt);
+  if (!d) return null;
+  const due = d.getTime();
   const diffMin = Math.round((due - Date.now()) / 60000);
   // Clamp out clearly-bad data: anything more than ~120 days out is treated
   // as unset (SLA windows top out at 1 week; months/years = corrupt data).
@@ -254,8 +257,8 @@ export default function HubPage() {
           const ra = PRIORITY_RANK[a.priority] ?? 9;
           const rb = PRIORITY_RANK[b.priority] ?? 9;
           if (ra !== rb) return ra - rb;
-          const da = a.due_at ? new Date(a.due_at).getTime() : Infinity;
-          const db = b.due_at ? new Date(b.due_at).getTime() : Infinity;
+          const da = toDate(a.due_at)?.getTime() ?? Infinity;
+          const db = toDate(b.due_at)?.getTime() ?? Infinity;
           return da - db;
         });
         setPriorityTasks(mapped.slice(0, 5));

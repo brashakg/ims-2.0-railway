@@ -51,7 +51,10 @@ vi.mock('../../../hooks/useStorePrintInfo', () => ({
 vi.mock('../../../hooks/useIsOnlineStore', () => ({ useIsOnlineStore: () => false }));
 // "Today" is a fixed IST day; an order's own day reads as unknown, so the
 // day filter keeps the fixture order.
-vi.mock('../../../utils/datetime', () => ({
+// Partial mock: every other formatter (formatDateTimeIST on the closed state)
+// stays real, so a new import on the page never crashes this test.
+vi.mock('../../../utils/datetime', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../utils/datetime')>()),
   istDayString: (v: unknown) => (v instanceof Date ? '2026-08-24' : null),
 }));
 

@@ -229,3 +229,15 @@ describe('Day-End Report - the till was already counted', () => {
     expect(screen.getByTestId('day-end-card-variance').textContent).toMatch(/Matches/);
   });
 });
+
+describe('DEC05-TILL-TIME-01: the Closed line is India time', () => {
+  it.each([
+    ['2026-11-04T06:10:33.123000', 'naive UTC'],
+    ['2026-11-04T06:10:33Z', 'Z control'],
+    ['2026-11-04T11:40:33+05:30', '+05:30 control'],
+  ])('%s (%s) reads Closed 04 Nov 2026, 11:40 am', async (closed_at) => {
+    getDayEndClose.mockImplementation(async () => ({ closed: true, close: closeRecord({ closed_at }) }));
+    render(<DayEndReport />);
+    expect(await screen.findByText(/^Closed 04 Nov 2026, 11:40 am$/)).toBeInTheDocument();
+  });
+});
