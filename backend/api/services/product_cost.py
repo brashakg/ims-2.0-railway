@@ -127,7 +127,11 @@ _STILL_OURS = {StockState.QUARANTINED, StockState.UNDER_AUDIT, StockState.BLIND_
 
 def _held(unit: dict) -> bool:
     """A piece we still hold: on the shelf, reserved, on the way, or off the
-    shelf but still ours (_STILL_OURS)."""
+    shelf but still ours (_STILL_OURS). A piece REJECTED at receiving is the
+    supplier's, never ours (DEC05-MONEY-01): by its disposition, not its
+    status -- an accepted piece quarantined later stays held."""
+    if unit.get("receipt_disposition") == "REJECTED":
+        return False
     raw = unit.get("status")
     return is_on_hand(raw, include_reserved=True) or canonical_state(raw) in _STILL_OURS
 
