@@ -416,12 +416,19 @@ function registryEntryForCode(code: string | null | undefined): CategoryRegistry
 // share the same in-flight promise; a successful load is cached for the session.
 // On failure the promise cache is cleared so a later call can retry, and the
 // caller falls back to the local CATEGORY_FIELDS `required` flags.
-export async function loadCategoryRegistry(): Promise<CategoryRegistryEntry[]> {
-  if (_registryPromise) return _registryPromise;
-  _registryPromise = productApi
+//
+// `force` refetches even when a load is cached (HQ-UX-02: the entry screens pass
+// it on mount so a brand an Admin just added to Brand Master shows when the
+// screen is reopened, without a page reload). The last good entries stay in
+// place during the refetch and if it fails; only the newest fetch may write the
+// cache or clear the promise, so a late older response cannot undo a newer one.
+export async function loadCategoryRegistry(force = false): Promise<CategoryRegistryEntry[]> {
+  if (_registryPromise && !force) return _registryPromise;
+  const p: Promise<CategoryRegistryEntry[]> = productApi
     .getCategoryRegistry()
     .then((res) => {
       const cats = res?.categories ?? [];
+      if (_registryPromise !== p) return cats; // superseded by a newer fetch
       const byCanonical: Record<string, CategoryRegistryEntry> = {};
       cats.forEach((c) => {
         if (c?.code) byCanonical[c.code] = c;
@@ -431,10 +438,11 @@ export async function loadCategoryRegistry(): Promise<CategoryRegistryEntry[]> {
     })
     .catch((err) => {
       // Clear so a later mount can retry; doors fall back to local required flags.
-      _registryPromise = null;
+      if (_registryPromise === p) _registryPromise = null;
       throw err;
     });
-  return _registryPromise;
+  _registryPromise = p;
+  return p;
 }
 
 // True once the registry has loaded (entries cached). Doors can render either

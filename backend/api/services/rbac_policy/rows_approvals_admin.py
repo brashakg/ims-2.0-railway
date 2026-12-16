@@ -285,11 +285,6 @@ ROWS: List[Dict[str, object]] = [
         "allowed": ["ADMIN", "SUPERADMIN"],
     },
     {
-        "method": "GET",
-        "path": "/api/v1/admin/lens/addons",
-        "allowed": ["ADMIN", "SUPERADMIN"],
-    },
-    {
         "method": "POST",
         "path": "/api/v1/admin/lens/addons",
         "allowed": ["ADMIN", "SUPERADMIN"],
@@ -302,11 +297,6 @@ ROWS: List[Dict[str, object]] = [
     {
         "method": "PUT",
         "path": "/api/v1/admin/lens/addons/{addon_id}",
-        "allowed": ["ADMIN", "SUPERADMIN"],
-    },
-    {
-        "method": "GET",
-        "path": "/api/v1/admin/lens/brands",
         "allowed": ["ADMIN", "SUPERADMIN"],
     },
     {
@@ -325,11 +315,6 @@ ROWS: List[Dict[str, object]] = [
         "allowed": ["ADMIN", "SUPERADMIN"],
     },
     {
-        "method": "GET",
-        "path": "/api/v1/admin/lens/coatings",
-        "allowed": ["ADMIN", "SUPERADMIN"],
-    },
-    {
         "method": "POST",
         "path": "/api/v1/admin/lens/coatings",
         "allowed": ["ADMIN", "SUPERADMIN"],
@@ -342,11 +327,6 @@ ROWS: List[Dict[str, object]] = [
     {
         "method": "PUT",
         "path": "/api/v1/admin/lens/coatings/{coating_id}",
-        "allowed": ["ADMIN", "SUPERADMIN"],
-    },
-    {
-        "method": "GET",
-        "path": "/api/v1/admin/lens/indices",
         "allowed": ["ADMIN", "SUPERADMIN"],
     },
     {

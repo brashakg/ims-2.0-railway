@@ -14,6 +14,7 @@ vi.mock('../../../../context/ToastContext', () => ({
   useToast: () => ({ error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() }),
 }));
 vi.mock('../../SimilarProductsHint', () => ({ SimilarProductsHint: () => null }));
+vi.mock('../../../../context/AuthContext', () => ({ useAuth: () => ({ hasRole: () => false }) }));
 
 import { IdentitySection } from '../IdentitySection';
 

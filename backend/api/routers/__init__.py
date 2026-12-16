@@ -46,6 +46,7 @@ from .clinical import router as clinical_router
 from .clinical_device_import import router as clinical_device_import_router
 from .admin import router as admin_router
 from .admin_catalog import router as admin_catalog_router
+from .admin_catalog import lens_master_read_router
 from .admin_extras import router as admin_extras_router
 from .handoffs import router as handoffs_router
 from .transfers import router as transfers_router
@@ -148,6 +149,7 @@ __all__ = [
     "clinical_device_import_router",
     "admin_router",
     "admin_catalog_router",
+    "lens_master_read_router",
     "admin_extras_router",
     "handoffs_router",
     "transfers_router",

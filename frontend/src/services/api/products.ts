@@ -1008,7 +1008,7 @@ const withLensIds = (data: unknown, listKey: string, idKey: string): any => {
 export const adminLensApi = {
   // Lens Brands
   getLensBrands: async () => {
-    const response = await api.get('/admin/lens/brands');
+    const response = await api.get('/lens-masters/brands');
     return withLensIds(response.data, 'brands', 'brand_id');
   },
 
@@ -1029,7 +1029,7 @@ export const adminLensApi = {
 
   // Lens Indices
   getLensIndices: async () => {
-    const response = await api.get('/admin/lens/indices');
+    const response = await api.get('/lens-masters/indices');
     return withLensIds(response.data, 'indices', 'index_id');
   },
 
@@ -1050,7 +1050,7 @@ export const adminLensApi = {
 
   // Lens Coatings
   getLensCoatings: async () => {
-    const response = await api.get('/admin/lens/coatings');
+    const response = await api.get('/lens-masters/coatings');
     return withLensIds(response.data, 'coatings', 'coating_id');
   },
 
@@ -1071,7 +1071,7 @@ export const adminLensApi = {
 
   // Lens Add-ons
   getLensAddons: async () => {
-    const response = await api.get('/admin/lens/addons');
+    const response = await api.get('/lens-masters/addons');
     return withLensIds(response.data, 'addons', 'addon_id');
   },
 
